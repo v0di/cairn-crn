@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Owner-supplied store release facts; no owner identity is fabricated",
+  "type": "object",
+  "required": [
+    "legalName",
+    "applicationId",
+    "supportUrl",
+    "privacyPolicyUrl",
+    "reviewInstructions",
+    "identifierRegistered",
+    "physicalDeviceTestsPassed",
+    "privacyDeclarationsReviewed",
+    "exportComplianceReviewed",
+    "targetCountriesReviewed"
+  ],
+  "properties": {
+    "legalName": { "type": "string", "minLength": 3 },
+    "applicationId": { "const": "org.cairn.wallet" },
+    "supportUrl": { "type": "string", "format": "uri" },
+    "privacyPolicyUrl": { "type": "string", "format": "uri" },
+    "reviewInstructions": { "type": "string", "minLength": 3 },
+    "identifierRegistered": { "const": true },
+    "physicalDeviceTestsPassed": { "const": true },
+    "privacyDeclarationsReviewed": { "const": true },
+    "exportComplianceReviewed": { "const": true },
+    "targetCountriesReviewed": { "const": true },
+    "appleOrganizationEnrollmentConfirmed": { "const": true },
+    "playFinancialFeaturesDeclarationReviewed": { "const": true }
+  },
+  "additionalProperties": false
+}

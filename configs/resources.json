@@ -1,0 +1,1 @@
+{"limits":{"bodyCacheBytes":16777216,"cacheEntries":128,"maxBlocks":10000,"maxBytes":268435456,"maxDbBytes":536870912,"maxTxids":200000,"maxUtxos":100000,"undoCacheBytes":8388608},"version":1}

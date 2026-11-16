@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Capacitor Bridge.java initializes Cordova ConfigXmlParser, which discovers
+     @xml/config dynamically by name. Retain the required compatibility resource. -->
+<resources xmlns:tools="http://schemas.android.com/tools" tools:keep="@xml/config" />

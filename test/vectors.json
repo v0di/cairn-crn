@@ -1,0 +1,71 @@
+{
+  "genesis": {
+    "mainnet": {
+      "id": "0000bf2bdfb22079b98210c03a4f09df14a5cf43e2c00a88b2e1869cf53c46a6",
+      "nonce": "24991",
+      "raw": "000100000001000000000000000000000000000000000000000000000000000000000000000000000000b6797a94b904d726fb5eefee8b4d43347e6c065e2ab6d843c34cf00bc4979402000000006af7a4800000ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff000000000000619f0000"
+    },
+    "testnet": {
+      "id": "00afc1a8f2108d8f4c79755431c1b6402eaba1fc3743d43641a5edcca760ac11",
+      "nonce": "897",
+      "raw": "000100000002000000000000000000000000000000000000000000000000000000000000000000000000b6797a94b904d726fb5eefee8b4d43347e6c065e2ab6d843c34cf00bc4979402000000006af7a48000ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff00000000000003810000"
+    },
+    "regtest": {
+      "id": "09658fb01b4949f8a2c6e799689fc683efaebc3610691a4fd6d8d54648b47b95",
+      "nonce": "21",
+      "raw": "000100000003000000000000000000000000000000000000000000000000000000000000000000000000b6797a94b904d726fb5eefee8b4d43347e6c065e2ab6d843c34cf00bc4979402000000006af7a4800fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff00000000000000150000"
+    }
+  },
+  "asert": [
+    {
+      "height": 0,
+      "time": "1794614400",
+      "target": "fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+    },
+    {
+      "height": 6,
+      "time": "1794614460",
+      "target": "fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+    },
+    {
+      "height": 6,
+      "time": "1794614520",
+      "target": "1ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe"
+    },
+    {
+      "height": 6,
+      "time": "1794614400",
+      "target": "7ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+    },
+    {
+      "height": 6,
+      "time": "1794614490",
+      "target": "16a01ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe"
+    },
+    {
+      "height": 6,
+      "time": "1794614430",
+      "target": "b500fffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+    },
+    {
+      "height": 1,
+      "time": "1794614411",
+      "target": "102fbffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe"
+    },
+    {
+      "height": 1,
+      "time": "1794614409",
+      "target": "fd117ffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+    },
+    {
+      "height": 0,
+      "time": "1795614400",
+      "target": "7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+    },
+    {
+      "height": 1000000,
+      "time": "1804614400",
+      "target": "fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+    }
+  ]
+}

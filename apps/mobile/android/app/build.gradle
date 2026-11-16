@@ -1,0 +1,109 @@
+apply plugin: 'com.android.application'
+
+android {
+    namespace = "org.cairn.wallet"
+    buildToolsVersion "36.0.0"
+    compileSdk = rootProject.ext.compileSdkVersion
+    defaultConfig {
+        applicationId "org.cairn.wallet"
+        minSdkVersion rootProject.ext.minSdkVersion
+        targetSdkVersion rootProject.ext.targetSdkVersion
+        versionCode 4
+        versionName "0.3.1"
+        testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
+        aaptOptions {
+             // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
+             // Default: https://android.googlesource.com/platform/frameworks/base/+/282e181b58cf72b6ca770dc7ca5f91f135444502/tools/aapt/AaptAssets.cpp#61
+            ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
+        }
+    }
+    buildFeatures { buildConfig true }
+    signingConfigs {
+        if(System.getenv('CAIRN_UPLOAD_KEYSTORE') && System.getenv('CAIRN_UPLOAD_STORE_PASSWORD') && System.getenv('CAIRN_UPLOAD_KEY_ALIAS') && System.getenv('CAIRN_UPLOAD_KEY_PASSWORD')) {
+            upload { storeFile file(System.getenv('CAIRN_UPLOAD_KEYSTORE')); storePassword System.getenv('CAIRN_UPLOAD_STORE_PASSWORD'); keyAlias System.getenv('CAIRN_UPLOAD_KEY_ALIAS'); keyPassword System.getenv('CAIRN_UPLOAD_KEY_PASSWORD') }
+        }
+    }
+    lint { abortOnError true; warningsAsErrors true; checkReleaseBuilds true }
+    buildTypes {
+        release {
+            if(signingConfigs.findByName("upload")) signingConfig signingConfigs.upload
+            minifyEnabled false
+            proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
+        }
+    }
+}
+
+repositories {
+    flatDir{
+        dirs '../capacitor-cordova-android-plugins/src/main/libs', 'libs'
+    }
+}
+
+dependencies {
+    implementation fileTree(include: ['*.jar'], dir: 'libs')
+    implementation "androidx.appcompat:appcompat:$androidxAppCompatVersion"
+    implementation "androidx.coordinatorlayout:coordinatorlayout:$androidxCoordinatorLayoutVersion"
+    implementation "androidx.core:core-splashscreen:$coreSplashScreenVersion"
+    implementation project(':capacitor-android')
+    implementation 'androidx.camera:camera-camera2:1.5.1'
+    implementation 'androidx.camera:camera-lifecycle:1.5.1'
+    implementation 'androidx.camera:camera-view:1.5.1'
+    implementation 'com.google.zxing:core:3.5.3'
+    testImplementation "junit:junit:$junitVersion"
+    androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"
+    androidTestImplementation "androidx.test.espresso:espresso-core:$androidxEspressoCoreVersion"
+    implementation project(':capacitor-cordova-android-plugins')
+}
+
+apply from: 'capacitor.build.gradle'
+
+// Optional private, debug-only trust for exact configured local gateway hosts. Nothing is
+// added to Android's user CA store or to a release build. Input is a PUBLIC cert.
+def cairnLocalCaPath = providers.gradleProperty('cairnLocalCa').orNull
+android.defaultConfig.buildConfigField 'boolean', 'LOCAL_GATEWAY_TRUST', 'false'
+android.defaultConfig.buildConfigField 'String', 'LOCAL_GATEWAY_HOSTS', '""'
+if (cairnLocalCaPath != null) {
+    def localHosts = (providers.gradleProperty('cairnLocalHosts').orElse('localhost').get()).split(',').toList().unique()
+    if (localHosts.size() > 4 || !localHosts.contains('localhost')) throw new GradleException('Invalid local host list')
+    localHosts.each { host ->
+        if (host != 'localhost') {
+            if (!(host ==~ /(?:0|[1-9][0-9]{0,2})(?:\.(?:0|[1-9][0-9]{0,2})){3}/)) throw new GradleException('Use canonical private IPv4 hosts only')
+            def octets = host.split(/\./).collect { it.toInteger() }
+            if (octets.any { it > 255 } || !(octets[0] == 10 || (octets[0] == 172 && octets[1] >= 16 && octets[1] <= 31) || (octets[0] == 192 && octets[1] == 168))) throw new GradleException('Local trust must use private hosts')
+        }
+    }
+    android.buildTypes.debug.buildConfigField 'String', 'LOCAL_GATEWAY_HOSTS', '"' + localHosts.join(',') + '"'
+    def publicCa = file(cairnLocalCaPath)
+    def generatedTrust = layout.buildDirectory.dir('generated/cairnLocalTrust/res')
+    android.buildTypes.debug.buildConfigField 'boolean', 'LOCAL_GATEWAY_TRUST', 'true'
+    android.sourceSets.debug.res.srcDir(generatedTrust)
+    def generateTrust = tasks.register('generateCairnLocalTrust') {
+        inputs.file(publicCa)
+        inputs.property('localHosts', localHosts.join(','))
+        outputs.dir(generatedTrust)
+        doLast {
+            if (publicCa.length() < 100 || publicCa.length() > 16384) throw new GradleException('Invalid public CA size')
+            def pem = publicCa.getText('UTF-8').trim()
+            if (!(pem ==~ /(?s)-----BEGIN CERTIFICATE-----[A-Za-z0-9+\/=\r\n]+-----END CERTIFICATE-----/)) throw new GradleException('Supply exactly one public PEM certificate')
+            def certificate = java.security.cert.CertificateFactory.getInstance('X.509').generateCertificate(new ByteArrayInputStream(pem.getBytes('UTF-8')))
+            certificate.checkValidity()
+            if (certificate.basicConstraints < 0) throw new GradleException('Certificate is not a CA')
+            certificate.verify(certificate.publicKey)
+            def output = generatedTrust.get().asFile
+            def raw = new File(output, 'raw'); raw.mkdirs()
+            def xml = new File(output, 'xml'); xml.mkdirs()
+            new File(raw, 'cairn_local_ca.crt').setText(pem + '\n', 'UTF-8')
+            def domains = localHosts.collect { '<domain includeSubdomains="false">' + it + '</domain>' }.join('\n    ')
+            new File(xml, 'network_security_config.xml').setText('''<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+  <base-config cleartextTrafficPermitted="false"><trust-anchors><certificates src="system"/></trust-anchors></base-config>
+  <domain-config cleartextTrafficPermitted="false">
+    ''' + domains + '''
+    <trust-anchors><certificates src="@raw/cairn_local_ca"/></trust-anchors>
+  </domain-config>
+</network-security-config>
+''', 'UTF-8')
+        }
+    }
+    tasks.configureEach { if (name == 'preDebugBuild') dependsOn(generateTrust) }
+}

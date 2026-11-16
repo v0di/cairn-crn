@@ -1,0 +1,4 @@
+{
+  "address": "rcrn1d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a85200d3e",
+  "pairing": "{\"type\":\"cairn-pair\",\"version\":1,\"network\":\"regtest\",\"endpoint\":\"https://localhost:39491\",\"code\":\"abababababababababababababababab\",\"expires\":1800000600000}"
+}

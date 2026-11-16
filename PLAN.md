@@ -1,0 +1,52 @@
+# Milestones and verification
+
+- M0: inspect runtime; freeze protocol, limits, performance goals and decisions.
+- M1: consensus/codec/crypto/genesis; `node --test test/consensus.test.mjs`.
+- M2: SQLite chain/mempool/mining; `node --test test/chain.test.mjs`.
+- M3: wallet/API/CLI/P2P; `node --test test/wallet.test.mjs test/network.test.mjs`.
+- M4: real five-process adversarial demo; `node tools/demo.mjs`.
+- M5: parser/validation fuzz and fault workload; `node tools/fuzz.mjs --seconds 30`; `node --test test/fault.test.mjs`; `node tools/bench.mjs`.
+- M6: file review, tooling/security/licences/release, clean build and deterministic artifact comparison; `node tools/check.mjs`; `node tools/release.mjs`; `node tools/validate.mjs`.
+
+Commands will be kept aligned with the delivered implementation. No milestone approval is required. See STATUS.md for actual execution state and VALIDATION_REPORT.md for evidence.
+
+- M7: desktop/phone apps: `node apps/tools/build.mjs`; `node --test apps/test/*.test.mjs`; `npm --prefix apps run test:ui`; `node apps/tools/bench.mjs`; `node apps/tools/sbom.mjs`; `node apps/tools/package-desktop.mjs`. Build a runnable Windows portable app, test actual regtest signing/backup/restore, responsive layouts, native isolation, concurrent reservations and lost replies. Report mobile emulation separately from physical testing. See apps/VALIDATION_REPORT.md for final evidence.
+
+Progress: M0–M6 implemented and locally exercised. Supported aggregate9/9 commands,33 tests, demo/recovery/supply, fuzz/workload, review fixes and two clean local Git-checkout builds/archive comparison passed. Final documentation-only updates are followed by review-hash/build and packaging/reproduction checks. `node tools/review-manifest.mjs --write` records file hashes after reviewing changes. `node tools/reproduce.mjs` uses two clean local Git checkouts if a clean repository exists, otherwise clean source copies. Unsupported cross-platform/native instrumentation and external assessment/launch prerequisites remain explicitly outside the validated gate; no public deployment occurs.
+
+- M8: native Play/App Store projects: apps/mobile/SPEC.md. Freeze platform/authentication boundaries, install pinned Capacitor/JDK/Android SDK, implement native adapters and TLS bearer gateway, build APK/AAB, supply Xcode/signing/CI/store materials, test/review/document actual limits.
+
+M8 local source/build verification is complete where supported; exact commands/results in apps/mobile/VALIDATION_REPORT.md. Android/iOS device execution, macOS compilation/signing, production upload identities, owner declarations and upstream build-advisory remediation are remaining release gates. No store approval/publication is claimed.
+M9 guided setup: tools/local-setup/start-wallet.ps1; check.mjs; stop-wallet.ps1; connect-android.ps1; mine-test-coins.ps1. Verify actual node network/zero peers, HTTP/TLS, restart and desktop welcome UI. Then guide private wallet creation/backup, physical Android USB authorization, guarded APK install, manual test-CA trust, native pairing/import, real regtest mining and transfer. SETUP.md records the sequence.
+
+M9 updated sequence: start-wallet follows the saved desktop connection; control.mjs provides bounded authenticated local stop/refresh; refresh-phone.ps1 replaces restarting the node. build-local-android.ps1 creates the private localhost-only trust build; connect-android.ps1 checks artifact and signer before a data-preserving update. Run `node --test test/local-setup.test.mjs`, strict checks and PowerShell parse checks. Actual Galaxy A05s/API35 now passed three instrumentation tests including domain-scoped TLS after the user reported removing global CA trust. Continue private user pairing/import, address/balance reconciliation and payment checks. Earlier no-device/failed-emulator reports remain historical evidence.
+
+M10 QR scanning: user requested address camera reads and phone-to-desktop QR pairing. Add QR-only native capture with on-demand camera permission, no image uploads, strict selected-network address validation and bounded/versioned/expiring pairing data. Scanning fills reviewable fields only; never signs, broadcasts or pairs automatically. Test malformed/wrong-network/expired/duplicate-field QR data, cancellation/denied camera behavior, native wiring and real phone scanning where the user can point the camera. Rebuild with the app-only localhost CA, update the known signer without clearing wallet data, and retain clear iOS-uncompiled limitations.
+
+M11 implement automatic managed phone-access preparation in desktop IPC; loading/error/retry UX instead of silently swallowed errors. Test with an isolated real full node/service and actual Electron setup, used/expired/missing code and stopped-service restart; prove existing node PID/tip preserved. Include the lifecycle helper in the Windows app package and verify it under the packaged Electron runtime. Rebuild desktop assets, then user closes/reopens once to load the updated IPC. Live phone QR pairing remains a private physical-user action; do not log it.
+
+M11 verification update: final app17/17, core35/35, UI5/5 passed. Actual desktop exit plus live gateway/node preservation asserted. Package0.3.1 desktop and execute the same recovery test with CAIRN_TEST_DESKTOP_PACKAGE; finish generic final-JSON APK/AAB, strict source format/lint/review/hash checks and deterministic source packaging. No public launch or OS trust change.
+
+M10/M11 delivered: source tar243-file inventory/extraction and repeated archives pass; Windows portable110-file verification and ZIP reproduction pass; clean Android241-task build produces identical unsigned AAB. Source syntax85/lint/format/limited secrets/review hashes pass. Final phone optical pairing requires reconnection (last probe0 authorized devices); App Store/Mac/signing/independent assessment and retained upstream build-advisory gates remain external. See final evidence/setup/qr-final-* records.
+
+M12: implement private Wi-Fi config/certificate helper, exact-interface HTTPS and subnet restriction, desktop LAN QR, app-scoped exact-IP Android trust, guarded update and narrowly scoped firewall tooling. Verify with isolated node + actual LAN-address TLS tests, unit/UI/JVM/lint/strict source checks and local APK build. Keep real n1 stopped at user request.
+
+Appearance update: implement shared pre-paint theme loader and settings; repair CRN labels and Send balance privacy; add distinct reward icon. Verify saved theme/reload/OS changes, narrow/large balances, QR contrast, hidden Send balances, real Electron flow and Android build/JVM/lint; rebuild portable desktop and local phone APK without restarting the real node or altering wallet data.
+
+Appearance verification complete:6/6 full UI,22/22 app,10 JVM and3 device tests pass; final portable113-file verification passes; Android installed with data preserved. See apps/APPEARANCE_UPDATE.md. Earlier M12/global release-hash refresh and external gates remain separately tracked.
+
+M14 mainnet and testnet: (1) baseline and threat/release inventory, durable findings; (2) adversarial consensus/storage/P2P/API/wallet review and fixes with regression tests; (3) audit machine-specific content and public artifact boundaries, add deterministic release privacy checks; (4) practical isolated mainnet/testnet operator setup and network identity validation; (5) sustained attack/fault/fuzz/scale measurements and current advisory/licence/SBOM checks; (6) full file review, clean-source builds/reproducibility, updated operator/recovery docs, readiness/traceability evidence. Work only in new var/m14-* test directories; preserve current local wallet/node/gateway. Commands and findings tracked in NETWORK_READINESS.md and evidence/m14/.
+
+M14 completion verification: core/app/UI tests; tools/network-qualification.mjs --network mainnet and --network testnet; tools/network-scale.mjs 5000; tools/demo.mjs; tools/fuzz.mjs --seconds 60; tools/bench.mjs; tools/workload.mjs --seconds 90; strict source/privacy/review checks; selected dependency inventories and unfiltered advisory report; generic artifact scans; two clean source/checkout builds and artifact comparisons. Public launch remains externally gated. Current evidence under evidence/m14.
+
+2026-11-16 M14 closeout: completed interrupted clean checkouts and corrected packaged tests; patched Electron from verified official45.3.3 archive; app24/UI6/portable124 checks pass; clean Android213 tasks/JVM10 and exact APK/AAB reproducibility pass; native candidate verification and same-host repeated ZIP equality pass. Final current-source aggregate/clean checkout plus source archive/checksums/docs consistency closeout follows. External all-platform/native advisory/independent assessment and public-network operation remain gated, never implicitly approved.
+
+Final current implementation validation completed 9/9 at 560228d0463758b9f02a3b56138f40ff8497a333 with 63 core tests and two byte-identical clean-checkout source archives. Final metadata/archive integrity is recorded in dist/M14_RELEASE.json. Internal local candidate scope delivered; remaining public-operation/independent/unsupported-platform/advisory gates are explicit in M14_VALIDATION.md and are not labelled complete.
+
+M15 active: full native-resolution evidence and advisory classification; transaction-heavy600-second five-process qualification; reviewed strict checks, regressions and current-source verification. Commands/evidence and actual limitations will be recorded in M15_READINESS.md. Keep all M14 release artifacts historical/unchanged unless a runtime fix requires a new candidate. Public deployment is not part of this local engineering step.
+
+M15 local qualification passed. Current evidence/remaining external gates: M15_READINESS.md and RESUME_M15.md. Final reviewed clean-source/build/artifact records are consolidated in dist/M15_RELEASE.json; do not reuse M14 candidate hashes for current source.
+
+M16 active: preserve reported failures; reproduce with per-node snapshots; commit a deterministic mined-before-get network regression failing on rc.3; fix bounded request scheduling; run focused/full tests and repeated demos; review, clean-checkout verification and rc.4 source/desktop artifacts. See M16_SYNC_FIX.md.
+
+M16: targeted regression and capacity tests failed before/passed after;72 core/24 app and5 full demos pass. Final clean-source/artifact proof follows the reviewed checkpoint and is recorded in dist/M16_RELEASE.json.

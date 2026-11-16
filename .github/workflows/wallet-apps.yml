@@ -1,0 +1,37 @@
+name: wallet-apps
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  app-validation:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version-file: .node-version
+          cache: npm
+          cache-dependency-path: apps/package-lock.json
+      - run: npm ci --ignore-scripts
+      - run: npm --prefix apps ci --ignore-scripts
+      - run: node apps/tools/install-desktop-runtime.mjs
+      - run: node apps/tools/build.mjs
+      - run: node --test apps/test/*.test.mjs
+      - run: node apps/node_modules/@playwright/test/cli.js install --with-deps chromium
+      - if: runner.os == 'Linux'
+        run: xvfb-run -a npm --prefix apps run test:ui
+      - if: runner.os != 'Linux'
+        run: npm --prefix apps run test:ui
+      - run: node apps/tools/sbom.mjs
+      - run: npm --prefix apps audit --audit-level=low
+      - if: runner.os == 'Windows'
+        run: node apps/tools/package-desktop.mjs
+      - if: runner.os == 'Windows'
+        run: node apps/tools/verify-package.mjs

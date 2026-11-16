@@ -1,0 +1,10 @@
+{
+  "network": "testnet",
+  "genesis": "00afc1a8f2108d8f4c79755431c1b6402eaba1fc3743d43641a5edcca760ac11",
+  "dir": ".cairn/testnet",
+  "bind": "127.0.0.1",
+  "port": 29371,
+  "rpcPort": 29372,
+  "allowLocal": false,
+  "peers": []
+}

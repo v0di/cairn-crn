@@ -1,0 +1,39 @@
+{
+  "format": 1,
+  "version": "45.3.3",
+  "node": "24.22.3",
+  "chromium": "156.0.8078.100",
+  "source": "https://github.com/electron/electron/releases/download/v45.3.3/SHASUMS256.txt",
+  "platforms": {
+    "win32-x64": {
+      "file": "electron-v45.3.3-win32-x64.zip",
+      "sha256": "49dd2d3875944f08de03d34595cd30093c588b9edcabb41a0ac481028a3a5a8a",
+      "executable": "electron.exe"
+    },
+    "win32-arm64": {
+      "file": "electron-v45.3.3-win32-arm64.zip",
+      "sha256": "86a22b905a56566a221dfc225750317e50be326b33d8bf29292bc883b78661e3",
+      "executable": "electron.exe"
+    },
+    "darwin-x64": {
+      "file": "electron-v45.3.3-darwin-x64.zip",
+      "sha256": "151d249b646eb8b99f1bea40aff217b10d8e21246ad8c07bb3a5982e2722660f",
+      "executable": "Electron.app/Contents/MacOS/Electron"
+    },
+    "darwin-arm64": {
+      "file": "electron-v45.3.3-darwin-arm64.zip",
+      "sha256": "25ae0ce40ee462433c1029b8fcc485949fc8a89394b62b70887d7793898edc89",
+      "executable": "Electron.app/Contents/MacOS/Electron"
+    },
+    "linux-x64": {
+      "file": "electron-v45.3.3-linux-x64.zip",
+      "sha256": "0a63ce0e2b6a69d6ced7194949934b8414a6dadeca82910f88dc8720a1433269",
+      "executable": "electron"
+    },
+    "linux-arm64": {
+      "file": "electron-v45.3.3-linux-arm64.zip",
+      "sha256": "d0f66fca246ae244b8a9e08344b1d9383534e912ef364a80c5afe6e1698705a2",
+      "executable": "electron"
+    }
+  }
+}
