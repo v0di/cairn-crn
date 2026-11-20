@@ -1,0 +1,19 @@
+{
+  "gradle": "8.14.8",
+  "javaAndAndroidTasksPassed": true,
+  "reusedVerifiedNativeLibraries": true,
+  "artifacts": [
+    {
+      "artifact": "Cairn-Wallet-rustdev.apk",
+      "gradle8148Sha256": "536b8f0595caad87ca7104ee26d307dbb1b8f36d171d97fb6a9a86a969e89921",
+      "shippedSha256": "536b8f0595caad87ca7104ee26d307dbb1b8f36d171d97fb6a9a86a969e89921",
+      "identical": true
+    },
+    {
+      "artifact": "Cairn-Wallet-unsigned.aab",
+      "gradle8148Sha256": "03dee17935a029f24932fb4a1ef737086ec19ff2c2c79574532288e110b00e5f",
+      "shippedSha256": "03dee17935a029f24932fb4a1ef737086ec19ff2c2c79574532288e110b00e5f",
+      "identical": true
+    }
+  ]
+}
