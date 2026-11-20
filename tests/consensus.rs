@@ -68,6 +68,17 @@ fn target_and_subsidy_boundaries() {
     assert_eq!(subsidy(210_000), 5_000_000_000);
     assert_eq!(subsidy(210_001), 2_500_000_000);
     assert_eq!(subsidy(u32::MAX), 0);
+    let issued: u64 = (0..33)
+        .map(|era| {
+            let first = era * 210_000 + 1;
+            let amount = 5_000_000_000u64 / (1u64 << era);
+            assert_eq!(subsidy(first), amount);
+            assert_eq!(subsidy(first + 209_999), amount);
+            amount * 210_000
+        })
+        .sum();
+    assert_eq!(subsidy(6_930_001), 0);
+    assert_eq!(issued, cairn_rust::consensus::MAX_MONEY);
 }
 
 #[test]

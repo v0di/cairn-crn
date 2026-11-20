@@ -56,7 +56,7 @@ try {
         & .\gradlew.bat @gradleArguments :app:testDebugUnitTest :app:lintRelease :app:assembleDebug :app:assembleDebugAndroidTest :app:bundleRelease
         if ($LASTEXITCODE -ne 0) { throw 'Android validation and packaging failed' }
     } finally { Pop-Location }
-    $dest = Join-Path $repo 'dist/Cairn-Android-0.3.2'
+    $dest = Join-Path $repo 'dist/Cairn-Android-0.3.3'
     if (Test-Path -LiteralPath $dest) { throw 'Move the previous Android candidate before rebuilding' }
     New-Item -ItemType Directory $dest -Force | Out-Null
     $build = Join-Path $repo 'mobile/android/app/build/outputs'

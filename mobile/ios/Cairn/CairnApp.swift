@@ -3,6 +3,25 @@ import CoreImage.CIFilterBuiltins
 import SwiftUI
 import UniformTypeIdentifiers
 
+private enum WalletTone {
+    case good, warning, error
+
+    func color(_ scheme: ColorScheme) -> Color {
+        let dark = scheme == .dark
+        switch self {
+        case .good: return Color(red: dark ? 0.54 : 0.08, green: dark ? 0.85 : 0.41, blue: dark ? 0.69 : 0.28)
+        case .warning: return Color(red: dark ? 0.96 : 0.45, green: dark ? 0.82 : 0.31, blue: dark ? 0.50 : 0.0)
+        case .error: return Color(red: dark ? 1.0 : 0.63, green: dark ? 0.67 : 0.18, blue: dark ? 0.67 : 0.22)
+        }
+    }
+}
+
+private struct WalletNotice: Identifiable {
+    let id = UUID()
+    let text: String
+    let tone: WalletTone
+}
+
 private enum WalletError: LocalizedError {
     case operation(String)
     var errorDescription: String? {
@@ -88,9 +107,17 @@ private final class WalletModel: ObservableObject {
     @Published var balance: [String: Any] = [:]
     @Published var history: [String: Any] = [:]
     @Published var busy = false
-    @Published var errorText: String?
+    @Published var notice: WalletNotice?
+    @Published var stale = false
     private var bridge: RustWallet?
     private var root: URL?
+    private var revision: UInt64 = 0
+    private var refreshing = false
+    private var olderHistory = false
+
+    func show(_ text: String, tone: WalletTone = .error) {
+        notice = WalletNotice(text: text, tone: tone)
+    }
 
     func select(_ network: String) async {
         guard !busy, ["regtest", "testnet", "mainnet"].contains(network) else { return }
@@ -99,6 +126,8 @@ private final class WalletModel: ObservableObject {
         endpoint = ""
         balance = [:]
         history = [:]
+        stale = false
+        olderHistory = false
         do {
             if root == nil {
                 let base = try FileManager.default.url(for: .applicationSupportDirectory,
@@ -114,24 +143,52 @@ private final class WalletModel: ObservableObject {
             guard let root else { throw WalletError.operation("wallet-storage-unavailable") }
             bridge = RustWallet(root, network: network)
             await refreshWallet()
-        } catch { errorText = error.localizedDescription }
+        } catch { show(error.localizedDescription) }
     }
 
     func run(_ op: String, fields: [String: Any] = [:], password: Data = Data()) async -> [String: Any]? {
         guard !busy, let bridge else { return nil }
+        revision &+= 1
         busy = true
         defer { busy = false }
         do {
-            var request = fields
-            request["op"] = op
-            let bytes = try JSONSerialization.data(withJSONObject: request)
-            let output = try await bridge.request(bytes, password: password)
-            guard let info = try JSONSerialization.jsonObject(with: output) as? [String: Any] else {
-                throw WalletError.operation("wallet-response")
+            return try await request(bridge, op, fields: fields, password: password)
+        } catch { show(error.localizedDescription); return nil }
+    }
+
+    private func request(_ bridge: RustWallet, _ op: String, fields: [String: Any],
+                         password: Data = Data()) async throws -> [String: Any] {
+        var payload = fields
+        payload["op"] = op
+        let bytes = try JSONSerialization.data(withJSONObject: payload)
+        let output = try await bridge.request(bytes, password: password)
+        guard let info = try JSONSerialization.jsonObject(with: output) as? [String: Any] else {
+            throw WalletError.operation("wallet-response")
+        }
+        if let error = info["error"] as? String { throw WalletError.operation(error) }
+        guard let result = info["result"] as? [String: Any] else { throw WalletError.operation("wallet-response") }
+        return result
+    }
+
+    func refreshVisible(includeHistory: Bool) async {
+        guard !busy, !refreshing, !endpoint.isEmpty, !address.isEmpty, let bridge else { return }
+        let started = revision
+        refreshing = true
+        defer { refreshing = false }
+        do {
+            let report = try await request(bridge, "wallet-view", fields: ["history": includeHistory])
+            guard !Task.isCancelled, started == revision else { return }
+            if let update = report["balance"] as? [String: Any],
+               NSDictionary(dictionary: update) != NSDictionary(dictionary: balance) { balance = update }
+            if let update = report["history"] as? [String: Any],
+               !olderHistory || update["tip"] as? String != history["tip"] as? String {
+                if NSDictionary(dictionary: update) != NSDictionary(dictionary: history) { history = update }
+                olderHistory = false
             }
-            if let error = info["error"] as? String { throw WalletError.operation(error) }
-            return info["result"] as? [String: Any]
-        } catch { errorText = error.localizedDescription; return nil }
+            if stale { stale = false }
+        } catch {
+            if !Task.isCancelled, started == revision, !stale { stale = true }
+        }
     }
 
     func refreshWallet() async {
@@ -142,13 +199,16 @@ private final class WalletModel: ObservableObject {
     }
 
     func refreshBalance() async {
-        if let current = await run("balance") { balance = current }
+        if let current = await run("balance") { balance = current; stale = false }
     }
 
     func refreshHistory(older: Bool = false) async {
         let cursor: Any = older ? (history["cursor"] ?? NSNull()) : NSNull()
         let tip: Any = older ? (history["tip"] ?? NSNull()) : NSNull()
-        if let result = await run("history", fields: ["cursor": cursor, "tip": tip]) { history = result }
+        if let result = await run("history", fields: ["cursor": cursor, "tip": tip]) {
+            history = result
+            olderHistory = older
+        }
     }
 }
 
@@ -165,7 +225,10 @@ private struct Approval: Identifiable {
 }
 
 private struct WalletView: View {
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.colorScheme) private var colorScheme
     @StateObject private var wallet = WalletModel()
+    @State private var tab = 0
     @AppStorage("network") private var savedNetwork = "regtest"
     @AppStorage("appearance") private var appearance = "System"
     @AppStorage("hideBalances") private var hide = false
@@ -185,18 +248,19 @@ private struct WalletView: View {
     @State private var scan: ScanPurpose?
 
     var body: some View {
-        TabView {
+        TabView(selection: $tab) {
             NavigationStack {
                 List {
                     Section {
                         VStack(alignment: .leading, spacing: 8) {
                             Text("Spendable").font(.subheadline)
                             Text(hide ? "••••••" : units(wallet.balance["spendable"]))
-                                .font(.largeTitle.bold()).foregroundStyle(.mint).lineLimit(1).minimumScaleFactor(0.6)
+                                .font(.largeTitle.bold()).foregroundStyle(WalletTone.good.color(colorScheme)).lineLimit(1).minimumScaleFactor(0.6)
                             if !hide && wallet.balance["spendable"] != nil {
-                                Text("Pending \(units(wallet.balance["unconfirmed"]))").font(.footnote)
-                                Text("Immature \(units(wallet.balance["immature"]))").font(.footnote)
+                                Text("Pending \(units(wallet.balance["unconfirmed"]))").font(.footnote).foregroundStyle(WalletTone.warning.color(colorScheme))
+                                Text("Immature \(units(wallet.balance["immature"]))").font(.footnote).foregroundStyle(WalletTone.warning.color(colorScheme))
                             }
+                            if wallet.stale { Text("Node unavailable. Showing the last update.").font(.footnote).foregroundStyle(WalletTone.warning.color(colorScheme)) }
                         }.padding(.vertical, 8)
                         Button("Refresh balance") { Task { await wallet.refreshBalance() } }
                     }
@@ -212,7 +276,7 @@ private struct WalletView: View {
                 }.navigationTitle("Cairn").toolbar {
                     ToolbarItem(placement: .topBarTrailing) { networkPicker }
                 }
-            }.tabItem { Label("Wallet", systemImage: "wallet.bifold") }
+            }.tabItem { Label("Wallet", systemImage: "wallet.bifold") }.tag(0)
             NavigationStack {
                 Form {
                     TextField("Receiving address", text: $recipient)
@@ -228,7 +292,7 @@ private struct WalletView: View {
                         }
                     }
                 }.navigationTitle("Send")
-            }.tabItem { Label("Send", systemImage: "arrow.up.right") }
+            }.tabItem { Label("Send", systemImage: "arrow.up.right") }.tag(1)
             NavigationStack {
                 List {
                     Button("Refresh history") { Task { await wallet.refreshHistory() } }
@@ -237,6 +301,7 @@ private struct WalletView: View {
                             let net = row["net"] as? String ?? ""
                             let kind = row["coinbase"] as? Bool == true ? "Mining reward" : net.hasPrefix("-") ? "Sent" : "Received"
                             Text(hide ? kind : "\(kind)  \(units(net))").font(.headline)
+                                .foregroundStyle((net.hasPrefix("-") ? WalletTone.error : .good).color(colorScheme))
                             Text("\(row["confirmations"] as? Int ?? 0) confirmations").font(.caption)
                             Text(row["txid"] as? String ?? "").font(.caption2.monospaced()).textSelection(.enabled)
                         }
@@ -245,11 +310,12 @@ private struct WalletView: View {
                         Button("Older activity") { Task { await wallet.refreshHistory(older: true) } }
                     }
                 }.navigationTitle("Activity")
-            }.tabItem { Label("Activity", systemImage: "clock") }
+            }.tabItem { Label("Activity", systemImage: "clock") }.tag(2)
             NavigationStack {
                 Form {
                     Section("Node connection") {
                         Text(wallet.endpoint.isEmpty ? "No node paired" : wallet.endpoint)
+                            .foregroundStyle((wallet.endpoint.isEmpty ? WalletTone.warning : .good).color(colorScheme))
                         Button("Scan desktop invitation") { scan = .pairing }
                         Button("Enter invitation") { invitation = ""; showEntry = true }
                         if !wallet.endpoint.isEmpty {
@@ -277,15 +343,32 @@ private struct WalletView: View {
                         }
                     }
                 }.navigationTitle("Settings")
-            }.tabItem { Label("Settings", systemImage: "gearshape") }
+            }.tabItem { Label("Settings", systemImage: "gearshape") }.tag(3)
         }
         .disabled(wallet.busy)
         .overlay(alignment: .topTrailing) { if wallet.busy { ProgressView().padding() } }
         .preferredColorScheme(appearance == "Dark" ? .dark : appearance == "Light" ? .light : nil)
         .task { await wallet.select(savedNetwork) }
-        .alert("Cairn Wallet", isPresented: Binding(get: { wallet.errorText != nil }, set: { if !$0 { wallet.errorText = nil } })) {
-            Button("OK") { wallet.errorText = nil }
-        } message: { Text(wallet.errorText ?? "") }
+        .task(id: scenePhase) {
+            guard scenePhase == .active else { return }
+            while !Task.isCancelled {
+                if tab == 0 || tab == 2 { await wallet.refreshVisible(includeHistory: tab == 2) }
+                try? await Task.sleep(for: .seconds(wallet.stale ? 12 : 4))
+            }
+        }
+        .overlay(alignment: .bottom) {
+            if let notice = wallet.notice {
+                Text(notice.text).font(.footnote).padding(12)
+                    .foregroundStyle(notice.tone.color(colorScheme))
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
+                    .padding(.horizontal).padding(.bottom, 54)
+                    .allowsHitTesting(false)
+                    .task(id: notice.id) {
+                        try? await Task.sleep(for: .seconds(8))
+                        if !Task.isCancelled, wallet.notice?.id == notice.id { wallet.notice = nil }
+                    }
+            }
+        }
         .sheet(isPresented: $showCreate) {
             passwordSheet("Create wallet") { data in
                 Task { if await wallet.run("create", password: data) != nil { await wallet.refreshWallet() } }
@@ -304,7 +387,8 @@ private struct WalletView: View {
                         Task {
                             if let result = await wallet.run("send", fields: ["approval": payment.payload["approval"] ?? ""], password: data) {
                                 let prefix = result["uncertain"] as? Bool == true ? "Broadcast uncertain. Saved transaction" : "Broadcast transaction"
-                                wallet.errorText = "\(prefix) \(result["txid"] as? String ?? "")"
+                                wallet.show("\(prefix) \(result["txid"] as? String ?? "")",
+                                            tone: result["uncertain"] as? Bool == true ? .warning : .good)
                             }
                         }
                     }
@@ -385,7 +469,7 @@ private struct WalletView: View {
                 let bytes = try file.read(upToCount: 4097) ?? Data()
                 if bytes.count > 4096 { throw WalletError.operation("wallet-size") }
                 password = ""; restoreBytes = bytes
-            } catch { wallet.errorText = error.localizedDescription }
+            } catch { wallet.show(error.localizedDescription) }
         }
         .sheet(isPresented: Binding(get: { restoreBytes != nil }, set: { if !$0 { restoreBytes = nil } })) {
             passwordSheet("Restore encrypted backup") { data in
@@ -400,7 +484,7 @@ private struct WalletView: View {
         }
         .fileExporter(isPresented: $export, document: backup, contentType: .data,
                       defaultFilename: "cairn-\(savedNetwork).wallet") { result in
-            if case .failure(let error) = result { wallet.errorText = error.localizedDescription }
+            if case .failure(let error) = result { wallet.show(error.localizedDescription) }
             backup = BackupDocument()
         }
     }

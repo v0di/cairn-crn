@@ -1,6 +1,6 @@
 param(
     [Parameter(Mandatory)][string]$Desktop,
-    [ValidatePattern('^[A-Za-z0-9][A-Za-z0-9._-]*$')][string]$FolderName = 'Cairn-Rust-0.3'
+    [ValidatePattern('^[A-Za-z0-9][A-Za-z0-9._-]*$')][string]$FolderName = 'cairn'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -10,7 +10,7 @@ if (Test-Path -LiteralPath $destination) { throw 'The candidate destination alre
 
 $source = @(
     'src','tests','examples','tools','.github','desktop/src','desktop/assets','desktop/Cargo.toml','desktop/Cargo.lock',
-    'Cargo.toml','Cargo.lock','rust-toolchain.toml','.gitignore','LICENSE','mobile/README.md',
+    'Cargo.toml','Cargo.lock','rust-toolchain.toml','.gitignore','.gitattributes','LICENSE','mobile/README.md',
     'mobile/rust/Cargo.toml','mobile/rust/Cargo.lock','mobile/rust/src','mobile/ios',
     'mobile/android/build.gradle','mobile/android/gradle.properties','mobile/android/settings.gradle',
     'mobile/android/gradlew','mobile/android/gradlew.bat','mobile/android/gradle',
@@ -49,28 +49,24 @@ $publicEvidence = @(
     'm29-desktop-dependencies.json','m29-desktop-process.json','m29-desktop-package.json',
     'm29-picker-visual-check.json','m30-desktop-process.json','m30-desktop-package.json',
     'm31-desktop-process.json','m31-desktop-package.json','m33-desktop-process.json',
-    'm33-desktop-package.json','m34-desktop-process.json','m34-desktop-package.json'
+    'm33-desktop-package.json','m34-desktop-process.json','m34-desktop-package.json',
+    'm35-windows-reproducibility.json','m35-windows-package.json','m35-linux-package.json',
+    'm35-linux-runtime.json','m35-desktop-process.json','m35-desktop-package.json',
+    'm35-android-artifacts.json','m35-networks.json','m35-demo.json','m35-core-dependencies.json',
+    'm35-desktop-dependencies.json','m35-mobile-dependencies.json','m35-linux-dependencies.json',
+    'm35-android-maven.json','m35-wallet-measure.json','m35-fuzz.json'
 )
 foreach ($name in $publicEvidence) {
     $path = Join-Path $root "evidence/$name"
     if (Test-Path -LiteralPath $path -PathType Leaf) { Add-File (Get-Item -LiteralPath $path) }
 }
 $releases = @()
-$desktopRelease = @('Cairn-Wallet-Rust-0.3-wallet-picker-windows-x64',
-                    'Cairn-Wallet-Rust-0.3-wallet-setup-windows-x64',
-                    'Cairn-Wallet-Rust-0.3-auto-notices-windows-x64','Cairn-Wallet-Rust-0.3-notifications-windows-x64',
-                    'Cairn-Wallet-Rust-0.3-desktop-windows-x64',
-                    'Cairn-Wallet-Rust-0.3-refresh-windows-x64',
-                    'Cairn-Wallet-Rust-0.3-windows-x64') |
-    Where-Object { Test-Path -LiteralPath (Join-Path $root "dist/$_/SHA256SUMS") -PathType Leaf } |
-    Select-Object -First 1
-foreach ($release in @('Cairn-Rust-0.3-windows-x64',$desktopRelease,'Cairn-Android-0.3.2')) {
-    if (!$release) { continue }
+foreach ($release in @('cairn-windows-x64','cairn-wallet-windows-x64','Cairn-Android-0.3.3')) {
     $folder = Join-Path $root "dist/$release"
     $sums = Join-Path $folder 'SHA256SUMS'
-    if (!(Test-Path -LiteralPath $sums -PathType Leaf)) { continue }
-    if ($release -ceq 'Cairn-Android-0.3.2') {
-        $androidGate = Get-Content (Join-Path $root 'evidence/m26-android-artifacts.json') -Raw | ConvertFrom-Json
+    if (!(Test-Path -LiteralPath $sums -PathType Leaf)) { throw "Release package missing: $release" }
+    if ($release -ceq 'Cairn-Android-0.3.3') {
+        $androidGate = Get-Content (Join-Path $root 'evidence/m35-android-artifacts.json') -Raw | ConvertFrom-Json
         if (!$androidGate.apkSignature -or !$androidGate.alignment16K -or !$androidGate.bundletoolValidated) {
             throw 'Android artifact validation is required'
         }
@@ -93,9 +89,9 @@ foreach ($release in @('Cairn-Rust-0.3-windows-x64',$desktopRelease,'Cairn-Andro
     Add-File (Get-Item -LiteralPath $sums)
     $releases += $release
 }
-foreach ($archiveName in @('Cairn-iOS-0.3.2-source.zip','Cairn-Rust-0.3-linux-x64.tar.gz')) {
+foreach ($archiveName in @('Cairn-iOS-0.3.3-source.zip','cairn-linux-x64.tar.gz')) {
     $archive = Join-Path $root "dist/$archiveName"
-    if (!(Test-Path -LiteralPath "$archive.sha256" -PathType Leaf)) { continue }
+    if (!(Test-Path -LiteralPath "$archive.sha256" -PathType Leaf)) { throw "Release archive missing: $archiveName" }
     $digest = (Get-Content -LiteralPath "$archive.sha256" -Raw).Trim().Split(' ')[0]
     if ($digest -cnotmatch '^[0-9a-f]{64}$') { throw 'Malformed archive checksum' }
     Add-File (Get-Item -LiteralPath $archive) $digest
@@ -120,7 +116,9 @@ $logNames = @('m26-core-tests.log','m26-desktop-tests.log','m26-mobile-bridge-te
               'm30-desktop-build.log','m30-desktop-clippy.log','m31-desktop-tests.log',
               'm31-desktop-build.log','m31-desktop-clippy.log','m33-final-desktop-tests.log',
               'm33-desktop-build.log','m33-desktop-clippy.log','m34-desktop-tests.log',
-              'm34-desktop-build.log','m34-desktop-clippy.log')
+              'm34-desktop-build.log','m34-desktop-clippy.log','m35-core-tests.log',
+              'm35-desktop-tests.log','m35-mobile-tests.log','m35-android-build.log',
+              'm35-core-clippy.log','m35-desktop-clippy.log','m35-mobile-clippy.log')
 foreach ($log in $logNames) {
     $inputLog = Join-Path $root "evidence/$log"
     if (!(Test-Path -LiteralPath $inputLog -PathType Leaf)) { continue }

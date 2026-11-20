@@ -38,7 +38,7 @@ The debug APK uses `org.cairn.wallet.rustdev` and the build host’s Android deb
 On a test device or emulator, install the standalone APK and the instrumented test package, then run the test runner. Substitute a serial from `adb devices` for `TEST_SERIAL`.
 
 ```powershell
-adb -s TEST_SERIAL install -r dist/Cairn-Android-0.3.2/Cairn-Wallet-rustdev.apk
+adb -s TEST_SERIAL install -r dist/Cairn-Android-0.3.3/Cairn-Wallet-rustdev.apk
 adb -s TEST_SERIAL install -r mobile/android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 adb -s TEST_SERIAL shell am instrument -w org.cairn.wallet.rustdev.test/androidx.test.runner.AndroidJUnitRunner
 ```

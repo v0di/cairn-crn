@@ -1,7 +1,8 @@
 param(
     [Parameter(Mandatory)][string]$Ndk,
-    [string]$Directory = 'dist/Cairn-Android-0.3.2',
-    [string]$BundleTool
+    [string]$Directory = 'dist/Cairn-Android-0.3.3',
+    [string]$BundleTool,
+    [string]$Evidence = 'evidence/m35-android-artifacts.json'
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
@@ -85,5 +86,5 @@ if ($BundleTool) {
 }
 $proof = [ordered]@{artifacts=$found;apkSignature=$true;alignment16K=$true;bundletoolValidated=$validatedBundle}
 $result = ConvertTo-Json -InputObject $proof -Depth 7
-$result | Set-Content -Encoding utf8 -LiteralPath (Join-Path $root 'evidence/m26-android-artifacts.json')
+$result | Set-Content -Encoding utf8 -LiteralPath (Join-Path $root $Evidence)
 $result

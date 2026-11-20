@@ -150,6 +150,13 @@ fn phone_wallet_restores_persists_pairing_reviews_sends_and_reads_activity() -> 
     let node = Fixture::new(&temp.0.join("node"))?;
     let password = b"Disposal test passphrase";
     let mut alice = MobileWallet::open(&temp.0.join("alice"), "regtest")?;
+    call(
+        &mut alice,
+        json!({"op":"pair","invitation":node.phone.issue()?}),
+        &[],
+    )?;
+    drop(alice);
+    let mut alice = MobileWallet::open(&temp.0.join("alice"), "regtest")?;
     let mut bob = MobileWallet::open(&temp.0.join("bob"), "regtest")?;
     let alice_address = call(&mut alice, json!({"op":"create"}), password)?["address"]
         .as_str()
@@ -226,10 +233,10 @@ fn phone_wallet_restores_persists_pairing_reviews_sends_and_reads_activity() -> 
         password,
     )?;
     assert!(sent.get("uncertain").is_none());
-    assert_eq!(
-        call(&mut bob, json!({"op":"balance"}), &[])?["unconfirmed"],
-        "125000000"
-    );
+    let pending = call(&mut bob, json!({"op":"wallet-view","history":true}), &[])?;
+    assert_eq!(pending["balance"]["unconfirmed"], "125000000");
+    assert_eq!(pending["balance"]["spendable"], "0");
+    assert_eq!(pending["history"]["tip"], pending["balance"]["tip"]);
     node.mine(&alice_address, 1)?;
     let bob_history = call(
         &mut bob,
@@ -238,6 +245,11 @@ fn phone_wallet_restores_persists_pairing_reviews_sends_and_reads_activity() -> 
     )?;
     assert_eq!(bob_history["entries"][0]["net"], "125000000");
     assert_eq!(bob_history["entries"][0]["txid"], sent["txid"]);
+    let confirmed = call(&mut bob, json!({"op":"wallet-view","history":true}), &[])?;
+    assert_eq!(confirmed["balance"]["spendable"], "125000000");
+    assert_eq!(confirmed["balance"]["unconfirmed"], "0");
+    assert_eq!(confirmed["balance"]["height"], 5);
+    assert_eq!(confirmed["history"], bob_history);
     let alice_history = call(
         &mut alice,
         json!({"op":"history","tip":null,"cursor":null}),

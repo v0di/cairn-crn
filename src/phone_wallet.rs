@@ -124,7 +124,6 @@ impl MobileWallet {
             "pair" => {
                 wire::fields(&value, &["op", "invitation"])?;
                 let client = phone::PhoneClient::pair(wire::text(&value, "invitation")?, self.net)?;
-                erase_if_present(&self.connection_file)?;
                 client.save(&self.connection_file)?;
                 self.remote = Some(client.address());
                 self.endpoint = Some(Endpoint::phone(client));
@@ -142,15 +141,12 @@ impl MobileWallet {
             "balance" => {
                 wire::fields(&value, &["op"])?;
                 let address = self.address()?;
-                let endpoint = self.endpoint()?;
-                let mut report = endpoint.balance(&address)?;
-                let status = endpoint.call("status", json!({}))?;
-                if status["tip"] != report["tip"] {
-                    return Err("tip-changed-retry".into());
-                }
-                report["height"] = status["height"].clone();
-                report["network"] = json!(self.net.name());
-                Ok(report)
+                Ok(self.endpoint()?.wallet_view(&address, false)?["balance"].clone())
+            }
+            "wallet-view" => {
+                wire::fields(&value, &["op", "history"])?;
+                let history = value["history"].as_bool().ok_or("wallet-view-history")?;
+                self.endpoint()?.wallet_view(&self.address()?, history)
             }
             "history" => {
                 wire::fields(&value, &["op", "cursor", "tip"])?;

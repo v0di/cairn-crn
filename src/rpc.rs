@@ -136,6 +136,60 @@ impl Endpoint {
         )
     }
 
+    pub fn wallet_view(&self, address: &str, include_history: bool) -> RunResult<Value> {
+        match self.call(
+            "wallet-view",
+            json!({"address":address,"history":include_history}),
+        ) {
+            Ok(view) => {
+                let balance = &view["balance"];
+                let tip = wire::text(balance, "tip")?;
+                hex_array::<32>(tip)?;
+                if balance["network"] != self.net.name()
+                    || balance["height"].as_u64().is_none()
+                    || (include_history && view["history"]["tip"] != tip)
+                {
+                    return Err("wallet-view-response".into());
+                }
+                for field in [
+                    "confirmed",
+                    "immature",
+                    "reserved",
+                    "unconfirmed",
+                    "spendable",
+                ] {
+                    let amount = wire::text(balance, field)?.parse::<u64>()?;
+                    if amount > crate::consensus::MAX_MONEY {
+                        return Err("wallet-view-amount".into());
+                    }
+                }
+                Ok(view)
+            }
+            Err(error)
+                if matches!(
+                    error.to_string().as_str(),
+                    "rpc-method" | "phone-method" | "wallet-view-capacity"
+                ) =>
+            {
+                let mut balance = self.balance(address)?;
+                let tip = wire::text(&balance, "tip")?.to_owned();
+                let status = self.call("status", json!({}))?;
+                if status["tip"] != tip {
+                    return Err("tip-changed-retry".into());
+                }
+                balance["height"] = status["height"].clone();
+                balance["network"] = json!(self.net.name());
+                let history = if include_history {
+                    self.history(address, None, Some(&tip))?
+                } else {
+                    Value::Null
+                };
+                Ok(json!({"balance":balance,"history":history}))
+            }
+            Err(error) => Err(error),
+        }
+    }
+
     fn coins(&self, address: &str, spending: bool) -> RunResult<CoinPage> {
         let mut output = CoinPage {
             tip: String::new(),
@@ -414,6 +468,12 @@ pub(crate) fn dispatch(engine: &Engine, method: &str, params: &Value) -> RunResu
             let owner = decode_address(net, wire::text(params, "address")?)?;
             let page = usize::try_from(params["page"].as_u64().ok_or("page-index")?)?;
             engine.coin_page(owner, page)
+        }
+        "wallet-view" => {
+            wire::fields(params, &["address", "history"])?;
+            let owner = decode_address(net, wire::text(params, "address")?)?;
+            let history = params["history"].as_bool().ok_or("wallet-view-history")?;
+            engine.wallet_view(owner, history)
         }
         "history" => {
             wire::fields(params, &["address", "cursor", "tip"])?;

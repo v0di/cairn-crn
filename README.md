@@ -1,4 +1,4 @@
-# Cairn (CRN)
+# Cairn
 
 Cairn is a SHA-256 Proof-of-Work payment network. The Rust implementation includes a full node, CLI wallet, miner, disk-backed UTXO validation and native desktop and phone wallets. It uses the existing protocol 1 genesis identities, addresses, transaction encodings and encrypted wallet backup format.
 
@@ -24,6 +24,8 @@ Choose **Create wallet…** to select Regtest, Testnet, or Mainnet, review or ch
 In **Node & mining**, use **Browse…** under **Node data folder** to select or create a folder. **Check connection** checks whether a running node is reachable at the selected profile. You can still type or paste a wallet path or node folder. Small notifications appear near the bottom and fade automatically. Errors stay visible longer than confirmations.
 
 See [Linux CLI setup](LINUX.md) for the x86-64 archive. The CLI package runs directly. The desktop build has separate system library requirements.
+
+The desktop refreshes the selected node and unlocked wallet in the background. The phone refreshes the visible wallet or activity tab while in the foreground, and marks stale values when it loses contact with its paired node. Both use green for successful or positive states, red for failures or outgoing activity, and yellow for warnings or unsettled balances. See [Validation](VALIDATION_REPORT.md), [Economics](ECONOMICS.md), and the [release checklist](RELEASE_CHECKLIST.md) for platform and public-operation evidence.
 
 ## Local demo
 

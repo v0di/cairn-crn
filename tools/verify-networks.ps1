@@ -1,0 +1,59 @@
+param([Parameter(Mandatory)][string]$Exe)
+
+$ErrorActionPreference = 'Stop'
+$binary = (Resolve-Path -LiteralPath $Exe).Path
+$root = Join-Path (Get-Location).Path ('var/networks-' + [Guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $root -Force | Out-Null
+$password = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(24))
+$results = @()
+
+foreach ($network in @('regtest','testnet','mainnet')) {
+    $profile = Join-Path $root $network
+    $wallet = Join-Path $root "$network.wallet"
+    $common = @('--network',$network,'--dir',$profile)
+    $start = [Diagnostics.ProcessStartInfo]::new($binary)
+    $start.CreateNoWindow = $true
+    $start.UseShellExecute = $false
+    $start.RedirectStandardOutput = $true
+    foreach ($option in (@('node','start','--bind','127.0.0.1','--port','0','--rpc-port','0') + $common)) {
+        $start.ArgumentList.Add($option)
+    }
+    $node = [Diagnostics.Process]::Start($start)
+    try {
+        $line = $node.StandardOutput.ReadLineAsync()
+        if (!$line.Wait(15000) -or !($line.Result | ConvertFrom-Json).ready) { throw "$network did not start" }
+        $genesis = & $binary node status @common | ConvertFrom-Json
+        if ($LASTEXITCODE -or $genesis.network -cne $network -or $genesis.height -ne 0) {
+            throw "$network did not report its genesis"
+        }
+        $created = $password | & $binary wallet create --wallet $wallet --password-stdin @common | ConvertFrom-Json
+        if ($LASTEXITCODE -or !$created.address) { throw "$network could not create a wallet" }
+        $null = & $binary mine work --address $created.address --count 1 @common
+        if ($LASTEXITCODE) { throw "$network mining did not finish" }
+        $balance = & $binary wallet balance --wallet $wallet @common | ConvertFrom-Json
+        if ($LASTEXITCODE -or $balance.confirmed -cne '5000000000' -or $balance.spendable -cne '0') {
+            throw "$network wallet balance did not match the initial subsidy and maturity"
+        }
+        $status = & $binary node status @common | ConvertFrom-Json
+        if ($LASTEXITCODE -or $status.height -ne 1 -or $status.tip -eq $genesis.tip) {
+            throw "$network did not select an independently mined block"
+        }
+        $other = if ($network -eq 'regtest') { 'testnet' } else { 'regtest' }
+        $null = & $binary node status --network $other --dir $profile 2>$null
+        if (!$LASTEXITCODE) { throw "$network accepted a foreign administrative network" }
+        $null = & $binary node shutdown @common
+        if ($LASTEXITCODE -or !$node.WaitForExit(15000)) { throw "$network did not shut down" }
+        $verified = & $binary chain verify @common | ConvertFrom-Json
+        if ($LASTEXITCODE -or !$verified.verified) { throw "$network failed history replay" }
+        $results += [ordered]@{network=$network;genesis=$genesis.tip;height=$status.height;
+            subsidyGrains=$balance.confirmed;crossNetworkRejected=$true;replayed=$verified.verified}
+    } finally {
+        if (!$node.HasExited) {
+            $null = & $binary node shutdown @common
+            if (!$node.WaitForExit(5000)) { $node.Kill() }
+        }
+        $node.Dispose()
+    }
+}
+if (@($results.genesis | Select-Object -Unique).Count -ne 3) { throw 'Network genesis commitments collided' }
+$results | ConvertTo-Json -Depth 4

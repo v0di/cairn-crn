@@ -116,6 +116,25 @@ pub fn write_new(path: &Path, bytes: &[u8]) -> RunResult<()> {
     Ok(())
 }
 
+pub(crate) fn replace_private(path: &Path, bytes: &[u8]) -> RunResult<()> {
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .ok_or("private-file-parent")?;
+    let staged = parent.join(format!(
+        ".replace-{}.tmp",
+        hex::encode(crate::wallet::random::<16>()?)
+    ));
+    write_new(&staged, bytes)?;
+    if let Err(error) = fs::rename(&staged, path) {
+        let _ = fs::remove_file(&staged);
+        return Err(error.into());
+    }
+    #[cfg(unix)]
+    fs::File::open(parent)?.sync_all()?;
+    Ok(())
+}
+
 fn coin_bytes(coin: Coin) -> [u8; COIN_BYTES] {
     let mut bytes = [0; COIN_BYTES];
     bytes[..8].copy_from_slice(&coin.output.amount.to_be_bytes());

@@ -46,3 +46,9 @@
 
 1. Make the top-bar wallet control open the current network's saved list, with actions to browse, create, and restore.
 2. Exercise the control and action routing with pointer events at regular and compact desktop widths. Run the release suite with local Regtest endpoints and verify the Windows package.
+
+## M35 Distribution consolidation
+
+1. Use a bounded wallet-view query and background refresh. Verify the result against known pending and confirmed payments and benchmark the old request sequence against the combined response.
+2. Recheck core, desktop, mobile, consensus boundaries, three isolated networks, reproducible binary builds, artifact privacy, licences and dependency advisories. Compare protocol 1 economics against a lower-cap alternative.
+3. Export the newest qualified artifacts and source as one `cairn` folder. Update the existing private GitHub history using only reviewed source and sanitized validation evidence. Retire confirmed obsolete copies after protecting wallet and node data.

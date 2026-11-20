@@ -93,6 +93,7 @@ impl Cairn {
         let (ink, icon, message) = match self.notice_content() {
             Some(Notice::Success(message)) => (t.green, Icon::Check, message.as_str()),
             Some(Notice::Info(message)) => (t.muted, Icon::Notice, message.as_str()),
+            Some(Notice::Warning(message)) => (t.amber, Icon::Notice, message.as_str()),
             Some(Notice::Error(message)) => (t.error, Icon::Notice, message.as_str()),
             None => (
                 t.purple,
@@ -132,7 +133,7 @@ impl Cairn {
                             }
                             ui.add(
                                 egui::Label::new(
-                                    egui::RichText::new(message).size(13.0).color(t.text),
+                                    egui::RichText::new(message).size(13.0).color(ink),
                                 )
                                 .wrap(),
                             );
@@ -402,7 +403,20 @@ impl Cairn {
             } else {
                 size
             };
-            ui.label(theme::title(value, font_size));
+            let color = if self.hide
+                || self.balance[key]
+                    .as_str()
+                    .and_then(|v| v.parse::<u64>().ok())
+                    .unwrap_or_default()
+                    == 0
+            {
+                t.text
+            } else if matches!(key, "spendable" | "confirmed") {
+                t.green
+            } else {
+                t.amber
+            };
+            ui.label(theme::title(value, font_size).color(color));
             ui.add(
                 egui::Label::new(
                     theme::title("CRN", (size * 0.40).clamp(11.0, 17.0)).color(t.muted),

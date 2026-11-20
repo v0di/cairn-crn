@@ -57,6 +57,7 @@ struct Payment {
 enum Notice {
     Success(String),
     Info(String),
+    Warning(String),
     Error(String),
 }
 
@@ -70,7 +71,7 @@ impl Notification {
     fn new(content: Notice, now: Instant) -> Self {
         let seconds = match content {
             Notice::Success(_) => 5,
-            Notice::Info(_) => 8,
+            Notice::Info(_) | Notice::Warning(_) => 8,
             Notice::Error(_) => 12,
         };
         Self {
@@ -106,11 +107,12 @@ impl Overview {
             && let Ok(status) = endpoint.call("status", json!({}))
         {
             overview.status = status;
-            if !overview.address.is_empty() {
-                overview.balance = endpoint.balance(&overview.address).unwrap_or_default();
-                overview.history = endpoint
-                    .history(&overview.address, None, None)
-                    .unwrap_or_default();
+            if !overview.address.is_empty()
+                && let Ok(view) = endpoint.wallet_view(&overview.address, true)
+                && view["balance"]["tip"] == overview.status["tip"]
+            {
+                overview.balance = view["balance"].clone();
+                overview.history = view["history"].clone();
             }
         }
         overview
@@ -121,19 +123,19 @@ impl Overview {
         Some(match refresh {
             Refresh::Background => return None,
             Refresh::NodeFolder if !connected => {
-                Notice::Info("Node folder selected. No running node is connected.".into())
+                Notice::Warning("Node folder selected. No running node is connected.".into())
             }
             Refresh::Node | Refresh::NodeFolder if connected => {
                 Notice::Success("Node connected.".into())
             }
             _ if !connected => {
-                Notice::Info("Could not connect to the node on the selected network.".into())
+                Notice::Warning("Could not connect to the node on the selected network.".into())
             }
             _ if self.address.is_empty() => {
                 Notice::Info("Node connected. Unlock a wallet to see balances.".into())
             }
             _ if self.balance.is_null() || self.history.is_null() => {
-                Notice::Info("Node connected. Some wallet data could not be refreshed.".into())
+                Notice::Warning("Node connected. Some wallet data could not be refreshed.".into())
             }
             _ => Notice::Success("Wallet refreshed.".into()),
         })
@@ -154,10 +156,18 @@ enum Update {
     SavedWallets(Vec<PathBuf>),
     NodeStatus(Value, Notice),
     Prepared(Box<Payment>),
-    History(Value),
+    History(Value, bool),
     Invitation(Zeroizing<String>),
     Picked(Picker, Option<PathBuf>),
     Notice(Notice),
+}
+
+struct BackgroundView {
+    network: &'static str,
+    profile: PathBuf,
+    address: String,
+    revision: u64,
+    result: Receiver<Overview>,
 }
 
 struct Cairn {
@@ -180,6 +190,10 @@ struct Cairn {
     status: Value,
     pending: Option<Box<Payment>>,
     task: Option<Receiver<RunResult<Update>>>,
+    background_view: Option<BackgroundView>,
+    refresh_revision: u64,
+    next_refresh: Instant,
+    older_history: bool,
     picker: Option<Picker>,
     notice: Option<Notification>,
     dark: bool,
@@ -326,6 +340,10 @@ impl Cairn {
             status: Value::Null,
             pending: None,
             task: None,
+            background_view: None,
+            refresh_revision: 0,
+            next_refresh: Instant::now(),
+            older_history: false,
             picker: None,
             notice: None,
             dark: true,
@@ -377,6 +395,7 @@ impl Cairn {
         self.address.clear();
         self.balance = Value::Null;
         self.history = Value::Null;
+        self.older_history = false;
         self.pending = None;
         self.wallet_password.zeroize();
         self.send_password.zeroize();
@@ -406,6 +425,7 @@ impl Cairn {
         self.status = Value::Null;
         self.balance = Value::Null;
         self.history = Value::Null;
+        self.older_history = false;
         self.pending = None;
         self.invite = None;
     }
@@ -418,6 +438,7 @@ impl Cairn {
             return;
         }
         self.notice = None;
+        self.refresh_revision = self.refresh_revision.wrapping_add(1);
         let (tx, rx) = mpsc::sync_channel(1);
         self.task = Some(rx);
         let ctx = ctx.clone();
@@ -461,6 +482,12 @@ impl Cairn {
         };
         self.task = None;
         self.mining = false;
+        self.next_refresh = match &result {
+            Ok(Update::Overview(..) | Update::WalletUnlocked(..) | Update::History(..)) => {
+                Instant::now() + Duration::from_secs(4)
+            }
+            _ => Instant::now(),
+        };
         match result {
             Ok(Update::Overview(overview, notice)) => {
                 self.use_overview(overview);
@@ -480,7 +507,7 @@ impl Cairn {
                     self.saved_wallets = saved;
                     self.notify(Notice::Success(opened.message.into()));
                 } else {
-                    self.notify(Notice::Info(format!(
+                    self.notify(Notice::Warning(format!(
                         "{} Could not remember this wallet's location.",
                         opened.message,
                     )));
@@ -501,8 +528,9 @@ impl Cairn {
                 }
             }
             Ok(Update::Prepared(payment)) => self.pending = Some(payment),
-            Ok(Update::History(page)) => {
+            Ok(Update::History(page, older)) => {
                 self.history = page;
+                self.older_history = older;
                 self.notify(Notice::Success("Activity updated.".into()));
             }
             Ok(Update::Invitation(invitation)) => {
@@ -519,6 +547,58 @@ impl Cairn {
                 }
             }
         }
+    }
+    fn refresh_in_background(&mut self, ctx: &egui::Context) {
+        const INTERVAL: Duration = Duration::from_secs(4);
+        let now = Instant::now();
+        if let Some(job) = &self.background_view {
+            match job.result.try_recv() {
+                Ok(mut overview) => {
+                    if self.task.is_none()
+                        && job.revision == self.refresh_revision
+                        && job.network == self.network
+                        && job.profile == self.profile.path()
+                        && job.address == self.address
+                    {
+                        if self.older_history && overview.history["tip"] == self.history["tip"] {
+                            overview.history = std::mem::take(&mut self.history);
+                        } else {
+                            self.older_history = false;
+                        }
+                        self.use_overview(overview);
+                        self.next_refresh = now + INTERVAL;
+                    }
+                    self.background_view = None;
+                }
+                Err(mpsc::TryRecvError::Empty) => return,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.background_view = None;
+                    self.next_refresh = now + INTERVAL;
+                }
+            }
+        }
+        if self.task.is_some() {
+            return;
+        }
+        if now < self.next_refresh {
+            ctx.request_repaint_after(self.next_refresh - now);
+            return;
+        }
+        let (net, profile, _) = self.paths();
+        let address = self.address.clone();
+        let (tx, result) = mpsc::sync_channel(1);
+        self.background_view = Some(BackgroundView {
+            network: self.network,
+            profile: profile.clone(),
+            address: address.clone(),
+            revision: self.refresh_revision,
+            result,
+        });
+        let ctx = ctx.clone();
+        thread::spawn(move || {
+            let _ = tx.send(Overview::load(net, &profile, address));
+            ctx.request_repaint();
+        });
     }
     fn apply_path(&mut self, ctx: &egui::Context, kind: Picker, path: PathBuf) {
         match kind {
@@ -1128,7 +1208,7 @@ impl Cairn {
                         rows.iter().filter(|row| row["selected"] == true).count()
                     });
                     let notice = match approved {
-                        0 => Notice::Info("No blocks were added to the selected chain.".into()),
+                        0 => Notice::Warning("No blocks were added to the selected chain.".into()),
                         1 => Notice::Success("1 block added to the selected chain.".into()),
                         count => {
                             Notice::Success(format!("{count} blocks added to the selected chain."))
@@ -1190,11 +1270,12 @@ impl Cairn {
             let (net, dir, _) = self.paths();
             let address = self.address.clone();
             self.start(&ctx, move || {
-                Ok(Update::History(Endpoint::for_profile(&dir, net)?.history(
+                let page = Endpoint::for_profile(&dir, net)?.history(
                     &address,
                     cursor.as_deref(),
                     tip.as_deref(),
-                )?))
+                )?;
+                Ok(Update::History(page, cursor.is_some()))
             });
         }
     }
@@ -1213,9 +1294,9 @@ impl Cairn {
                     .as_str()
                     .and_then(|amount| amount.parse::<i64>().ok());
                 let (kind, icon, ink, background) = if item["coinbase"] == true {
-                    ("Mining reward", Icon::Reward, t.amber, t.amber_soft)
+                    ("Mining reward", Icon::Reward, t.green, t.soft)
                 } else if net.is_some_and(|amount| amount < 0) {
-                    ("Sent", Icon::Send, t.purple, t.soft)
+                    ("Sent", Icon::Send, t.error, t.soft)
                 } else {
                     ("Received", Icon::Receive, t.green, t.soft)
                 };
@@ -1269,6 +1350,7 @@ impl Drop for Cairn {
 impl eframe::App for Cairn {
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         self.render(ui);
+        self.refresh_in_background(ui.ctx());
         if let Some(kind) = self.picker.take() {
             let dialog = rfd::FileDialog::new().set_parent(frame);
             let (network, current) = match kind {
@@ -1490,6 +1572,34 @@ mod tests {
         for bad in ["1e5", "1.000000001", "-1", ".2", "184467440738"] {
             assert!(amount(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn background_reads_cannot_restore_a_locked_wallet() {
+        let ctx = egui::Context::default();
+        let mut app = test_app();
+        app.next_refresh = Instant::now() + Duration::from_secs(10);
+        let address = wallet::address(Network::named("regtest").unwrap(), [42; 32]).unwrap();
+        app.address = address.clone();
+        let (send, result) = mpsc::sync_channel(1);
+        app.background_view = Some(BackgroundView {
+            network: app.network,
+            profile: app.profile.path(),
+            address: address.clone(),
+            revision: app.refresh_revision,
+            result,
+        });
+        app.clear_wallet_view();
+        send.send(Overview {
+            address,
+            balance: json!({"spendable":"100000000"}),
+            ..Overview::default()
+        })
+        .unwrap();
+        app.refresh_in_background(&ctx);
+        assert!(app.address.is_empty());
+        assert!(app.balance.is_null());
+        assert!(app.background_view.is_none());
     }
 
     #[test]
@@ -1731,10 +1841,10 @@ mod tests {
         assert!(offline.notice(Refresh::Background).is_none());
         assert!(matches!(
             offline.notice(Refresh::Node),
-            Some(Notice::Info(_))
+            Some(Notice::Warning(_))
         ));
         assert!(
-            matches!(offline.notice(Refresh::NodeFolder), Some(Notice::Info(text)) if text.contains("Node folder selected"))
+            matches!(offline.notice(Refresh::NodeFolder), Some(Notice::Warning(text)) if text.contains("Node folder selected"))
         );
         let directory = std::env::temp_dir().join(format!(
             "cairn-notice-test-{}",

@@ -12,6 +12,8 @@ import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.text.InputType;
 import android.view.Gravity;
 import android.view.View;
@@ -46,7 +48,12 @@ import org.json.JSONObject;
 public final class WalletActivity extends AppCompatActivity {
   private static final String[] NETWORKS = {"regtest", "testnet", "mainnet"};
   private static final byte[] EMPTY = new byte[0];
+  private static final long REFRESH_MS = 4_000;
+  private static final long RETRY_MS = 12_000;
+  private enum Tone { GOOD, WARNING, ERROR }
   private final ExecutorService worker = Executors.newSingleThreadExecutor();
+  private final Handler main = new Handler(Looper.getMainLooper());
+  private final Runnable refresh = this::refreshVisibleWallet;
   private RustBridge core;
   private String network = "regtest";
   private String page = "Wallet";
@@ -55,12 +62,20 @@ public final class WalletActivity extends AppCompatActivity {
   private JSONObject history = new JSONObject();
   private boolean busy;
   private boolean closed;
+  private boolean foreground;
+  private boolean refreshing;
+  private boolean stale;
+  private boolean olderActivity;
+  private long revision;
   private boolean hide;
   private String message = "";
+  private Tone messageTone = Tone.GOOD;
   private String scanPurpose;
   private EditText scannedRecipient;
   private byte[] exportBuffer;
   private LinearLayout body;
+  private TextView messageView;
+  private ScrollView walletScroll;
   private ActivityResultLauncher<Intent> scanner;
   private ActivityResultLauncher<String> permission;
   private ActivityResultLauncher<String> restoreFile;
@@ -87,7 +102,7 @@ public final class WalletActivity extends AppCompatActivity {
     });
     permission = registerForActivityResult(new ActivityResultContracts.RequestPermission(), allowed -> {
       if (allowed) startScanner();
-      else showMessage("Camera access was declined. You can enter the details manually.");
+      else showMessage("Camera access was declined. You can enter the details manually.", Tone.WARNING);
     });
     restoreFile = registerForActivityResult(new ActivityResultContracts.GetContent(), path -> {
       if (path != null) enterPassword("Restore encrypted backup", secret -> restore(path, secret));
@@ -115,7 +130,11 @@ public final class WalletActivity extends AppCompatActivity {
       if (core != null) core.close();
       core = new RustBridge(root, name);
       return call(command("wallet"), EMPTY);
-    }, value -> { wallet = value; balance = new JSONObject(); history = new JSONObject(); }, true);
+    }, value -> {
+      wallet = value; balance = new JSONObject(); history = new JSONObject();
+      stale = false; olderActivity = false;
+      scheduleRefresh(0);
+    }, true);
   }
 
   private static JSONObject command(String operation, String... fields) throws Exception {
@@ -132,6 +151,7 @@ public final class WalletActivity extends AppCompatActivity {
 
   private void work(Callable<JSONObject> operation, Consumer<JSONObject> done, boolean redraw) {
     if (busy || closed) return;
+    revision++;
     busy = true;
     worker.execute(() -> {
       try {
@@ -140,6 +160,7 @@ public final class WalletActivity extends AppCompatActivity {
           if (closed) return;
           busy = false;
           message = "";
+          updateMessage();
           done.accept(result);
           if (redraw) render();
         });
@@ -147,9 +168,76 @@ public final class WalletActivity extends AppCompatActivity {
         runOnUiThread(() -> {
           if (closed) return;
           busy = false;
-          showMessage(explain(error.getMessage()));
+          showMessage(explain(error.getMessage()), Tone.ERROR);
         });
       }
+    });
+  }
+
+  @Override protected void onResume() {
+    super.onResume();
+    foreground = true;
+    scheduleRefresh(0);
+  }
+
+  @Override protected void onPause() {
+    foreground = false;
+    revision++;
+    main.removeCallbacks(refresh);
+    super.onPause();
+  }
+
+  private void scheduleRefresh(long delay) {
+    main.removeCallbacks(refresh);
+    if (foreground && !closed) main.postDelayed(refresh, delay);
+  }
+
+  private void refreshVisibleWallet() {
+    if (!foreground || closed) return;
+    if (busy || refreshing) { scheduleRefresh(REFRESH_MS); return; }
+    if (wallet.isNull("endpoint") || wallet.isNull("address")
+        || !("Wallet".equals(page) || "Activity".equals(page))) return;
+    long requestRevision = revision;
+    String requestPage = page;
+    boolean includeActivity = "Activity".equals(page);
+    refreshing = true;
+    worker.execute(() -> {
+      JSONObject reply = null;
+      try {
+        reply = call(command("wallet-view").put("history", includeActivity), EMPTY);
+      } catch (Exception ignored) {
+        // The visible stale state and backoff cover transient automatic read failures.
+      }
+      JSONObject result = reply;
+      runOnUiThread(() -> {
+        refreshing = false;
+        if (closed || !foreground) return;
+        if (requestRevision != revision || !requestPage.equals(page)) { scheduleRefresh(0); return; }
+        boolean failed = result == null;
+        boolean changed = stale != failed;
+        stale = failed;
+        if (!failed) {
+          JSONObject nextBalance = result.optJSONObject("balance");
+          JSONObject nextHistory = result.optJSONObject("history");
+          if (nextBalance != null && !nextBalance.toString().equals(balance.toString())) {
+            balance = nextBalance;
+            changed = true;
+          }
+          if (nextHistory != null && (!olderActivity || !nextHistory.optString("tip").equals(history.optString("tip")))
+              && !nextHistory.toString().equals(history.toString())) {
+            history = nextHistory;
+            olderActivity = false;
+            changed = true;
+          }
+        }
+        if (changed) {
+          int scrollY = walletScroll == null ? 0 : walletScroll.getScrollY();
+          render();
+          ScrollView current = walletScroll;
+          current.post(() -> { if (walletScroll == current) current.scrollTo(0, scrollY); });
+        }
+        scheduleRefresh(failed ? RETRY_MS : REFRESH_MS);
+      });
     });
   }
 
@@ -171,17 +259,42 @@ public final class WalletActivity extends AppCompatActivity {
   }
 
   private void showMessage(String text) {
+    showMessage(text, Tone.GOOD);
+  }
+
+  private void showMessage(String text, Tone tone) {
     message = text;
-    android.widget.Toast.makeText(this, text, android.widget.Toast.LENGTH_LONG).show();
+    messageTone = tone;
+    updateMessage();
+  }
+
+  private void updateMessage() {
+    if (messageView == null) return;
+    messageView.setText(message);
+    messageView.setTextColor(toneColor(messageTone));
+    messageView.setVisibility(message.isEmpty() ? View.GONE : View.VISIBLE);
+  }
+
+  private boolean dark() {
+    return (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
+        == Configuration.UI_MODE_NIGHT_YES;
+  }
+
+  private int toneColor(Tone tone) {
+    return Color.parseColor(switch (tone) {
+      case GOOD -> dark() ? "#8DE2BD" : "#187052";
+      case WARNING -> dark() ? "#F6D383" : "#765200";
+      case ERROR -> dark() ? "#FFACAB" : "#A33236";
+    });
   }
 
   private void render() {
-    boolean night = (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
-        == Configuration.UI_MODE_NIGHT_YES;
+    boolean night = dark();
     int paper = Color.parseColor(night ? "#101D19" : "#F3F7F4");
     int text = Color.parseColor(night ? "#EFF8F3" : "#172823");
     int accent = Color.parseColor(night ? "#8DE2BD" : "#18765E");
     ScrollView scroll = new ScrollView(this);
+    walletScroll = scroll;
     scroll.setFillViewport(true);
     scroll.setBackgroundColor(paper);
     body = new LinearLayout(this);
@@ -203,11 +316,18 @@ public final class WalletActivity extends AppCompatActivity {
       button.setTextSize(12);
       button.setAllCaps(false);
       button.setPadding(0, 0, 0, 0);
-      button.setOnClickListener(view -> { if (!busy) { page = item; render(); } });
+      button.setOnClickListener(view -> { if (!busy) {
+        page = item;
+        render();
+        scheduleRefresh(0);
+      } });
       nav.addView(button, new LinearLayout.LayoutParams(0, dp(55), 1));
     }
     body.addView(nav);
-    if (!message.isEmpty()) label(message, 14, text, false);
+    messageView = label("", 14, text, false);
+    updateMessage();
+    if (stale && ("Wallet".equals(page) || "Activity".equals(page)))
+      label("Node unavailable. Showing the last update.", 14, toneColor(Tone.WARNING), false);
     switch (page) {
       case "Send" -> sendPage(text);
       case "Activity" -> activityPage(text);
@@ -243,8 +363,8 @@ public final class WalletActivity extends AppCompatActivity {
     total.setBackground(panel);
     total.setPadding(dp(16), dp(18), dp(16), dp(18));
     if (!hide && balance.has("spendable")) {
-      label("Pending " + units(balance.optString("unconfirmed")), 14, text, false);
-      label("Immature " + units(balance.optString("immature")), 14, text, false);
+      label("Pending " + units(balance.optString("unconfirmed")), 14, toneColor(Tone.WARNING), false);
+      label("Immature " + units(balance.optString("immature")), 14, toneColor(Tone.WARNING), false);
     }
     button("Refresh balance", () -> work(() -> call(command("balance"), EMPTY), value -> balance = value, true));
     if (address.isEmpty()) {
@@ -278,7 +398,7 @@ public final class WalletActivity extends AppCompatActivity {
       new AlertDialog.Builder(this).setTitle("Receiving address").setView(view)
           .setPositiveButton("Done", (dialog, ignored) -> {}).show();
     } catch (Exception error) {
-      showMessage("QR code is unavailable.");
+      showMessage("QR code is unavailable.", Tone.ERROR);
     }
   }
 
@@ -305,9 +425,11 @@ public final class WalletActivity extends AppCompatActivity {
         .setMessage(displayed).setNegativeButton("Cancel", (d, w) -> cancelPayment())
         .setPositiveButton("Enter wallet password", (d, w) -> enterPassword("Authorize transfer", secret ->
             work(() -> call(command("send", "approval", value.optString("approval")), secret),
-                result -> showMessage((result.optBoolean("uncertain")
+                result -> { showMessage((result.optBoolean("uncertain")
                     ? "Broadcast outcome uncertain. Saved transaction " : "Broadcast transaction ")
-                    + result.optString("txid")), false)))
+                    + result.optString("txid"), result.optBoolean("uncertain") ? Tone.WARNING : Tone.GOOD);
+                    scheduleRefresh(0);
+                }, false)))
         .create();
     dialog.setOnCancelListener(ignored -> cancelPayment());
     dialog.show();
@@ -328,7 +450,8 @@ public final class WalletActivity extends AppCompatActivity {
         if (entry == null) continue;
         String net = entry.optString("net");
         String kind = entry.optBoolean("coinbase") ? "Mining reward" : net.startsWith("-") ? "Sent" : "Received";
-        label(hide ? kind : kind + "  " + units(net), 17, color, true);
+        label(hide ? kind : kind + "  " + units(net), 17,
+            toneColor(net.startsWith("-") ? Tone.ERROR : Tone.GOOD), true);
         label(entry.optInt("confirmations") + " confirmations", 13, color, false);
         label(entry.optString("txid"), 12, color, false).setTextIsSelectable(true);
       }
@@ -339,12 +462,16 @@ public final class WalletActivity extends AppCompatActivity {
   }
 
   private void history(String cursor, String tip) {
-    work(() -> call(command("history", "cursor", cursor, "tip", tip), EMPTY), value -> history = value, true);
+    work(() -> call(command("history", "cursor", cursor, "tip", tip), EMPTY), value -> {
+      history = value;
+      olderActivity = cursor != null;
+    }, true);
   }
 
   private void settings(int color) {
     label("Connection", 22, color, true);
-    label(wallet.isNull("endpoint") ? "No node paired" : wallet.optString("endpoint"), 15, color, false);
+    label(wallet.isNull("endpoint") ? "No node paired" : wallet.optString("endpoint"), 15,
+        toneColor(wallet.isNull("endpoint") ? Tone.WARNING : Tone.GOOD), false);
     button("Scan desktop invitation", () -> scan("pairing"));
     button("Enter invitation", () -> {
       EditText field = entry("Cairn invitation", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
@@ -479,6 +606,7 @@ public final class WalletActivity extends AppCompatActivity {
 
   @Override protected void onDestroy() {
     closed = true;
+    main.removeCallbacks(refresh);
     worker.execute(() -> { if (core != null) core.close(); });
     worker.shutdown();
     super.onDestroy();

@@ -25,3 +25,9 @@
 - Confirm explicit completed wallet actions in a banner that clears automatically. Show node connection success only after an authenticated response, and distinguish a selected folder from a running node.
 - Keep the desktop wallet locked until password authentication. Offer per-network saved wallet shortcuts without storing passwords or keys. Create new wallets on the network selected in the creation form.
 - Open the saved-wallet, create, and restore choices from the Your wallet control at regular and compact desktop widths.
+
+## M35 wallet refresh and distribution acceptance
+
+- Use one bounded request for a balance and an optional first history page pinned to the same tip. Keep manual actions responsive, and discard stale background responses after switching wallets or networks.
+- Use semantic colors and textual labels. Preserve the previous local phone pairing if a replacement cannot be saved.
+- At the current protocol settings, independently mine and replay an isolated block on Regtest, Testnet, and Mainnet. Verify packaged bytes against their respective checksum and platform records.

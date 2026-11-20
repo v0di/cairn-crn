@@ -1,8 +1,8 @@
-param([switch]$Offline)
+param([switch]$Offline, [string]$Evidence = 'evidence/m35-android-maven.json')
 $ErrorActionPreference = 'Stop'
 if (!$env:JAVA_HOME -or !$env:ANDROID_HOME) { throw 'Set JAVA_HOME and ANDROID_HOME' }
 $repo = Split-Path -Parent $PSScriptRoot
-$target = Join-Path $repo 'evidence/m26-android-maven.json'
+$target = Join-Path $repo $Evidence
 $options = @('--no-daemon','--max-workers=2',':app:cairnInventory')
 if ($Offline) { $options += '--offline' }
 Push-Location (Join-Path $repo 'mobile/android')

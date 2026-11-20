@@ -33,10 +33,15 @@ const RETRY: Duration = Duration::from_secs(6);
 struct Pool {
     entries: BTreeMap<Id, (Vec<u8>, u64)>,
     spent: BTreeSet<Outpoint>,
+    incoming: BTreeMap<Id, u64>,
     bytes: usize,
 }
 
 impl Pool {
+    fn unconfirmed(&self, owner: Id) -> u64 {
+        self.incoming.get(&owner).copied().unwrap_or_default()
+    }
+
     fn add(&mut self, store: &Store, raw: Vec<u8>) -> RunResult<Id> {
         let id = tx_id(&raw);
         if self.entries.contains_key(&id) {
@@ -60,6 +65,14 @@ impl Pool {
         if fee < MIN_FEE {
             return Err("mempool-fee".into());
         }
+        let mut incoming = BTreeMap::new();
+        for output in &tx.outputs {
+            let total = incoming
+                .entry(output.owner)
+                .or_insert_with(|| self.unconfirmed(output.owner));
+            *total = total.checked_add(output.amount).ok_or("balance-overflow")?;
+        }
+        self.incoming.extend(incoming);
         self.spent.extend(tx.inputs.iter().map(|input| input.point));
         self.bytes += raw.len();
         self.entries.insert(id, (raw, fee));
@@ -204,23 +217,51 @@ impl Engine {
             "reserved": pool.spent.contains(&point),
             "mature": !coin.coinbase || header.height.saturating_add(1).saturating_sub(coin.height) >= self.store.net.maturity,
         })).collect::<Vec<_>>();
-        let mut unconfirmed = 0u64;
-        if page == 0 {
-            for (raw, _) in pool.entries.values() {
-                for output in Tx::decode(raw)?
-                    .outputs
-                    .into_iter()
-                    .filter(|out| out.owner == owner)
-                {
-                    unconfirmed = unconfirmed
-                        .checked_add(output.amount)
-                        .ok_or("balance-overflow")?;
-                }
-            }
-        }
+        let unconfirmed = if page == 0 {
+            pool.unconfirmed(owner)
+        } else {
+            0
+        };
         Ok(
             json!({ "tip": hex::encode(tip), "coins": rows, "unconfirmed": unconfirmed.to_string(), "next": has_next }),
         )
+    }
+
+    pub fn wallet_view(&self, owner: Id, include_history: bool) -> RunResult<Value> {
+        const MAX_VIEW_COINS: usize = 4096;
+        let pool = self.pool.lock().map_err(|_| "node-state")?;
+        let (tip, header) = self.store.tip()?;
+        let coins = self.store.owner_coins(owner, 0, MAX_VIEW_COINS + 1)?;
+        if coins.len() > MAX_VIEW_COINS {
+            return Err("wallet-view-capacity".into());
+        }
+        let mut confirmed = 0u64;
+        let mut immature = 0u64;
+        let mut reserved = 0u64;
+        let spend_height = header.height.saturating_add(1);
+        for (point, coin) in coins {
+            let amount = coin.output.amount;
+            confirmed = confirmed.checked_add(amount).ok_or("balance-overflow")?;
+            if coin.coinbase && spend_height.saturating_sub(coin.height) < self.store.net.maturity {
+                immature += amount;
+            } else if pool.spent.contains(&point) {
+                reserved += amount;
+            }
+        }
+        let history = if include_history {
+            self.store.owner_history(owner, None, Some(tip))?
+        } else {
+            Value::Null
+        };
+        Ok(json!({
+            "balance": {
+                "network": self.store.net.name(), "height": header.height, "tip": hex::encode(tip),
+                "confirmed": confirmed.to_string(), "immature": immature.to_string(),
+                "reserved": reserved.to_string(), "unconfirmed": pool.unconfirmed(owner).to_string(),
+                "spendable": (confirmed - immature - reserved).to_string(),
+            },
+            "history": history,
+        }))
     }
 
     pub fn transaction(&self, id: Id) -> RunResult<Value> {

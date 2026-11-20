@@ -467,7 +467,9 @@ fn cross_device_request(engine: &Engine, pairing: &Pairing, request: &Value) -> 
             let (id, header) = engine.store.tip()?;
             Ok(json!({"network":pairing.net.name(),"tip":hex::encode(id),"height":header.height}))
         }
-        "utxos" | "history" | "transaction" | "submit-tx" => rpc::dispatch(engine, method, params),
+        "utxos" | "wallet-view" | "history" | "transaction" | "submit-tx" => {
+            rpc::dispatch(engine, method, params)
+        }
         _ => Err("phone-method".into()),
     }
 }
@@ -546,7 +548,7 @@ impl PhoneClient {
             network: self.net.name().to_owned(),
             token: token.to_string(),
         })?);
-        crate::store::write_new(path, &bytes)
+        crate::store::replace_private(path, &bytes)
     }
 
     pub(crate) fn open(path: &std::path::Path, net: Network) -> RunResult<Self> {

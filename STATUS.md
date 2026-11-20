@@ -47,3 +47,9 @@ The 0.3 Rust candidate includes the node, miner, CLI, desktop wallet, and native
 
 - **Your wallet** opens the current network's saved wallet list and shortcuts to browse, create, and restore. Selecting a different saved wallet clears the active wallet view and focuses authentication.
 - All eleven desktop tests and strict lint passed. The pointer-event test exercised regular and compact choices.
+
+## M35 Refresh, recovery, and distribution
+
+- Added one bounded wallet balance and history view, foreground phone refresh, desktop background refresh, and semantic status colors. Re-pairing stages a private credential file before replacing the previous pairing.
+- Full Windows core and desktop suites passed, and loopback Regtest, Testnet, and Mainnet all mined an actual block and replayed their independent histories. The 60-second seeded campaign completed 12,450,820 attempts. Windows wallet-view median dropped from 31.314 ms to 10.681 ms in the controlled benchmark.
+- Preserved protocol 1 monetary parameters. See [Economics](ECONOMICS.md) for the independent cap calculation, alternative schedule and launch evidence needed.
