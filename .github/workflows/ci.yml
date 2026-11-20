@@ -39,8 +39,8 @@ jobs:
       - shell: bash
         run: |
           cd dist
-          sha256sum -c Cairn-Rust-0.3-linux-x64.tar.gz.sha256
-          tar -xzf Cairn-Rust-0.3-linux-x64.tar.gz
+          sha256sum -c cairn-linux-x64.tar.gz.sha256
+          tar -xzf cairn-linux-x64.tar.gz
           cd Cairn-Rust-0.3-linux-x64
           sha256sum -c SHA256SUMS
           ./cairn-rust --help

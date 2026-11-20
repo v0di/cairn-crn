@@ -51,7 +51,7 @@ With PowerShell 7, the offline core package uses two independent source copies, 
 
 ```powershell
 ./tools/inventory.ps1 -Audit -Output evidence/m26-core-dependencies.json
-./tools/package.ps1 -Inventory evidence/m26-core-dependencies.json -Destination dist/Cairn-Rust-0.3-windows-x64 -Reproducibility evidence/m26-reproducibility.json
+./tools/package.ps1 -Inventory evidence/m26-core-dependencies.json -Destination dist/cairn-windows-x64 -Reproducibility evidence/core-reproducibility.json
 ```
 
-Run `./tools/privacy.ps1 -Path dist/Cairn-Rust-0.3-windows-x64` after assembling the package. Keep private profiles, build caches and raw evidence outside any distributed artifact. The two clean builds are a same-host check. Cross-platform jobs and different-build-host reproducibility are separate. The [mobile build guide](mobile/README.md) covers the Android APK and bundle and the iOS build.
+Run `./tools/privacy.ps1 -Path dist/cairn-windows-x64` after assembling the package. Keep private profiles, build caches and raw evidence outside any distributed artifact. The two clean builds are a same-host check. Cross-platform jobs and different-build-host reproducibility are separate. The [mobile build guide](mobile/README.md) covers the Android APK and bundle and the iOS build.

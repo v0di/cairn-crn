@@ -35,7 +35,7 @@ From PowerShell 7 in the project directory, run the two-node Regtest demo. It mi
 ./tools/demo.ps1
 ```
 
-Set `$exe = (Resolve-Path 'dist/Cairn-Rust-0.3-windows-x64/cairn-rust.exe').Path` in two PowerShell terminals. For a local build use `target/release/cairn-rust.exe`. Start a fresh isolated node:
+Set `$exe = (Resolve-Path 'dist/cairn-windows-x64/cairn-rust.exe').Path` in two PowerShell terminals. For a local build use `target/release/cairn-rust.exe`. Start a fresh isolated node:
 
 ```powershell
 & $exe node start --network regtest --dir var/rust-demo --bind 127.0.0.1 --port 39771 --rpc-port 39772 --allow-local

@@ -1,0 +1,10 @@
+{
+  "network": "regtest",
+  "nodes": 2,
+  "height": 5,
+  "tip": "517c2591244199f616e1fe99407083b19e971a270da23b5d4d6f13ececb53d44",
+  "receiverSpendableGrains": "100000000",
+  "historyEntries": 1,
+  "backupRestored": true,
+  "bothProfilesReplayed": true
+}

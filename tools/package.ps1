@@ -1,7 +1,7 @@
 param(
     [string]$Cargo = 'cargo',
     [string]$Rustc = 'rustc',
-    [string]$Destination = 'dist/Cairn-Rust-windows-x64',
+    [string]$Destination = 'dist/cairn-windows-x64',
     [string]$Inventory = 'evidence/core-dependencies.json',
     [string]$Reproducibility = 'evidence/core-reproducibility.json'
 )

@@ -1,0 +1,9 @@
+    Finished `release` profile [optimized] target(s) in 0.84s
+    Finished `release` profile [optimized] target(s) in 0.77s
+> Task :app:testDebugUnitTest
+> Task :app:bundleReleaseClassesToCompileJar
+> Task :app:lintRelease
+> Task :app:assembleDebugAndroidTest
+> Task :app:bundleReleaseResources
+> Task :app:bundleRelease
+BUILD SUCCESSFUL in 7m 24s

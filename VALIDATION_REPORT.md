@@ -1,5 +1,24 @@
 # Rust candidate validation
 
+## M35, wallet refresh and distribution consolidation
+
+Windows x86-64 used the pinned Rust 1.100 GNU toolchain, the existing isolated profiles, and Java 21 with Android SDK 36 and NDK r30. Regtest, Testnet and Mainnet test nodes were bound only to loopback.
+
+| Check | Observed result |
+| --- | --- |
+| `cargo test --release --locked --offline` | Thirteen core tests passed. They include six-process discovery and recovery, shorter higher-work convergence, malformed inputs and credentials, pruning and corruption checks, a reference monetary model, exact subsidy boundaries, and pending/confirmed wallet views over TLS. Re-pairing and restart used the replaced credential file. [Log](evidence/m35-core-tests.log) |
+| `cargo test --manifest-path desktop/Cargo.toml --release --locked --offline` | Twelve passed, including an authenticated RPC check, picker input, backup and restoration, and a late refresh unable to repopulate a locked wallet. [Log](evidence/m35-desktop-tests.log) |
+| `tools/verify-networks.ps1 -Exe target/release/cairn-rust.exe` | One mined block on each isolated network, distinct genesis commitments, exact 50 CRN immature subsidy, cross-network rejection, and successful replay. The first harness invocation used the Regtest-only miner convenience command, and the corrected harness uses the standard miner for all three networks. [Results](evidence/m35-networks.json) |
+| `tools/demo.ps1 -Exe target/release/cairn-rust.exe` | Two Regtest nodes converged, confirmed a 1 CRN payment, restored its encrypted receiver wallet, and replayed both profiles. [Results](evidence/m35-demo.json) |
+| `cargo run --release --locked --offline --example fuzz -- 60` | 12,450,820 seeded mutation attempts in 60,000 ms, with no panic. The campaign covered block, transaction, wire and invitation inputs. [Counters](evidence/m35-fuzz.json) |
+| `cargo run --release --locked --offline --example measure_wallet -- NEW-DIRECTORY` | 100 alternating reads per mode on loopback, with 64 coinbase UTXOs and 50 returned history entries. The old three-request path measured 31.314 ms median and 32.179 ms p95. The single request measured 10.681 ms median and 11.684 ms p95. Balances and tips were checked for every sample. This measures local RPC, not phone or internet latency. [Results](evidence/m35-wallet-measure.json) |
+| `cargo run --release --locked --offline --example measure -- NEW-DIRECTORY 1000` | 20.87 blocks/s for serial empty Regtest block construction, PoW, validation and durable commits under concurrent host builds. The data file reached 2,232,320 bytes and reopened in 78.69 ms. [Results](evidence/m35-core-measure.json) |
+| Locked dependency review | Zero OSV matches for 97 Windows core, 231 Windows desktop, 107 Android ARM64 Rust, and 96 Linux CLI packages. Android's Maven audit reported 49 build-tool findings. Build-tool exposure remains an open qualification item. [Core](evidence/m35-core-dependencies.json) [Desktop](evidence/m35-desktop-dependencies.json) [Android Rust](evidence/m35-mobile-dependencies.json) [Linux](evidence/m35-linux-dependencies.json) [Maven](evidence/m35-android-maven.json) |
+| Android 0.3.3 | Compiled ARM64 and x86-64 native libraries, ran JVM tests and strict release lint, produced the installation APK, instrumentation APK and unsigned AAB. Checked APK signature, 16 KiB alignment and Bundletool validation. ADB found no authorized physical Android phone. [Build](evidence/m35-android-build.log) [Artifacts](evidence/m35-android-artifacts.json) |
+| iOS 0.3.3 | Generated the source archive and checked project XML and package contents. Windows provided no Xcode build or iOS simulator. [Static check](evidence/m35-ios-static.json) |
+
+Public operation remains a separate gate. These tests do not measure sustained public traffic or prove resilience to full-volume ENOSPC, hostile public mining concentration, or multi-operator provisioning failures. See [Release checklist](RELEASE_CHECKLIST.md) and [Economics](ECONOMICS.md).
+
 ## M34, top-bar wallet chooser
 
 On Windows GNU, `cargo test --manifest-path desktop/Cargo.toml --locked --offline --release` passed all eleven tests. Synthetic pointer input clicked the wallet label at 1180 pixels and the compact icon at 340 pixels. The chooser test verified saved-wallet selection, creation, and entry into restoration. The encrypted-wallet and local authenticated RPC tests also passed. [Tests](evidence/m34-desktop-tests.log)

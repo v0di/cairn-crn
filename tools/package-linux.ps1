@@ -3,7 +3,7 @@ param(
     [string]$Rustc = 'rustc',
     [string]$ReadElf = 'readelf',
     [string]$Inventory = 'evidence/m27-linux-dependencies.json',
-    [string]$Destination = 'dist/Cairn-Rust-0.3-linux-x64.tar.gz'
+    [string]$Destination = 'dist/cairn-linux-x64.tar.gz'
 )
 
 $ErrorActionPreference = 'Stop'

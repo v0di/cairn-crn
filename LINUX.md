@@ -3,8 +3,8 @@
 The CLI archive contains a statically linked Linux x86-64 executable. It runs as your normal user and needs a writable profile directory.
 
 ```sh
-sha256sum -c Cairn-Rust-0.3-linux-x64.tar.gz.sha256
-tar -xzf Cairn-Rust-0.3-linux-x64.tar.gz
+sha256sum -c cairn-linux-x64.tar.gz.sha256
+tar -xzf cairn-linux-x64.tar.gz
 cd Cairn-Rust-0.3-linux-x64
 sha256sum -c SHA256SUMS
 ./cairn-rust --help

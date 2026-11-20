@@ -2,7 +2,7 @@ param(
     [Parameter(Mandatory)][string]$Qemu,
     [Parameter(Mandatory)][string]$Kernel,
     [Parameter(Mandatory)][string]$Initramfs,
-    [string]$Archive = 'dist/Cairn-Rust-0.3-linux-x64.tar.gz',
+    [string]$Archive = 'dist/cairn-linux-x64.tar.gz',
     [string[]]$QemuPrefix = @(),
     [string]$Machine = 'pc,accel=tcg',
     [string]$TestExecutables,

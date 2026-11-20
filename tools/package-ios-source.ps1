@@ -41,5 +41,5 @@ try {
     } finally { $zip.Dispose() }
 } finally { $stream.Dispose() }
 $hash = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
-"$hash  Cairn-iOS-0.3.2-source.zip" | Set-Content -Encoding utf8NoBOM -LiteralPath "$zipPath.sha256"
+"$hash  $([IO.Path]::GetFileName($zipPath))" | Set-Content -Encoding utf8NoBOM -LiteralPath "$zipPath.sha256"
 [ordered]@{files=$paths.Count;sha256=$hash;sourceArchive=$true;compiledApplication=$false} | ConvertTo-Json

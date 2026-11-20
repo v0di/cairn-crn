@@ -1,4 +1,4 @@
-param([string]$Exe = 'dist/Cairn-Rust-0.3-windows-x64/cairn-rust.exe')
+param([string]$Exe = 'dist/cairn-windows-x64/cairn-rust.exe')
 
 $ErrorActionPreference = 'Stop'
 $binary = (Resolve-Path -LiteralPath $Exe).Path

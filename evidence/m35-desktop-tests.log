@@ -1,0 +1,15 @@
+    Finished `release` profile [optimized] target(s) in 3m 27s
+running 12 tests
+test tests::decimal_conversion_does_not_round ... ok
+test files::tests::picker_preserves_exact_paths_and_adds_a_default_wallet_extension ... ok
+test tests::background_reads_cannot_restore_a_locked_wallet ... ok
+test tests::notifications_expire_without_dismissal ... ok
+test tests::qr_keeps_a_white_quiet_zone_at_fractional_scaling ... ok
+test tests::private_values_stay_hidden_on_overview_send_and_activity ... ok
+test tests::compact_toast_stays_at_the_bottom_without_moving_the_page ... ok
+test tests::wallet_header_opens_saved_create_and_restore_choices ... ok
+test tests::views_render_at_compact_and_desktop_widths ... ok
+test tests::node_feedback_distinguishes_a_connection_from_a_selected_folder ... ok
+test tests::wallet_creation_uses_the_network_chosen_in_its_dialog ... ok
+test tests::selected_backup_paths_save_and_restore_an_encrypted_wallet ... ok
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.28s
