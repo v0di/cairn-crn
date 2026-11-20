@@ -1,46 +1,57 @@
-# Build, test and release
+# Build and release
 
-Pin Node 26.13.1, ESLint 10.15.0 and Prettier 3.10.1. `package-lock.json` records transitive development dependencies/integrities. There are zero production npm packages and no blockchain framework, native addon, install script or generated consensus code.
+The core requires Rust 1.100.0, Cargo, and the platform's standard linker. The desktop uses native OpenGL and platform accessibility. The standard Linux build needs Wayland, X11, XKB and OpenGL development packages as documented by the CI job.
 
-```sh
-npm ci --ignore-scripts
-npm run build
-npm test
-npm run validate
-npm run release
+The Windows and macOS desktop pickers use the operating system dialogs. On Linux, the desktop app uses the XDG Desktop Portal with the downstream picker fallback documented by its dependency. The CLI can perform backup and restoration on headless systems. [Native picker documentation](https://docs.rs/rfd/latest/rfd/)
+
+## Windows GNU
+
+Install the pinned Windows GNU toolchain and its licence documentation:
+
+```powershell
+rustup toolchain install 1.100.0-x86_64-pc-windows-gnu --profile minimal --component rustfmt --component clippy --component rust-docs
+$env:RUSTUP_TOOLCHAIN = '1.100.0-x86_64-pc-windows-gnu'
+cargo fetch --locked
+cargo fetch --locked --manifest-path desktop/Cargo.toml
 ```
 
-`npm run build` requires the exact runtime, syntax-checks every first-party module, runs ESLint with zero warnings, Prettier check, and limited local secret patterns. `npm run validate` also executes the multiprocess demo, 30-second mutation fuzz campaign, benchmarks, at least 60-second/100-block workload, licence/SBOM checks and clean-directory reproducibility comparison. Evidence is written to `evidence/validation.json` and per-step logs. Suite failure stops validation. Formatting repair: `node node_modules/prettier/bin/prettier.cjs --write .`; lint repair must be reviewed, never disable failed checks.
+The tested host needed additional GNU assembler and DLL import-library tools. Install the checksum-verified w64devkit release in a local build-tools directory. The x64 v2.10.0 release used in this candidate had SHA-256 `18d0a4c71a166f8401ab6305781bec5882b40b5e06ba9807c61cb5f3b3c6325e`. Verify against the asset digest before extraction. Use the toolchain's bundled linker and provide a full path to the w64devkit DLL tool. Replace the example path below with your own extracted build-tools path. [w64devkit release](https://github.com/skeeto/w64devkit/releases/tag/v2.10.0)
 
-Individual commands:
-
-```sh
-node --test test/consensus.test.mjs test/chain.test.mjs test/wallet.test.mjs test/network.test.mjs test/fault.test.mjs
-node tools/demo.mjs
-node tools/fuzz.mjs --seconds 30
-node tools/fuzz.mjs --target p2p --seconds 60 --seed 19781
-node tools/bench.mjs
-node tools/workload.mjs --seconds 60
-node tools/sbom.mjs
-node tools/reproduce.mjs
+```powershell
+$kitBin = (Resolve-Path 'var/w64devkit/w64devkit/bin').Path
+$builtIn = Join-Path (rustc --print sysroot) 'lib/rustlib/x86_64-pc-windows-gnu/bin/self-contained'
+$env:Path = $builtIn + ';' + $kitBin + ';' + $env:Path
+$env:CC_x86_64_pc_windows_gnu = Join-Path $kitBin 'gcc.exe'
+$env:CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER = Join-Path $builtIn 'x86_64-w64-mingw32-gcc.exe'
+$env:CARGO_ENCODED_RUSTFLAGS = @('-C','link-self-contained=yes','-C',('dlltool='+(Join-Path $kitBin 'dlltool.exe'))) -join [char]31
+cargo test --release --locked --offline
+cargo test --release --locked --offline --manifest-path desktop/Cargo.toml
 ```
 
-Fuzz targets cover canonical parsers, transaction validation against a funded UTXO, full block validation, wire framing and the actual P2P message handler. This is deterministic mutation with preserved seeds and unexpected-exception corpus; it is not coverage-guided libFuzzer and does not instrument the native runtime. Extend campaigns and native coverage before public operation. The initial harness classification defect and successful rerun are recorded in VALIDATION_REPORT.md.
+The initial build hit a missing GNU assembler. Explicitly selecting the verified external DLL tool while keeping the bundled Rust linker resolved this. A separate clean build hit the legacy Windows path length ceiling inside the DLL tool. The packaging script uses short scratch paths.
 
-Check registry advisories explicitly (network required):
+## Linux CLI
 
-```sh
-npm audit --json
+The Linux x86-64 CLI package targets static musl. Building it on Linux requires the pinned Rust toolchain, `musl-gcc`, GNU or LLVM `readelf`, and PowerShell 7.4 or newer to assemble the archive. On Debian or Ubuntu, the native compiler and reader are in the `musl-tools` and `binutils` packages. To build on another host, set the equivalent cross compiler for the bundled ring C code. The script uses Rust's bundled LLD.
+
+```powershell
+rustup target add x86_64-unknown-linux-musl
+rustup component add rust-docs
+cargo fetch --locked --target x86_64-unknown-linux-musl
+$env:CC_x86_64_unknown_linux_musl = 'musl-gcc'
+./tools/inventory.ps1 -Target x86_64-unknown-linux-musl -Audit -Output evidence/m27-linux-dependencies.json
+./tools/package-linux.ps1
 ```
 
-The audit includes development packages; it does not assess Node/OpenSSL/SQLite. Review Node security advisories and SBOM components independently. Official runtime download was verified against its HTTPS checksum manifest; no independent release-signing key trust was configured. Do not install a replacement binary from an unauthenticated mirror.
+The packager compares two builds from separate source directories, checks their ELF loader dependencies and scans the staged files for local paths and secret-like data. The archive includes an executable-mode CLI, checksums and third-party notices. Run the tests with `cargo test --release --locked --target x86_64-unknown-linux-musl`. Set `CAIRN_TEST_BIN` to the absolute path of the unpacked executable to run the system suite against the distributed binary.
 
-The portable release is `dist/cairn-0.1.0-rc.2-source.tar`, plus `dist/MANIFEST.json` (per-file SHA256) and `dist/SHA256SUMS`. It includes original code, tests, corpus, config, tooling and documentation. It excludes node_modules, runtime downloads, Git internals, credentials, test wallets, chain databases, private test directories and evidence logs. Source archive paths are sorted; modes, owner IDs and mtimes are fixed. Node runtime is an external dependency; no claim of a self-contained native executable or reproducibly built Node binary.
+## Package
 
-`tools/reproduce.mjs` creates two clean local Git checkouts from committed reviewed source when run inside a clean repository; from an extracted release without Git, it copies the release allowlist into two fresh directories. Each installs locked development dependencies, refreshes host SBOM output consistently, runs the documented build, and runs the complete suite in A/consensus vectors in B before comparing deterministic source archives. Only generated SBOM working-tree changes are tolerated; other source changes must be reviewed/committed. This tests source-package reproducibility on one host, not independent compiler/OS reproducibility. Linux/macOS/Windows CI is supplied, but only actual host results are claimed in VALIDATION_REPORT.md. No sanitizer-capable instrumented runtime or Rust concurrency checker was available; these checks remain external work.
+With PowerShell 7, the offline core package uses two independent source copies, a timestamp-free PE linker setting, symbol stripping and path remapping. The following records the Rust dependency licences and advisory results, builds twice, compares hashes and scans the packaged files before listing checksums.
 
-Use `npm run validate` on distributions that install npm separately from the Node executable: it supplies `npm_execpath` to the audit/reproduction tools. The direct individual commands above work with the tested Windows distribution, which bundles npm beside node.exe.
+```powershell
+./tools/inventory.ps1 -Audit -Output evidence/m26-core-dependencies.json
+./tools/package.ps1 -Inventory evidence/m26-core-dependencies.json -Destination dist/Cairn-Rust-0.3-windows-x64 -Reproducibility evidence/m26-reproducibility.json
+```
 
-To extract on systems with tar, create an empty directory and use `tar -xf <absolute-artifact-path>`, then run the build commands in that directory. No network is needed to run node/wallet/miner/demo once Node is installed; dev checks additionally need cached or downloaded locked development packages.
-
-Desktop M14: packaging includes separately verified Node26.13.1 for gateway services (NODE_RUNTIME.lock.json) and official Electron45.3.3/embedded Node24.22.3 (apps/electron-runtime.lock.json). Follow apps/DESKTOP_RUNTIME.md for its project-local installer and verified payload selection; npm registry wrapper45.3.3 was unavailable, so the official publisher-checksummed release archive is provisioned using pinned installer libraries. Older45.3.2 packages remain historical. No native runtime was independently rebuilt.
+Run `./tools/privacy.ps1 -Path dist/Cairn-Rust-0.3-windows-x64` after assembling the package. Keep private profiles, build caches and raw evidence outside any distributed artifact. The two clean builds are a same-host check. Cross-platform jobs and different-build-host reproducibility are separate. The [mobile build guide](mobile/README.md) covers the Android APK and bundle and the iOS build.

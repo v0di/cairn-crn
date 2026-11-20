@@ -1,5 +1,49 @@
-# M16 sync repair delivered — 2026-11-16
+# Rust cutover status
 
-Current core0.1.0-rc.4 repairs a mined-before-request transaction race that blocked history download. Block sync now reserves4 slots within32 total, caps transactions28 and depends only on outstanding block requests. The demo also waits for the recovered payment at its actual confirming miner. All original validation/balance assertions and15s convergence gates remain.
+The 0.3 Rust candidate includes the node, miner, CLI, desktop wallet, and native Android and iOS wallet source. Rust owns consensus, storage, networking, signing, pairing, and the logic shared by the phone apps. Android and iOS use native platform bindings for their UI and camera. There is no JavaScript in the candidate. Existing installations and profiles are preserved for verified migration.
 
-Evidence:72/72 core,24/24 app, targeted before/after real-TCP regression,5 consecutive complete demos and30s P2P fuzz/0 findings. Separate125-file Windows candidate verified. Current source/checksums/clean-checkout proof are in dist/M16_RELEASE.json; details in M16_SYNC_FIX.md. Earlier M15 artifacts/evidence are historical and preserved. Public/all-platform/independent review and operational launch gates remain incomplete. Personal services, wallet, phone and system protections remain unchanged.
+- The storage-format 2 upgrade indexes wallet history atomically with UTXOs and the selected chain. A format 1 profile migrates by validated archival export and import to a new directory. The wallet key envelope is unchanged. The migration test replayed the new profile, recovered the same address and checked its balance and chain history.
+- The Windows 13-case core suite exercised six-process Regtest recovery, shorter higher-work partition recovery, history after pruning and reorganisation, transfer signing, and TLS phone pairing. The independent phone bridge test, two desktop tests and 30-second parser campaign passed.
+- Windows built the Android APK and unsigned AAB for arm64 and x86_64. The initial lint identified incomplete backup rules, and the package check identified unsupported camera-library ABIs. Both were corrected. JVM tests, strict lint, package validation and 16 KiB alignment passed. The device test package built and device instrumentation remains unrun.
+- iOS project, shared bridge, source package and CI build definition are present. Source packaging and static-format checks ran on Windows. Xcode build, device behaviour and store distribution are outstanding.
+- The evidence index in VALIDATION_REPORT.md records current checks, earlier results, and external qualification gaps.
+
+## M27 Linux CLI packaging
+
+- Added a statically linked Linux x86-64 candidate, an unpack-and-run guide, and a two-node Regtest demo. Its package has a target-specific dependency inventory, licence notices and a checksum manifest. Two clean Windows-hosted cross-builds produced the same Linux executable.
+- All five system tests passed against both the Windows build and the already packaged Windows binary. The portable shell demo also passed on Windows against the package and verified the restored receiver's balance at 1 CRN. Linux executables for all four integration suites cross-compiled.
+- The exact Linux archive on the Desktop passed all four integration suites in an offline Alpine Linux x86-64 guest. All 13 tests and the two-node demo also passed as a regular user, including the encrypted wallet restore, partition recovery, six-node synchronization and full chain replay.
+- The Linux package workflow verifies the archive, starts its CLI, runs the demo and tests the exact unpacked executable. See [Validation](VALIDATION_REPORT.md) for host and runtime scope. See [Release checklist](RELEASE_CHECKLIST.md) for the remaining promotion and launch gates.
+
+## M28 Windows wallet refresh
+
+- Redesigned the native wallet with the original Cairn palette, stone artwork, responsive navigation and separate screens for sending, receiving, history, recovery, and node controls.
+- Added visible receiving and expiring phone-pairing QR codes. The new mining panel shows the reward address and block count. The light and dark control uses a sun and smooth crescent. Amount masking covers Overview, Send, and Activity.
+- The Windows package includes the bundled Source Sans 3 licence. The validation report separates visual Regtest checks from physical-phone scanning and other platforms.
+
+## M29 Desktop path selection
+
+- The wallet opens system dialogs for existing wallets, new wallet destinations, encrypted backups, and node data folders. Wallet and node paths also accept manual entry.
+- All six Windows desktop tests passed, including an encrypted backup saved and restored through the desktop path dispatch. The native preview showed the existing-wallet and new-wallet dialogs.
+- The packed Windows desktop executable passed startup and artifact checks. The source and packages can be exported with `tools/install-local.ps1`.
+
+## M30 Desktop action feedback
+
+- Renamed the wallet picker actions to distinguish opening an existing file from selecting where to create or restore a wallet. Added dismissible action, progress, and error notifications above the scrollable content.
+- Eight release tests passed, including encrypted backup and recovery, real authenticated Regtest node status, and the notification layout at compact widths. Strict lint and Windows startup checks passed.
+
+## M31 Automatic notification expiry
+
+- Notifications clear themselves after five seconds for successes, eight for informational messages, and twelve for errors. They remain manually dismissible.
+- All nine Windows desktop tests, strict lint, startup, and package checks passed.
+
+## M33 Desktop wallet setup
+
+- Existing wallets require password authentication before the desktop shows their address, balances, or activity. The app remembers local wallet paths by network. Selection and restart leave the wallet locked.
+- New Wallet chooses the network and file location and confirms a password. Notifications fade out at the bottom without a close control or page reflow.
+- Ten Windows desktop tests, strict lint, and isolated Windows startup passed. The updated standalone Windows package is under `dist/Cairn-Wallet-Rust-0.3-wallet-setup-windows-x64`.
+
+## M34 Wallet chooser
+
+- **Your wallet** opens the current network's saved wallet list and shortcuts to browse, create, and restore. Selecting a different saved wallet clears the active wallet view and focuses authentication.
+- All eleven desktop tests and strict lint passed. The pointer-event test exercised regular and compact choices.

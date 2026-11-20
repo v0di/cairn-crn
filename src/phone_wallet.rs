@@ -1,0 +1,286 @@
+//! Shared wallet flow for Android and iOS. Platform views pass only bounded commands.
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
+
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use serde_json::{Value, json};
+
+use crate::{
+    RunResult,
+    consensus::{Network, tx_id},
+    phone,
+    rpc::Endpoint,
+    store::private_directory,
+    wallet::{self, Intents, random},
+    wire,
+};
+
+const COMMAND_MAX: usize = 8192;
+const COIN: u64 = 100_000_000;
+
+struct Payment {
+    approval: [u8; 16],
+    unsigned: Vec<u8>,
+    fee: u64,
+    deadline: Instant,
+    intents: Intents,
+}
+
+pub struct MobileWallet {
+    net: Network,
+    file: PathBuf,
+    connection_file: PathBuf,
+    endpoint: Option<Endpoint>,
+    remote: Option<String>,
+    pending: Option<Payment>,
+}
+
+impl MobileWallet {
+    pub fn open(directory: &Path, network: &str) -> RunResult<Self> {
+        if !directory.is_absolute() {
+            return Err("wallet-private-path".into());
+        }
+        let net = Network::named(network)?;
+        let root = directory.join(net.name());
+        private_directory(&root)?;
+        let file = root.join("local.wallet");
+        let connection_file = root.join("connection.token");
+        let connection = phone::PhoneClient::open(&connection_file, net).ok();
+        let remote = connection.as_ref().map(phone::PhoneClient::address);
+        let endpoint = connection.map(Endpoint::phone);
+        Ok(Self {
+            net,
+            file,
+            connection_file,
+            endpoint,
+            remote,
+            pending: None,
+        })
+    }
+
+    fn address(&self) -> RunResult<String> {
+        Ok(wallet::address(
+            self.net,
+            wallet::public(&self.file, self.net)?,
+        )?)
+    }
+
+    fn endpoint(&self) -> RunResult<&Endpoint> {
+        self.endpoint
+            .as_ref()
+            .ok_or_else(|| "phone-not-paired".into())
+    }
+
+    pub fn dispatch(&mut self, raw: &[u8], password: &[u8]) -> RunResult<Value> {
+        if raw.len() > COMMAND_MAX || password.len() > 1024 {
+            return Err("phone-command-size".into());
+        }
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|pending| Instant::now() >= pending.deadline)
+        {
+            self.pending = None;
+        }
+        let value: Value = serde_json::from_slice(raw)?;
+        // Native platforms may order JSON keys differently. Each command still validates its exact fields.
+        match wire::text(&value, "op")? {
+            "wallet" => {
+                wire::fields(&value, &["op"])?;
+                let address = if self.file.try_exists()? {
+                    Some(self.address()?)
+                } else {
+                    None
+                };
+                Ok(json!({"address":address,"network":self.net.name(),"endpoint":self.remote}))
+            }
+            "create" => {
+                wire::fields(&value, &["op"])?;
+                Ok(json!({"address":wallet::create(&self.file,self.net,password)?}))
+            }
+            "restore" => {
+                wire::fields(&value, &["op", "envelope"])?;
+                let envelope = STANDARD.decode(wire::text(&value, "envelope")?)?;
+                Ok(
+                    json!({"address":wallet::restore_bytes(&envelope,&self.file,self.net,password)?}),
+                )
+            }
+            "backup" => {
+                wire::fields(&value, &["op"])?;
+                Ok(
+                    json!({"envelope":STANDARD.encode(wallet::encrypted_backup(&self.file,self.net)?)}),
+                )
+            }
+            "inspect-invitation" => {
+                wire::fields(&value, &["op", "invitation"])?;
+                let preview = phone::inspect(wire::text(&value, "invitation")?, self.net)?;
+                Ok(
+                    json!({"address":preview.address,"network":preview.network,"fingerprint":preview.fingerprint,"expires":preview.expires}),
+                )
+            }
+            "pair" => {
+                wire::fields(&value, &["op", "invitation"])?;
+                let client = phone::PhoneClient::pair(wire::text(&value, "invitation")?, self.net)?;
+                erase_if_present(&self.connection_file)?;
+                client.save(&self.connection_file)?;
+                self.remote = Some(client.address());
+                self.endpoint = Some(Endpoint::phone(client));
+                self.pending = None;
+                Ok(json!({"endpoint":self.remote,"network":self.net.name()}))
+            }
+            "disconnect" => {
+                wire::fields(&value, &["op"])?;
+                erase_if_present(&self.connection_file)?;
+                self.remote = None;
+                self.endpoint = None;
+                self.pending = None;
+                Ok(json!({"disconnected":true}))
+            }
+            "balance" => {
+                wire::fields(&value, &["op"])?;
+                let address = self.address()?;
+                let endpoint = self.endpoint()?;
+                let mut report = endpoint.balance(&address)?;
+                let status = endpoint.call("status", json!({}))?;
+                if status["tip"] != report["tip"] {
+                    return Err("tip-changed-retry".into());
+                }
+                report["height"] = status["height"].clone();
+                report["network"] = json!(self.net.name());
+                Ok(report)
+            }
+            "history" => {
+                wire::fields(&value, &["op", "cursor", "tip"])?;
+                self.endpoint()?.history(
+                    &self.address()?,
+                    value["cursor"].as_str(),
+                    value["tip"].as_str(),
+                )
+            }
+            "validate-address" => {
+                wire::fields(&value, &["op", "address"])?;
+                let address = wire::text(&value, "address")?;
+                wallet::decode_address(self.net, address)?;
+                Ok(json!({"address":address,"network":self.net.name()}))
+            }
+            "prepare" => {
+                wire::fields(&value, &["op", "address", "amount"])?;
+                self.pending = None;
+                let address = wire::text(&value, "address")?;
+                let amount = decimal_amount(wire::text(&value, "amount")?)?;
+                let public = wallet::public(&self.file, self.net)?;
+                let endpoint = self.endpoint()?;
+                let intents = Intents::open(&self.file)?;
+                let mut unresolved = Vec::new();
+                for id in intents.ids()? {
+                    let status = endpoint.call("transaction", json!({"txid":hex::encode(id)}))?;
+                    if !matches!(
+                        status["state"].as_str(),
+                        Some("confirmed" | "confirmed-pruned")
+                    ) {
+                        unresolved.push(id);
+                    }
+                }
+                let reserved = intents.reserved(&unresolved)?;
+                let (unsigned, fee) =
+                    endpoint.prepare(public, address, amount, wallet::MIN_FEE, &reserved)?;
+                let approval = random::<16>()?;
+                self.pending = Some(Payment {
+                    approval,
+                    unsigned,
+                    fee,
+                    deadline: Instant::now() + Duration::from_secs(120),
+                    intents,
+                });
+                Ok(
+                    json!({"approval":hex::encode(approval),"network":self.net.name(),"address":address,
+                    "amount":amount.to_string(),"fee":fee.to_string()}),
+                )
+            }
+            "send" => {
+                wire::fields(&value, &["op", "approval"])?;
+                let saved = self.pending.take().ok_or("payment-review-expired")?;
+                if saved.approval != crate::hex_array(wire::text(&value, "approval")?)? {
+                    return Err("payment-review-changed".into());
+                }
+                let endpoint = self.endpoint()?;
+                endpoint.check_input_proofs(&saved.unsigned, saved.fee)?;
+                let key = wallet::unlock(&self.file, self.net, password)?;
+                let signed = wallet::sign(&saved.unsigned, self.net, &key)?;
+                drop(key);
+                let id = saved.intents.record(&signed)?;
+                let expected = hex::encode(id);
+                let status = endpoint.call("submit-tx", json!({"raw":hex::encode(signed)}));
+                if status.is_ok_and(|value| value["txid"] == expected) {
+                    Ok(json!({"txid":expected}))
+                } else {
+                    Ok(json!({"txid":expected,"uncertain":true}))
+                }
+            }
+            "cancel" => {
+                wire::fields(&value, &["op"])?;
+                self.pending = None;
+                Ok(json!({"cancelled":true}))
+            }
+            "intents" => {
+                wire::fields(&value, &["op"])?;
+                let endpoint = self.endpoint()?;
+                let intents = Intents::open(&self.file)?;
+                let mut rows = Vec::new();
+                for id in intents.ids()?.into_iter().take(50) {
+                    let id = hex::encode(id);
+                    let status = endpoint.call("transaction", json!({"txid":id}))?;
+                    rows.push(json!({"txid":id,"state":status["state"],"confirmations":status["confirmations"]}));
+                }
+                Ok(json!({"entries":rows}))
+            }
+            "rebroadcast" => {
+                wire::fields(&value, &["op", "txid"])?;
+                let endpoint = self.endpoint()?;
+                let id = crate::hex_array(wire::text(&value, "txid")?)?;
+                let raw = Intents::open(&self.file)?.get(id)?;
+                if tx_id(&raw) != id {
+                    return Err("corrupt-wallet-intent".into());
+                }
+                endpoint.call("submit-tx", json!({"raw":hex::encode(raw)}))
+            }
+            _ => Err("phone-command".into()),
+        }
+    }
+}
+
+fn erase_if_present(path: &Path) -> RunResult<()> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn decimal_amount(amount: &str) -> RunResult<u64> {
+    let (whole, fraction) = amount.split_once('.').unwrap_or((amount, ""));
+    if whole.is_empty()
+        || whole.len() > 16
+        || fraction.len() > 8
+        || !whole
+            .bytes()
+            .chain(fraction.bytes())
+            .all(|b| b.is_ascii_digit())
+    {
+        return Err("amount-precision".into());
+    }
+    let fraction = if fraction.is_empty() {
+        0
+    } else {
+        fraction.parse::<u64>()? * 10u64.pow(8 - fraction.len() as u32)
+    };
+    Ok(whole
+        .parse::<u64>()?
+        .checked_mul(COIN)
+        .and_then(|value| value.checked_add(fraction))
+        .filter(|value| *value <= crate::consensus::MAX_MONEY)
+        .ok_or("amount-range")?)
+}

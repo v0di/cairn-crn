@@ -1,0 +1,56 @@
+# Cairn Wallet on Android and iOS
+
+The wallet uses the common Rust client for TLS pairing, wallet keys, balances, activity and signing. Android uses native views and CameraX, and iOS uses SwiftUI and AVFoundation. Both have manual entry and QR entry for invitations and recipients. An existing encrypted `.wallet` backup imports into a new wallet of the matching network. Save and validate that backup on the old app before moving any live profile. The test packages use a separate development identity.
+
+## Pair over Wi-Fi or mobile data
+
+Run the Rust node with an explicit wallet listener and an endpoint that the phone can reach. For a local Wi-Fi test bind the phone listener to the computer’s LAN IP. Substitute the computer’s actual LAN IP for `LAN_IP`.
+
+```powershell
+.\cairn-rust.exe node start --network regtest --dir var/rust2-regtest --allow-local --wallet-bind LAN_IP:39491 --wallet-advertise LAN_IP:39491
+```
+
+Open the same node profile in the desktop app and select **Connect my phone**. In the phone wallet, select the same network and choose **Settings → Scan desktop invitation**. Review the address and network before pressing **Pair**. The invitation is private and expires after five minutes. For manual entry, save an invitation on the same trusted computer, and transfer it through a private channel.
+
+```powershell
+.\cairn-rust.exe phone invite --network regtest --dir var/rust2-regtest --out var/phone-invitation.token
+.\cairn-rust.exe phone devices --network regtest --dir var/rust2-regtest
+.\cairn-rust.exe phone revoke --network regtest --dir var/rust2-regtest --id DEVICE_ID
+```
+
+With a public hostname, advertise that exact name and a reachable TLS port. Both the listening port at the node and the advertised port may be configured to suit local routing. P2P and wallet endpoints use separate ports. The local administrative endpoint remains loopback-only. No DNS name, firewall rule, certificate or port forwarding is created by the app. The client uses application-scoped TLS trust from the invitation.
+
+Moving the node, changing the name or restarting the phone listener may require a fresh invitation. Keys stay in the wallet. The paired node sees queried addresses and signed transactions, and it can affect the balance or confirmation status it reports. The phone checks hash-committed input amounts before signing. It delegates chain selection to the paired node.
+
+## Android build
+
+Use the pinned Rust toolchain, Java 21, Android SDK 36, Build Tools 36.0.0 and NDK r30 `30.0.16248370`. Set `JAVA_HOME`, `ANDROID_HOME` and `CARGO_HOME`, and run from the project:
+
+```powershell
+rustup target add aarch64-linux-android x86_64-linux-android
+cargo fetch --locked --manifest-path mobile/rust/Cargo.toml
+./tools/build-android.ps1 -Ndk 'PATH-TO-ANDROID-NDK' -Offline
+./tools/verify-android.ps1 -Ndk 'PATH-TO-ANDROID-NDK' -BundleTool 'PATH-TO-BUNDLETOOL.jar'
+```
+
+The debug APK uses `org.cairn.wallet.rustdev` and the build host’s Android debug signer. The AAB uses `org.cairn.wallet` and is unsigned. Owner signing and distribution require the corresponding store account and original upload identity. The checksums cover the delivered files.
+
+On a test device or emulator, install the standalone APK and the instrumented test package, then run the test runner. Substitute a serial from `adb devices` for `TEST_SERIAL`.
+
+```powershell
+adb -s TEST_SERIAL install -r dist/Cairn-Android-0.3.2/Cairn-Wallet-rustdev.apk
+adb -s TEST_SERIAL install -r mobile/android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+adb -s TEST_SERIAL shell am instrument -w org.cairn.wallet.rustdev.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+## iOS build
+
+Use macOS with Xcode and the iOS SDK. The project uses the original production bundle identifier with a distinct development identifier for debugging. From the project root:
+
+```sh
+rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios
+cargo fetch --locked --manifest-path mobile/rust/Cargo.toml
+xcodebuild -project mobile/ios/Cairn.xcodeproj -scheme Cairn -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build
+```
+
+Device builds and distribution require the owner’s Apple signing team. The app declares camera access and local network access, and excludes its key material and connections from OS backups. It uses explicit encrypted wallet export for recovery.

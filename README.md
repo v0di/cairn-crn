@@ -1,122 +1,82 @@
 # Cairn (CRN)
 
-An original, standalone SHA-256 Proof-of-Work payment cryptocurrency. The node validates its own UTXO ledger from an unspendable genesis, signs payments with Ed25519, synchronises over real TCP, selects greatest cumulative work with integer ASERT, and stores validated blocks and UTXOs atomically in SQLite. The local CLI wallet uses scrypt and AES-256-GCM; private keys never enter the node or P2P service.
+Cairn is a SHA-256 Proof-of-Work payment network. The Rust implementation includes a full node, CLI wallet, miner, disk-backed UTXO validation and native desktop and phone wallets. It uses the existing protocol 1 genesis identities, addresses, transaction encodings and encrypted wallet backup format.
 
-Provisional name/ticker, no trademark clearance. Experimental release candidate; no public network, independent audit or mainnet-readiness claim. Read [VALIDATION_REPORT.md](VALIDATION_REPORT.md), [THREAT_MODEL.md](THREAT_MODEL.md) and [REVIEW.md](REVIEW.md) before using it.
-
-**Current candidate:** core0.1.0-rc.4 and wallet0.3.1. The [M16 sync repair](M16_SYNC_FIX.md) fixes the reported demo timeout; dist/M16_RELEASE.json records current source/artifacts/checksums. The Windows candidate uses m16-sync-fix. [M15 qualification](M15_READINESS.md) and native artifacts retain their earlier scope. iOS/store/public-operation gates remain incomplete.
-
-**Desktop and phone wallets:** see [apps/README.md](apps/README.md) for the native Windows desktop app, responsive installable iPhone/Android web app, screenshots, local signing, receiving QR codes, transfers and CLI-compatible backups. Start an isolated wallet preview with `node apps/tools/demo.mjs` after the app build. App dependencies are isolated in `apps/`; the node still has no production npm dependency.
-
-## Build and quick start
-
-Install the exact Node version in `.node-version` (26.13.1). No production npm dependencies and no compiler are needed. Rust was the preferred language, but the initial host lacked Rust and a native linker; the implemented alternative and native boundaries are documented in DECISIONS.md.
+## Build
 
 ```sh
-npm ci --ignore-scripts
-npm run build
-npm test
-npm run demo
+cargo build --release --locked
+cargo build --release --locked --manifest-path desktop/Cargo.toml
 ```
 
-`npm run demo` is the single-command local demonstration: creates fresh random encrypted wallets and five independent node processes, mines, transfers, partitions, selects a shorter harder fork, restores a wallet and syncs a sixth node from genesis. It exits after shutting down every node, reports assertions, and writes evidence and private test data under `evidence/` and `var/demo-*`. Passwords are generated in memory and discarded. Demo wallets are disposable and excluded from releases. Never use demo addresses for value.
+Use the Rust version in `rust-toolchain.toml`. On Windows open `cairn-wallet.exe` with `cairn-rust.exe` alongside it. The default Windows wallet directory is `%LOCALAPPDATA%\CairnRust`. Wallet files stay on the device. Node operations use a separate authenticated service bound to loopback. See the [native phone app guide](mobile/README.md) for setup and builds.
 
-On this Windows workspace, a verified runtime is available locally. In PowerShell, select it before running the commands above:
+The wallet opens on Overview. Choose **Receive** to display the receiving QR or copy the address. Choose **Connect my phone** to show a time-limited pairing QR for the selected node with phone access enabled. The top bar switches networks, refreshes the wallet, hides balances, and switches between light and dark appearances.
+
+The wallet starts locked. In **Wallet & backup**, select a file from **Saved wallets** or choose **Browse wallets…**, then enter its password and select **Unlock wallet**. The app remembers successfully unlocked wallets on the selected network. **Remove shortcut** removes a location from the list and keeps the wallet file.
+
+Click **Your wallet** in the top bar to open the same saved wallets for the current network. The chooser can also browse wallet files, open the creation form, or start restoring a backup by asking for its destination.
+
+Choose **Create wallet…** to select Regtest, Testnet, or Mainnet, review or change the destination, and confirm a password. The app switches to the new wallet's network after creation succeeds.
+
+**Save backup…** saves an encrypted copy of an unlocked wallet. To restore, choose **Set restore location…**, enter the backup password, and select your encrypted copy with **Restore backup…**.
+
+In **Node & mining**, use **Browse…** under **Node data folder** to select or create a folder. **Check connection** checks whether a running node is reachable at the selected profile. You can still type or paste a wallet path or node folder. Small notifications appear near the bottom and fade automatically. Errors stay visible longer than confirmations.
+
+See [Linux CLI setup](LINUX.md) for the x86-64 archive. The CLI package runs directly. The desktop build has separate system library requirements.
+
+## Local demo
+
+From PowerShell 7 in the project directory, run the two-node Regtest demo. It mines, relays a payment, restores the receiver’s backup, checks the exact balance, and verifies both chains.
 
 ```powershell
-$env:Path = (Resolve-Path 'var/runtime/node-v26.13.1-win-x64').Path + ';' + $env:Path
-node --version
+./tools/demo.ps1
 ```
 
-Build means strict syntax/lint/format/secret checks of executable modules; JavaScript has no native compilation step. The portable source release needs Node installed separately. See BUILD.md for clean build, release, provenance and reproducibility limitations.
-
-## Operate two local nodes
-
-All values are integer grains: 100000000 grains = 1 CRN. Explicit `--network regtest` confines easy development mining to that network. The commands below run in project root. Keep the first command running in its terminal:
-
-```sh
-node src/cli.mjs node start --network regtest --dir var/n1 --port 39371 --rpc-port 39372 --allow-local
-```
-
-In another terminal, optionally run a second node:
-
-```sh
-node src/cli.mjs node start --network regtest --dir var/n2 --port 39373 --rpc-port 39374 --peer 127.0.0.1:39371 --allow-local
-```
-
-Wallet creation prompts securely for a password (12..1024 bytes). Use independent passwords and preserve them. These commands finish immediately after writing the encrypted wallet:
-
-```sh
-node src/cli.mjs wallet create --network regtest --wallet var/alice.wallet
-node src/cli.mjs wallet create --network regtest --wallet var/bob.wallet
-node src/cli.mjs wallet address --network regtest --wallet var/alice.wallet
-node src/cli.mjs wallet address --network regtest --wallet var/bob.wallet
-```
-
-Copy each returned address into the corresponding command. In PowerShell, capture the addresses and mine/transfer without editing them manually:
+Set `$exe = (Resolve-Path 'dist/Cairn-Rust-0.3-windows-x64/cairn-rust.exe').Path` in two PowerShell terminals. For a local build use `target/release/cairn-rust.exe`. Start a fresh isolated node:
 
 ```powershell
-$alice = (node src/cli.mjs wallet address --network regtest --wallet var/alice.wallet | ConvertFrom-Json).address
-$bob = (node src/cli.mjs wallet address --network regtest --wallet var/bob.wallet | ConvertFrom-Json).address
-node src/cli.mjs mine local --network regtest --dir var/n1 --address $alice --count 4
-node src/cli.mjs wallet balance --network regtest --dir var/n1 --wallet var/alice.wallet
-node src/cli.mjs tx transfer --network regtest --dir var/n1 --wallet var/alice.wallet --address $bob --amount 100000000 --fee 1000 --yes
-node src/cli.mjs mine local --network regtest --dir var/n1 --address $alice --count 1
-node src/cli.mjs wallet balance --network regtest --dir var/n2 --wallet var/bob.wallet
-node src/cli.mjs wallet history --network regtest --dir var/n2 --wallet var/bob.wallet
-node src/cli.mjs node peers --network regtest --dir var/n1
-node src/cli.mjs node shutdown --network regtest --dir var/n2
-node src/cli.mjs node shutdown --network regtest --dir var/n1
+& $exe node start --network regtest --dir var/rust-demo --bind 127.0.0.1 --port 39771 --rpc-port 39772 --allow-local
 ```
 
-The transfer prompts for the password. `--yes` authorises the specified destination/amount/fee; the returned JSON clearly includes network, destination, actual fee (including dust change), txid and signed bytes. For automation, add `--password-stdin` and supply a protected pipe or secret-manager stream. Never put passwords in arguments, environment variables, URLs or shell history.
-
-For a separate miner using template/solution RPC (all networks):
+In the second terminal, use two new wallet files. Enter passwords only in the prompt.
 
 ```powershell
-node src/cli.mjs mine work --network regtest --dir var/n1 --address $alice --count 1
-node src/cli.mjs mine template --network regtest --dir var/n1 --address $alice --out var/template.block
-node src/cli.mjs mine status --network regtest --dir var/n1
+$alice = (& $exe wallet create --network regtest --wallet var/rust-demo/alice.wallet | ConvertFrom-Json).address
+$bob = (& $exe wallet create --network regtest --wallet var/rust-demo/bob.wallet | ConvertFrom-Json).address
+& $exe mine local --network regtest --dir var/rust-demo --address $alice --count 4
+& $exe tx transfer --network regtest --dir var/rust-demo --wallet var/rust-demo/alice.wallet --address $bob --amount 100000000 --fee 1000 --yes
+& $exe mine local --network regtest --dir var/rust-demo --address $alice
+& $exe wallet balance --network regtest --dir var/rust-demo --wallet var/rust-demo/bob.wallet
+& $exe wallet backup --network regtest --wallet var/rust-demo/bob.wallet --out var/rust-demo/backup.wallet
+& $exe wallet restore --network regtest --file var/rust-demo/backup.wallet --wallet var/rust-demo/restored.wallet
+& $exe wallet rescan --network regtest --dir var/rust-demo --wallet var/rust-demo/restored.wallet
+& $exe node shutdown --network regtest --dir var/rust-demo
+& $exe chain verify --network regtest --dir var/rust-demo
 ```
 
-`mine work` actually hashes in a worker thread; mainnet/testnet local generation through `mine local` is rejected. The standalone worker is CPU software, with no ASIC resistance claim.
+One hundred million grains equal 1 CRN. To add a second independent local node, use another profile and ports, and add `--peer 127.0.0.1:39771 --allow-local`. No public seed addresses are bundled. For non-Regtest mining use `mine work`, which runs real PoW with the corresponding network difficulty.
 
-## Wallet and recovery
+## Chain and wallet migration
+
+Stop the old node and use its archival exporter to produce canonical `.block` files. Import them into a new Rust profile with `cairn-rust chain import --network NETWORK --dir NEW-PROFILE --file EXPORT-DIRECTORY`. To carry over an equal-work selection, specify the old verified tip with `--incumbent`. A fresh node can also sync from an archival peer. A legacy pruned profile needs an archival source to reconstruct all block bodies.
+
+The 0.3 release also requires this export/import process for existing Rust format 1 profiles. Use the prior Rust executable for `chain export`. Verify the new profile with `chain verify` before switching. The confirmation history is rebuilt during import and can be queried with `wallet history`.
+
+Use a verified encrypted wallet backup and restore to a fresh filename. Reconcile any pending sends in the old wallet first. Signed intents are stored separately from the key backup, so keep the wallet's intent directory for uncertain broadcasts. Inspect it with `wallet intents` and use `wallet rebroadcast --txid ID --yes`. Keep the original profile and backup until the new node's history and wallet amounts match.
+
+Archival mode is the default. To create a pruned profile set `--prune-keep N` when initializing it and pass that same value on subsequent starts. The database keeps validated undo, block headers and transaction identity indexes. Full replay requires an archival source. The status command shows retention and storage counts. See [storage design](STORAGE.md).
+
+## Verification
 
 ```sh
-node src/cli.mjs wallet backup --network regtest --wallet var/alice.wallet --out var/alice-backup.wallet
-node src/cli.mjs wallet restore --network regtest --file var/alice-backup.wallet --wallet var/alice-restored.wallet
-node src/cli.mjs wallet rescan --network regtest --dir var/n1 --wallet var/alice-restored.wallet
-node src/cli.mjs wallet reconcile --network regtest --dir var/n1 --wallet var/alice.wallet
-node src/cli.mjs wallet intents --network regtest --wallet var/alice.wallet
+cargo fmt --check
+cargo clippy --all-targets --locked -- -D warnings
+cargo test --release --locked
+cargo run --release --locked --example fuzz -- 30
+cargo run --release --locked --example measure -- var/measurement 5000
 ```
 
-Restore verifies password/authentication before writing a new destination. Only one random-key mode exists; the encrypted backup plus password recovers every receiving/change output for that key by scanning validated history. There is no mnemonic or derivation mode. Preserve `.wallet.state.sqlite` and its WAL alongside a stopped wallet workflow if you also need durable pending-intent recovery. The wallet key file alone restores confirmed funds, but cannot know an uncertain pending transaction absent from the current node. Keep original intent data until resolved. Backups must be stored on an independently protected device and periodically restored for testing.
+See [Windows GNU build and packaging instructions](BUILD.md), [validation results](VALIDATION_REPORT.md) and the [source review](REVIEW.md) for the tested scope and platform limitations. Use isolated Regtest profiles for demonstrations and migration rehearsals.
 
-`wallet unlock` opens a local 60-second TTY session with `address`, `sign <fee-grains> <binary-file>` and `lock` commands; it has no network listener. One-shot operations erase their seed buffers on return. A standalone `wallet lock` errors because it cannot erase another process's memory. `tx construct --out file` creates unsigned, unreserved binary bytes; `tx inspect --file file`, `tx sign --file file --out signed-file`, and `tx broadcast --file signed-file` support separate steps. CLI construction/signing/transfer verifies selected input values and owners against hash-committed previous transaction bytes from the selected node. `tx sign` now requires a running matching node and an exact `--fee` (default1000 grains); specify the actual fee including any dust change. Blind offline file signing is no longer supported by the CLI. Inspect destination/amounts before signing. `tx transfer` performs online selection, signing, durable reservation and broadcast together.
-
-First accepted conflicting spend wins mempool policy. Concurrent sends reserve outpoints in a SQLite transaction: one may fail with a conflict instead of silently spending twice. Fees >=1000 grains and outputs >=1000 grains are policy; smaller change becomes additional fee. If submission loses its response, the intent remains `uncertain` and reserved. Query `tx status --txid ID`, reconcile, or use `wallet rebroadcast --txid ID --yes`. `wallet cancel --txid ID --yes` releases a local reservation and explicitly warns that it cannot revoke a signed transaction. Never infer failure merely from a timeout.
-
-## Verification, reindex and operating notes
-
-```sh
-node src/cli.mjs chain verify --network regtest --dir var/n1
-node src/cli.mjs chain integrity --network regtest --dir var/n1
-node src/cli.mjs chain reindex --network regtest --dir var/n1
-node src/cli.mjs chain export --network regtest --dir var/n1 --out var/validated-blocks
-node src/cli.mjs chain import --network regtest --dir var/rebuilt --file var/validated-blocks
-node src/cli.mjs genesis show --network regtest
-node tools/genesis.mjs
-```
-
-Stop the node before offline chain commands; exclusive lease failures are intentional. Verification replays history from genesis and checks stored blocks/index/work/UTXOs. Reindex validates raw block records and reconstructs indexes/UTXOs, with no trust in corrupt work metadata. If canonical records are corrupt, preserve the old directory and rebuild a fresh one from exported valid blocks or permissionless peer sync. Never delete a live WAL/SHM file. SQLite transactions recover committed state after crashes, subject to local filesystem guarantees; use local filesystems, not network shares.
-
-Atomic wallet writes use fsync, rename and a cooperating-writer directory lock. If a crash leaves `FILE.write-lock` or `FILE.<random>.tmp`, stop wallet processes, preserve all files, validate any complete encrypted temporary file using `wallet restore --file ... --wallet <new-path>`, compare addresses, then remove only the stale empty lock directory. Do not overwrite the sole surviving backup. Windows lacks a portable directory-fsync API, so verify backups after abnormal power loss.
-
-Disk/state capacity stops are local errors, never altered consensus. Default block history cap is 10000 blocks/256MiB canonical bytes, SQLite main-file cap512MiB, state cap100000 UTXOs/200000 ancestry tx IDs. This candidate is sized for experiments; larger public operation needs assessed storage/validation improvements. Deep-fork replay and whole-state persistence trade speed for simplicity. RPC history/UTXO pagination is automatic in wallet CLI; reorg during a paged scan produces a retry error instead of mixing tips. Pending mempool contents are not durable; rebroadcast wallet intents after restart.
-
-Network identities/ports/genesis are distinct for mainnet, testnet and regtest. Runnable examples are in `configs/`, selected with `node tools/run-config.mjs configs/regtest.json`. Main/test configurations still bind loopback. Independently operated peers may expose only the P2P port using `--bind 0.0.0.0` and add multiple explicit IP bootstrap sources via repeated `--peer`. No public seeds exist in this repository. Peers discovered from bootstrap sources keep communicating after sources disappear. `--connect-only` suppresses discovery and accepts only configured listening endpoints; useful for controlled partitions, but it reduces diversity. Keep RPC local and preserve its token permissions.
-
-Run `node src/cli.mjs --help` for the full command list. See PROTOCOL.md for consensus, WIRE.md for network/API bounds, BUILD.md for validation/release and TRACEABILITY.md for requirement evidence.
-
-Mainnet/testnet candidate: see [MAINNET_TESTNET.md](MAINNET_TESTNET.md) for isolated qualification, independent operator setup, app/gateway pairing, capacity and public-launch gates. The current release is experimental, not publicly launched or independently audited.
+The [release checklist](RELEASE_CHECKLIST.md) tracks platform verification and public operation separately.

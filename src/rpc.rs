@@ -1,0 +1,500 @@
+use std::{
+    collections::BTreeSet,
+    fs,
+    io::Read,
+    net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream},
+    path::{Path, PathBuf},
+    sync::{Arc, atomic::Ordering},
+    thread::{self, JoinHandle},
+    time::{Duration, Instant},
+};
+
+use serde_json::{Value, json};
+use subtle::ConstantTimeEq;
+use zeroize::Zeroizing;
+
+use crate::{
+    RunResult,
+    codec::{Id, MAX_BLOCK, MAX_TX, Outpoint, Tx},
+    consensus::{Network, tx_id},
+    hex_array,
+    node::Engine,
+    store::{private_directory, write_new},
+    wallet::{self, decode_address, random},
+    wire::{self, ADMIN_MAGIC, Budget},
+};
+
+const RPC_FILE: &str = "rust-rpc.token";
+
+pub struct Endpoint {
+    connection: Connection,
+    net: Network,
+}
+
+enum Connection {
+    Local(SocketAddr, Zeroizing<[u8; 32]>),
+    Phone(crate::phone::PhoneClient),
+}
+
+impl Endpoint {
+    pub fn for_profile(profile: &Path, net: Network) -> RunResult<Self> {
+        let value = wire::decode(&bounded(&profile.join(RPC_FILE), 1024)?)?;
+        wire::fields(&value, &["address", "network", "token", "version"])?;
+        if value["version"] != 1 || value["network"] != net.id {
+            return Err("rpc-network-version".into());
+        }
+        let address: SocketAddr = wire::text(&value, "address")?.parse()?;
+        if !address.ip().is_loopback() || address.port() == 0 {
+            return Err("rpc-local-only".into());
+        }
+        Ok(Self {
+            connection: Connection::Local(
+                address,
+                Zeroizing::new(hex_array(wire::text(&value, "token")?)?),
+            ),
+            net,
+        })
+    }
+
+    pub fn phone(client: crate::phone::PhoneClient) -> Self {
+        Self {
+            net: client.network(),
+            connection: Connection::Phone(client),
+        }
+    }
+
+    pub fn network(&self) -> Network {
+        self.net
+    }
+
+    pub fn call(&self, method: &str, params: Value) -> RunResult<Value> {
+        let (address, secret) = match &self.connection {
+            Connection::Local(address, secret) => (*address, secret),
+            Connection::Phone(client) => return client.call(method, params),
+        };
+        let mut stream = wire::connect(address)?;
+        wire::write(
+            &mut stream,
+            ADMIN_MAGIC,
+            &json!({
+                "version": 1, "token": hex::encode(**secret), "network": self.net.id,
+                "method": method, "params": params,
+            }),
+        )?;
+        let deadline = Instant::now() + Duration::from_secs(12);
+        let mut budget = Budget::default();
+        while Instant::now() < deadline {
+            if let Some(mut result) =
+                wire::read(&mut stream, ADMIN_MAGIC, wire::LIMIT, &mut budget)?
+            {
+                if let Some(error) = result["error"].as_str() {
+                    return Err(error.to_owned().into());
+                }
+                if let Some(value) = result
+                    .as_object_mut()
+                    .and_then(|object| object.remove("result"))
+                {
+                    return Ok(value);
+                }
+                return Err("rpc-response".into());
+            }
+        }
+        Err("rpc-timeout".into())
+    }
+
+    pub fn history(
+        &self,
+        address: &str,
+        cursor: Option<&str>,
+        tip: Option<&str>,
+    ) -> RunResult<Value> {
+        self.call(
+            "history",
+            json!({"address":address,"cursor":cursor,"tip":tip}),
+        )
+    }
+
+    pub fn balance(&self, address: &str) -> RunResult<Value> {
+        let page = self.coins(address, false)?;
+        let mut confirmed = 0u64;
+        let mut immature = 0u64;
+        let mut reserved = 0u64;
+        for coin in &page.rows {
+            confirmed = confirmed
+                .checked_add(coin.amount)
+                .ok_or("balance-overflow")?;
+            if !coin.mature {
+                immature += coin.amount;
+            } else if coin.reserved {
+                reserved += coin.amount;
+            }
+        }
+        Ok(
+            json!({"address": address, "tip": page.tip, "confirmed": confirmed.to_string(),
+            "unconfirmed": page.unconfirmed, "immature": immature.to_string(),
+            "reserved": reserved.to_string(), "spendable": (confirmed - immature - reserved).to_string()}),
+        )
+    }
+
+    fn coins(&self, address: &str, spending: bool) -> RunResult<CoinPage> {
+        let mut output = CoinPage {
+            tip: String::new(),
+            unconfirmed: String::new(),
+            rows: Vec::new(),
+        };
+        for page in 0..512 {
+            let value = self.call("utxos", json!({"address":address,"page":page}))?;
+            let tip = wire::text(&value, "tip")?;
+            hex_array::<32>(tip)?;
+            if page == 0 {
+                output.tip = tip.to_owned();
+                output.unconfirmed = wire::text(&value, "unconfirmed")?.to_owned();
+            } else if output.tip != tip {
+                return Err("tip-changed-retry".into());
+            }
+            let values = value["coins"]
+                .as_array()
+                .filter(|coins| coins.len() <= 128)
+                .ok_or("wallet-coin-page")?;
+            for item in values {
+                let point = Outpoint {
+                    id: hex_array(wire::text(item, "txid")?)?,
+                    index: u32::try_from(item["index"].as_u64().ok_or("coin-index")?)?,
+                };
+                let amount = wire::text(item, "amount")?.parse::<u64>()?;
+                if amount == 0 || amount > crate::consensus::MAX_MONEY {
+                    return Err("wallet-coin-amount".into());
+                }
+                let mature = item["mature"].as_bool().ok_or("coin-maturity")?;
+                let reserved = item["reserved"].as_bool().ok_or("coin-reserved")?;
+                if !spending || (mature && !reserved) {
+                    output.rows.push(WalletCoin {
+                        point,
+                        amount,
+                        mature,
+                        reserved,
+                    });
+                }
+            }
+            if value["next"].as_bool() == Some(false) {
+                return Ok(output);
+            }
+            if spending && output.rows.len() >= 128 {
+                return Ok(output);
+            }
+        }
+        Err("wallet-page-capacity".into())
+    }
+
+    pub fn prepare(
+        &self,
+        public: Id,
+        to: &str,
+        amount: u64,
+        fee: u64,
+        reserved: &BTreeSet<Outpoint>,
+    ) -> RunResult<(Vec<u8>, u64)> {
+        let source = wallet::address(self.net, public)?;
+        let recipient = decode_address(self.net, to)?;
+        let page = self.coins(&source, true)?;
+        let (raw, actual) = wallet::construct(
+            self.net,
+            public,
+            recipient,
+            amount,
+            fee,
+            page.rows
+                .iter()
+                .filter(|coin| !reserved.contains(&coin.point))
+                .map(|coin| (coin.point, coin.amount)),
+        )?;
+        self.check_input_proofs(&raw, actual)?;
+        if self.call("status", json!({}))?["tip"] != page.tip {
+            return Err("tip-changed-retry".into());
+        }
+        Ok((raw, actual))
+    }
+
+    pub fn check_input_proofs(&self, raw: &[u8], expected_fee: u64) -> RunResult<()> {
+        let tx = Tx::decode(raw)?;
+        if tx.network != self.net.id {
+            return Err("tx-network".into());
+        }
+        let mut total_in = 0u64;
+        let mut seen = BTreeSet::new();
+        for input in &tx.inputs {
+            if !seen.insert(input.point) {
+                return Err("duplicate-input".into());
+            }
+            let source = self.call("transaction", json!({"txid":hex::encode(input.point.id)}))?;
+            if source["state"] != "confirmed" {
+                return Err("previous-transaction-proof-unavailable".into());
+            }
+            let raw = wire::from_hex(&source, "raw", MAX_TX)?;
+            if tx_id(&raw) != input.point.id {
+                return Err("previous-transaction-id-mismatch".into());
+            }
+            let decoded = Tx::decode(&raw)?;
+            let amount = decoded
+                .outputs
+                .get(input.point.index as usize)
+                .filter(|coin| coin.owner == input.owner)
+                .ok_or("previous-output-mismatch")?
+                .amount;
+            total_in = total_in.checked_add(amount).ok_or("input-overflow")?;
+        }
+        let total_out = tx
+            .outputs
+            .iter()
+            .try_fold(0u64, |total, output| total.checked_add(output.amount))
+            .ok_or("output-overflow")?;
+        if total_in.checked_sub(total_out) != Some(expected_fee) {
+            return Err("actual-fee-mismatch".into());
+        }
+        Ok(())
+    }
+}
+
+struct WalletCoin {
+    point: Outpoint,
+    amount: u64,
+    mature: bool,
+    reserved: bool,
+}
+
+struct CoinPage {
+    tip: String,
+    unconfirmed: String,
+    rows: Vec<WalletCoin>,
+}
+
+pub fn bounded(path: &Path, limit: usize) -> RunResult<Vec<u8>> {
+    if !path.symlink_metadata()?.file_type().is_file() {
+        return Err("regular-file-required".into());
+    }
+    let file = fs::File::open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err("regular-file-required".into());
+    }
+    let mut raw = Vec::new();
+    file.take(limit as u64 + 1).read_to_end(&mut raw)?;
+    if raw.len() > limit {
+        return Err("file-too-large".into());
+    }
+    Ok(raw)
+}
+
+pub struct Admin {
+    listener: TcpListener,
+    address: SocketAddr,
+    secret: Zeroizing<[u8; 32]>,
+    identity_file: PathBuf,
+}
+
+impl Admin {
+    pub fn bind(dir: &Path, net: Network, port: u16) -> RunResult<Self> {
+        private_directory(dir)?;
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))?;
+        listener.set_nonblocking(true)?;
+        let address = listener.local_addr()?;
+        let secret = Zeroizing::new(random::<32>()?);
+        let identity_file = dir.join(RPC_FILE);
+        match fs::remove_file(&identity_file) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+        write_new(
+            &identity_file,
+            &serde_json::to_vec(&json!({
+                "version":1,"address":address.to_string(),"network":net.id,"token":hex::encode(*secret),
+            }))?,
+        )?;
+        Ok(Self {
+            listener,
+            address,
+            secret,
+            identity_file,
+        })
+    }
+
+    pub fn address(&self) -> SocketAddr {
+        self.address
+    }
+
+    pub fn serve(self, engine: Arc<Engine>) -> RunResult<()> {
+        let mut workers: Vec<JoinHandle<()>> = Vec::new();
+        while engine.running() {
+            for i in (0..workers.len()).rev() {
+                if workers[i].is_finished() {
+                    let _ = workers.swap_remove(i).join();
+                }
+            }
+            if workers.len() < 8
+                && let Ok((stream, source)) = self.listener.accept()
+                && source.ip().is_loopback()
+            {
+                let engine = engine.clone();
+                let secret = self.secret.clone();
+                workers.push(
+                    thread::Builder::new()
+                        .name("cairn-admin".into())
+                        .stack_size(512 * 1024)
+                        .spawn(move || {
+                            let _ = serve_one(&engine, &secret, stream);
+                        })?,
+                );
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        for worker in workers {
+            let _ = worker.join();
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Admin {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.identity_file);
+    }
+}
+
+fn serve_one(engine: &Engine, secret: &[u8; 32], mut stream: TcpStream) -> RunResult<()> {
+    wire::configure(&stream)?;
+    let mut budget = Budget::default();
+    let limit = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < limit && engine.running() {
+        if let Some(request) = wire::read(&mut stream, ADMIN_MAGIC, wire::LIMIT, &mut budget)? {
+            let auth = (|| -> RunResult<bool> {
+                wire::fields(
+                    &request,
+                    &["version", "network", "token", "method", "params"],
+                )?;
+                let provided = hex_array::<32>(wire::text(&request, "token")?)?;
+                Ok(bool::from(secret.ct_eq(&provided))
+                    && request["version"] == 1
+                    && request["network"] == engine.store.net.id)
+            })();
+            if !matches!(auth, Ok(true)) {
+                return wire::write(
+                    &mut stream,
+                    ADMIN_MAGIC,
+                    &json!({"error":"rpc-authentication"}),
+                );
+            }
+            let method = wire::text(&request, "method")?;
+            let result = match dispatch(engine, method, &request["params"]) {
+                Ok(response) => json!({"result":response}),
+                Err(error) => json!({"error":error.to_string()}),
+            };
+            wire::write(&mut stream, ADMIN_MAGIC, &result)?;
+            if method == "shutdown" && result.get("result").is_some() {
+                engine.stop.store(true, Ordering::Release);
+            }
+            return Ok(());
+        }
+    }
+    Err("rpc-timeout".into())
+}
+
+pub(crate) fn dispatch(engine: &Engine, method: &str, params: &Value) -> RunResult<Value> {
+    let net = engine.store.net;
+    match method {
+        "status" | "peers" | "shutdown" => {
+            wire::fields(params, &[])?;
+            match method {
+                "status" => engine.status(),
+                "peers" => engine.peers(),
+                _ => Ok(json!({"stopping":true})),
+            }
+        }
+        "utxos" => {
+            wire::fields(params, &["address", "page"])?;
+            let owner = decode_address(net, wire::text(params, "address")?)?;
+            let page = usize::try_from(params["page"].as_u64().ok_or("page-index")?)?;
+            engine.coin_page(owner, page)
+        }
+        "history" => {
+            wire::fields(params, &["address", "cursor", "tip"])?;
+            let owner = decode_address(net, wire::text(params, "address")?)?;
+            let cursor = if params["cursor"].is_null() {
+                None
+            } else {
+                Some(hex_array(wire::text(params, "cursor")?)?)
+            };
+            let tip = if params["tip"].is_null() {
+                None
+            } else {
+                Some(hex_array(wire::text(params, "tip")?)?)
+            };
+            if cursor.is_some() && tip.is_none() {
+                return Err("history-tip-required".into());
+            }
+            engine.store.owner_history(owner, cursor, tip)
+        }
+        "phone-invite" => {
+            wire::fields(params, &[])?;
+            let invite = engine
+                .pairing
+                .as_ref()
+                .ok_or("phone-listener-disabled")?
+                .issue()?;
+            Ok(json!({"invitation":invite}))
+        }
+        "phone-devices" => {
+            wire::fields(params, &[])?;
+            engine
+                .pairing
+                .as_ref()
+                .ok_or("phone-listener-disabled")?
+                .devices()
+        }
+        "phone-revoke" => {
+            wire::fields(params, &["id"])?;
+            let id = hex_array(wire::text(params, "id")?)?;
+            Ok(
+                json!({"revoked":engine.pairing.as_ref().ok_or("phone-listener-disabled")?.revoke(id)?}),
+            )
+        }
+        "transaction" => {
+            wire::fields(params, &["txid"])?;
+            engine.transaction(hex_array(wire::text(params, "txid")?)?)
+        }
+        "submit-tx" => {
+            wire::fields(params, &["raw"])?;
+            let id = engine.submit_tx(wire::from_hex(params, "raw", MAX_TX)?)?;
+            Ok(json!({"txid":hex::encode(id)}))
+        }
+        "submit-block" => {
+            wire::fields(params, &["raw"])?;
+            let accepted = engine.submit_block(&wire::from_hex(params, "raw", MAX_BLOCK)?)?;
+            Ok(
+                json!({"id":hex::encode(accepted.id),"selected":accepted.selected,"new":accepted.new}),
+            )
+        }
+        "template" => {
+            wire::fields(
+                params,
+                if params.get("time").is_some() {
+                    &["address", "time"]
+                } else {
+                    &["address"]
+                },
+            )?;
+            let owner = decode_address(net, wire::text(params, "address")?)?;
+            let time = params
+                .get("time")
+                .map(|value| {
+                    value
+                        .as_str()
+                        .ok_or("template-time")?
+                        .parse()
+                        .map_err(|_| "template-time")
+                })
+                .transpose()?;
+            Ok(json!({"raw":hex::encode(engine.template(owner,time)?)}))
+        }
+        _ => Err("rpc-method".into()),
+    }
+}

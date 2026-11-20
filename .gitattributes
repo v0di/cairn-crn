@@ -1,10 +1,6 @@
-# Keep reviewed source bytes stable across fresh Windows/macOS/Linux checkouts.
 * text=auto eol=lf
 *.bat text eol=crlf
-*.png binary
+*.cmd text eol=crlf
 *.jar binary
-*.woff2 binary
-*.ico binary
-*.zip binary
-*.tar binary
-*.bin binary
+*.ttf binary
+*.png binary

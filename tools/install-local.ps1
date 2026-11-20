@@ -1,0 +1,137 @@
+param(
+    [Parameter(Mandatory)][string]$Desktop,
+    [ValidatePattern('^[A-Za-z0-9][A-Za-z0-9._-]*$')][string]$FolderName = 'Cairn-Rust-0.3'
+)
+
+$ErrorActionPreference = 'Stop'
+$root = Split-Path -Parent $PSScriptRoot
+$destination = Join-Path (Resolve-Path -LiteralPath $Desktop).Path $FolderName
+if (Test-Path -LiteralPath $destination) { throw 'The candidate destination already exists' }
+
+$source = @(
+    'src','tests','examples','tools','.github','desktop/src','desktop/assets','desktop/Cargo.toml','desktop/Cargo.lock',
+    'Cargo.toml','Cargo.lock','rust-toolchain.toml','.gitignore','LICENSE','mobile/README.md',
+    'mobile/rust/Cargo.toml','mobile/rust/Cargo.lock','mobile/rust/src','mobile/ios',
+    'mobile/android/build.gradle','mobile/android/gradle.properties','mobile/android/settings.gradle',
+    'mobile/android/gradlew','mobile/android/gradlew.bat','mobile/android/gradle',
+    'mobile/android/app/build.gradle','mobile/android/app/src'
+)
+$source += @(Get-ChildItem -LiteralPath $root -File -Filter '*.md' | Select-Object -ExpandProperty Name)
+$files = [ordered]@{}
+function Add-File([IO.FileInfo]$File, [string]$Expected = '') {
+    if ($File.Attributes -band [IO.FileAttributes]::ReparsePoint -or
+        $File.Extension -match '^\.(js|cjs|mjs|ts|tsx|jsx|wallet|redb|sqlite|key|pem|token|p12|keystore)$') {
+        throw 'An unexpected source or local credentials file would be copied'
+    }
+    $name = [IO.Path]::GetRelativePath($root,$File.FullName)
+    if ($name.StartsWith('..') -or [IO.Path]::IsPathRooted($name)) { throw 'Invalid candidate file path' }
+    $hash = (Get-FileHash -LiteralPath $File.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($Expected -and $Expected -cne $hash) { throw "Artifact checksum mismatch for $name" }
+    $files[$name] = $hash
+}
+
+foreach ($relative in $source) {
+    $item = Get-Item -LiteralPath (Join-Path $root $relative)
+    if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Unexpected source link' }
+    $children = if ($item.PSIsContainer) { Get-ChildItem -LiteralPath $item.FullName -Recurse -File -Force } else { @($item) }
+    foreach ($file in $children) { Add-File $file }
+}
+$sourceCount = $files.Count
+$publicEvidence = @(
+    'm26-fuzz.json','m26-profile-migration.json','m26-desktop-process.json','m26-android-device.json',
+    'm26-ios-source.json','m26-benchmark.json','m26-android-maven.json','m26-legacy-compatibility.json',
+    'm26-demo.json','m26-reproducibility.json','m26-core-package.json','m26-desktop-package.json',
+    'm26-android-artifacts.json','m26-core-dependencies.json','m26-desktop-dependencies.json',
+    'm26-mobile-rust-dependencies.json','m26-format.log','m26-android-reproducibility.json',
+    'm26-android-runtime-licences.json','m27-linux-archive-check.json','m27-linux-dependencies.json',
+    'm27-linux-package.json','m27-linux-runtime.json','m27-linux-unprivileged.json',
+    'm28-release-desktop-process.json','m28-desktop-package.json','m28-ui-visual-check.json',
+    'm29-desktop-dependencies.json','m29-desktop-process.json','m29-desktop-package.json',
+    'm29-picker-visual-check.json','m30-desktop-process.json','m30-desktop-package.json',
+    'm31-desktop-process.json','m31-desktop-package.json','m33-desktop-process.json',
+    'm33-desktop-package.json','m34-desktop-process.json','m34-desktop-package.json'
+)
+foreach ($name in $publicEvidence) {
+    $path = Join-Path $root "evidence/$name"
+    if (Test-Path -LiteralPath $path -PathType Leaf) { Add-File (Get-Item -LiteralPath $path) }
+}
+$releases = @()
+$desktopRelease = @('Cairn-Wallet-Rust-0.3-wallet-picker-windows-x64',
+                    'Cairn-Wallet-Rust-0.3-wallet-setup-windows-x64',
+                    'Cairn-Wallet-Rust-0.3-auto-notices-windows-x64','Cairn-Wallet-Rust-0.3-notifications-windows-x64',
+                    'Cairn-Wallet-Rust-0.3-desktop-windows-x64',
+                    'Cairn-Wallet-Rust-0.3-refresh-windows-x64',
+                    'Cairn-Wallet-Rust-0.3-windows-x64') |
+    Where-Object { Test-Path -LiteralPath (Join-Path $root "dist/$_/SHA256SUMS") -PathType Leaf } |
+    Select-Object -First 1
+foreach ($release in @('Cairn-Rust-0.3-windows-x64',$desktopRelease,'Cairn-Android-0.3.2')) {
+    if (!$release) { continue }
+    $folder = Join-Path $root "dist/$release"
+    $sums = Join-Path $folder 'SHA256SUMS'
+    if (!(Test-Path -LiteralPath $sums -PathType Leaf)) { continue }
+    if ($release -ceq 'Cairn-Android-0.3.2') {
+        $androidGate = Get-Content (Join-Path $root 'evidence/m26-android-artifacts.json') -Raw | ConvertFrom-Json
+        if (!$androidGate.apkSignature -or !$androidGate.alignment16K -or !$androidGate.bundletoolValidated) {
+            throw 'Android artifact validation is required'
+        }
+        foreach ($artifact in @('Cairn-Wallet-rustdev.apk','Cairn-Wallet-unsigned.aab')) {
+            $proof = @($androidGate.artifacts | Where-Object artifact -CEQ $artifact)
+            $hash = (Get-FileHash -LiteralPath (Join-Path $folder $artifact) -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($proof.Count -ne 1 -or $proof[0].sha256 -cne $hash) { throw 'Android artifact differs from the verified build' }
+        }
+    }
+    $lines = @(Get-Content -LiteralPath $sums)
+    if (!$lines.Count) { throw "Empty checksums for $release" }
+    foreach ($line in $lines) {
+        if ($line -cnotmatch '^([0-9a-f]{64})  ([A-Za-z0-9_+./-]+)$') { throw 'Malformed checksum line' }
+        $path = [IO.Path]::GetFullPath((Join-Path $folder $Matches[2]))
+        if (!$path.StartsWith($folder + [IO.Path]::DirectorySeparatorChar,[StringComparison]::OrdinalIgnoreCase)) {
+            throw 'Artifact path outside release directory'
+        }
+        Add-File (Get-Item -LiteralPath $path) $Matches[1]
+    }
+    Add-File (Get-Item -LiteralPath $sums)
+    $releases += $release
+}
+foreach ($archiveName in @('Cairn-iOS-0.3.2-source.zip','Cairn-Rust-0.3-linux-x64.tar.gz')) {
+    $archive = Join-Path $root "dist/$archiveName"
+    if (!(Test-Path -LiteralPath "$archive.sha256" -PathType Leaf)) { continue }
+    $digest = (Get-Content -LiteralPath "$archive.sha256" -Raw).Trim().Split(' ')[0]
+    if ($digest -cnotmatch '^[0-9a-f]{64}$') { throw 'Malformed archive checksum' }
+    Add-File (Get-Item -LiteralPath $archive) $digest
+    Add-File (Get-Item -LiteralPath "$archive.sha256")
+    $releases += $archiveName
+}
+New-Item -ItemType Directory -Path $destination | Out-Null
+foreach ($name in $files.Keys) {
+    $from = Join-Path $root $name
+    $to = Join-Path $destination $name
+    New-Item -ItemType Directory -Path (Split-Path -Parent $to) -Force | Out-Null
+    Copy-Item -LiteralPath $from -Destination $to
+    if ((Get-FileHash -LiteralPath $to -Algorithm SHA256).Hash.ToLowerInvariant() -cne $files[$name]) {
+        throw 'Copied file checksum differs from the staged file'
+    }
+}
+$exports = 0
+$logNames = @('m26-core-tests.log','m26-desktop-tests.log','m26-mobile-bridge-tests.log',
+              'm26-clippy.log','m26-android-abi-build.log','m28-release-tests.log',
+              'm28-release-build.log','m28-release-clippy.log','m29-desktop-tests.log',
+              'm29-desktop-build.log','m29-desktop-clippy.log','m30-final-desktop-tests.log',
+              'm30-desktop-build.log','m30-desktop-clippy.log','m31-desktop-tests.log',
+              'm31-desktop-build.log','m31-desktop-clippy.log','m33-final-desktop-tests.log',
+              'm33-desktop-build.log','m33-desktop-clippy.log','m34-desktop-tests.log',
+              'm34-desktop-build.log','m34-desktop-clippy.log')
+foreach ($log in $logNames) {
+    $inputLog = Join-Path $root "evidence/$log"
+    if (!(Test-Path -LiteralPath $inputLog -PathType Leaf)) { continue }
+    $summary = @(Get-Content -LiteralPath $inputLog | Where-Object {
+        $_ -match '^(running \d+ tests?$|test [A-Za-z0-9_]+ \.{3} ok$|test result: |\s*Finished .* profile|BUILD SUCCESSFUL|\d+ actionable tasks|> Task :app:(testDebugUnitTest|lintRelease|bundleRelease|assembleDebugAndroidTest)(\s|$))'
+    })
+    $targetLog = Join-Path $destination "evidence/$log"
+    New-Item -ItemType Directory -Path (Split-Path -Parent $targetLog) -Force | Out-Null
+    @('Validation result excerpt', '') + $summary | Set-Content -LiteralPath $targetLog -Encoding utf8
+    $exports += 1
+}
+[ordered]@{project=$destination;sourceFilesVerified=$sourceCount;copiedFilesVerified=$files.Count;
+    validationLogExcerpts=$exports;releases=$releases} |
+    ConvertTo-Json -Depth 4

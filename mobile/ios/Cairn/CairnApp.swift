@@ -1,0 +1,461 @@
+import AVFoundation
+import CoreImage.CIFilterBuiltins
+import SwiftUI
+import UniformTypeIdentifiers
+
+private enum WalletError: LocalizedError {
+    case operation(String)
+    var errorDescription: String? {
+        switch self {
+        case .operation(let code):
+            switch code {
+            case "phone-not-paired", "phone-authentication", "phone-session-expired":
+                return "Use a fresh invitation from your node to pair again."
+            case "phone-invitation-network", "wallet-format-network-kdf", "address-network":
+                return "Choose the network that matches this item."
+            case "wallet-authentication-failed":
+                return "The password did not unlock this wallet."
+            case "insufficient-funds":
+                return "There are not enough spendable coins for this amount and fee."
+            case "tip-changed-retry":
+                return "The chain changed. Refresh and try again."
+            default:
+                return "Cairn could not finish this operation. \(code)"
+            }
+        }
+    }
+}
+
+private actor RustWallet {
+    let directory: URL
+    let network: String
+    var handle: Int64 = 0
+
+    init(_ directory: URL, network: String) {
+        self.directory = directory
+        self.network = network
+    }
+
+    deinit { if handle != 0 { cairn_mobile_close(handle) } }
+
+    func request(_ command: Data, password input: Data) throws -> Data {
+        var password = input
+        defer { password.resetBytes(in: 0..<password.count) }
+        if handle == 0 {
+            let path = Data(directory.path.utf8)
+            let network = Data(network.utf8)
+            handle = path.withUnsafeBytes { pathBuffer in
+                network.withUnsafeBytes { networkBuffer in
+                    cairn_mobile_open(pathBuffer.bindMemory(to: UInt8.self).baseAddress, path.count,
+                                      networkBuffer.bindMemory(to: UInt8.self).baseAddress, network.count)
+                }
+            }
+            if handle == 0 { throw WalletError.operation("wallet-storage-unavailable") }
+        }
+        let pointer = command.withUnsafeBytes { commandBuffer in
+            password.withUnsafeBytes { secret in
+                cairn_mobile_request(handle,
+                                     commandBuffer.bindMemory(to: UInt8.self).baseAddress, command.count,
+                                     secret.bindMemory(to: UInt8.self).baseAddress, password.count)
+            }
+        }
+        guard let pointer else { throw WalletError.operation("wallet-response") }
+        defer { cairn_mobile_free(pointer) }
+        return Data(String(cString: pointer).utf8)
+    }
+}
+
+private struct BackupDocument: FileDocument {
+    static var readableContentTypes: [UTType] { [.data] }
+    var bytes: Data
+    init(_ bytes: Data = Data()) { self.bytes = bytes }
+    init(configuration: ReadConfiguration) throws {
+        guard let bytes = configuration.file.regularFileContents, bytes.count <= 4096 else {
+            throw WalletError.operation("wallet-size")
+        }
+        self.bytes = bytes
+    }
+    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
+        FileWrapper(regularFileWithContents: bytes)
+    }
+}
+
+@MainActor
+private final class WalletModel: ObservableObject {
+    @Published var network: String = "regtest"
+    @Published var address = ""
+    @Published var endpoint = ""
+    @Published var balance: [String: Any] = [:]
+    @Published var history: [String: Any] = [:]
+    @Published var busy = false
+    @Published var errorText: String?
+    private var bridge: RustWallet?
+    private var root: URL?
+
+    func select(_ network: String) async {
+        guard !busy, ["regtest", "testnet", "mainnet"].contains(network) else { return }
+        self.network = network
+        address = ""
+        endpoint = ""
+        balance = [:]
+        history = [:]
+        do {
+            if root == nil {
+                let base = try FileManager.default.url(for: .applicationSupportDirectory,
+                                                      in: .userDomainMask, appropriateFor: nil, create: true)
+                var privateRoot = base.appending(path: "CairnRust", directoryHint: .isDirectory)
+                try FileManager.default.createDirectory(at: privateRoot, withIntermediateDirectories: true,
+                                                        attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication])
+                var flags = URLResourceValues()
+                flags.isExcludedFromBackup = true
+                try privateRoot.setResourceValues(flags)
+                root = privateRoot
+            }
+            guard let root else { throw WalletError.operation("wallet-storage-unavailable") }
+            bridge = RustWallet(root, network: network)
+            await refreshWallet()
+        } catch { errorText = error.localizedDescription }
+    }
+
+    func run(_ op: String, fields: [String: Any] = [:], password: Data = Data()) async -> [String: Any]? {
+        guard !busy, let bridge else { return nil }
+        busy = true
+        defer { busy = false }
+        do {
+            var request = fields
+            request["op"] = op
+            let bytes = try JSONSerialization.data(withJSONObject: request)
+            let output = try await bridge.request(bytes, password: password)
+            guard let info = try JSONSerialization.jsonObject(with: output) as? [String: Any] else {
+                throw WalletError.operation("wallet-response")
+            }
+            if let error = info["error"] as? String { throw WalletError.operation(error) }
+            return info["result"] as? [String: Any]
+        } catch { errorText = error.localizedDescription; return nil }
+    }
+
+    func refreshWallet() async {
+        if let wallet = await run("wallet") {
+            address = wallet["address"] as? String ?? ""
+            endpoint = wallet["endpoint"] as? String ?? ""
+        }
+    }
+
+    func refreshBalance() async {
+        if let current = await run("balance") { balance = current }
+    }
+
+    func refreshHistory(older: Bool = false) async {
+        let cursor: Any = older ? (history["cursor"] ?? NSNull()) : NSNull()
+        let tip: Any = older ? (history["tip"] ?? NSNull()) : NSNull()
+        if let result = await run("history", fields: ["cursor": cursor, "tip": tip]) { history = result }
+    }
+}
+
+private func units(_ grains: Any?) -> String {
+    guard let text = grains as? String, let value = Decimal(string: text, locale: Locale(identifier: "en_US_POSIX")) else {
+        return "—"
+    }
+    return NSDecimalNumber(decimal: value / 100_000_000).stringValue + "\u{00a0}CRN"
+}
+
+private struct Approval: Identifiable {
+    let id = UUID()
+    let payload: [String: Any]
+}
+
+private struct WalletView: View {
+    @StateObject private var wallet = WalletModel()
+    @AppStorage("network") private var savedNetwork = "regtest"
+    @AppStorage("appearance") private var appearance = "System"
+    @AppStorage("hideBalances") private var hide = false
+    @State private var recipient = ""
+    @State private var amount = ""
+    @State private var invitation = ""
+    @State private var reviewInvitation: Approval?
+    @State private var review: Approval?
+    @State private var password = ""
+    @State private var showCreate = false
+    @State private var showReceive = false
+    @State private var showEntry = false
+    @State private var restore = false
+    @State private var restoreBytes: Data?
+    @State private var export = false
+    @State private var backup = BackupDocument()
+    @State private var scan: ScanPurpose?
+
+    var body: some View {
+        TabView {
+            NavigationStack {
+                List {
+                    Section {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("Spendable").font(.subheadline)
+                            Text(hide ? "••••••" : units(wallet.balance["spendable"]))
+                                .font(.largeTitle.bold()).foregroundStyle(.mint).lineLimit(1).minimumScaleFactor(0.6)
+                            if !hide && wallet.balance["spendable"] != nil {
+                                Text("Pending \(units(wallet.balance["unconfirmed"]))").font(.footnote)
+                                Text("Immature \(units(wallet.balance["immature"]))").font(.footnote)
+                            }
+                        }.padding(.vertical, 8)
+                        Button("Refresh balance") { Task { await wallet.refreshBalance() } }
+                    }
+                    Section("Receive CRN") {
+                        if wallet.address.isEmpty {
+                            Button("Create wallet") { password = ""; showCreate = true }
+                            Button("Restore encrypted backup") { restore = true }
+                        } else {
+                            Text(wallet.address).font(.footnote.monospaced()).textSelection(.enabled)
+                            Button("Show receiving QR") { showReceive = true }
+                        }
+                    }
+                }.navigationTitle("Cairn").toolbar {
+                    ToolbarItem(placement: .topBarTrailing) { networkPicker }
+                }
+            }.tabItem { Label("Wallet", systemImage: "wallet.bifold") }
+            NavigationStack {
+                Form {
+                    TextField("Receiving address", text: $recipient)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled()
+                    Button("Scan address") { scan = .address }
+                    TextField("Amount in CRN", text: $amount).keyboardType(.decimalPad)
+                    Button("Review transfer") {
+                        Task {
+                            if let result = await wallet.run("prepare", fields: [
+                                "address": recipient.trimmingCharacters(in: .whitespacesAndNewlines),
+                                "amount": amount.trimmingCharacters(in: .whitespacesAndNewlines),
+                            ]) { password = ""; review = Approval(payload: result) }
+                        }
+                    }
+                }.navigationTitle("Send")
+            }.tabItem { Label("Send", systemImage: "arrow.up.right") }
+            NavigationStack {
+                List {
+                    Button("Refresh history") { Task { await wallet.refreshHistory() } }
+                    ForEach(wallet.history["entries"] as? [[String: Any]] ?? [], id: \.selfHash) { row in
+                        VStack(alignment: .leading, spacing: 6) {
+                            let net = row["net"] as? String ?? ""
+                            let kind = row["coinbase"] as? Bool == true ? "Mining reward" : net.hasPrefix("-") ? "Sent" : "Received"
+                            Text(hide ? kind : "\(kind)  \(units(net))").font(.headline)
+                            Text("\(row["confirmations"] as? Int ?? 0) confirmations").font(.caption)
+                            Text(row["txid"] as? String ?? "").font(.caption2.monospaced()).textSelection(.enabled)
+                        }
+                    }
+                    if wallet.history["cursor"] is String {
+                        Button("Older activity") { Task { await wallet.refreshHistory(older: true) } }
+                    }
+                }.navigationTitle("Activity")
+            }.tabItem { Label("Activity", systemImage: "clock") }
+            NavigationStack {
+                Form {
+                    Section("Node connection") {
+                        Text(wallet.endpoint.isEmpty ? "No node paired" : wallet.endpoint)
+                        Button("Scan desktop invitation") { scan = .pairing }
+                        Button("Enter invitation") { invitation = ""; showEntry = true }
+                        if !wallet.endpoint.isEmpty {
+                            Button("Disconnect this phone", role: .destructive) {
+                                Task {
+                                    if await wallet.run("disconnect") != nil {
+                                        wallet.balance = [:]; wallet.history = [:]; await wallet.refreshWallet()
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Section("Wallet and display") {
+                        Button("Save encrypted backup") {
+                            Task {
+                                if let result = await wallet.run("backup"),
+                                   let text = result["envelope"] as? String, let bytes = Data(base64Encoded: text) {
+                                    backup = BackupDocument(bytes); export = true
+                                }
+                            }
+                        }
+                        Toggle("Hide balances", isOn: $hide)
+                        Picker("Appearance", selection: $appearance) {
+                            ForEach(["System", "Light", "Dark"], id: \.self) { Text($0) }
+                        }
+                    }
+                }.navigationTitle("Settings")
+            }.tabItem { Label("Settings", systemImage: "gearshape") }
+        }
+        .disabled(wallet.busy)
+        .overlay(alignment: .topTrailing) { if wallet.busy { ProgressView().padding() } }
+        .preferredColorScheme(appearance == "Dark" ? .dark : appearance == "Light" ? .light : nil)
+        .task { await wallet.select(savedNetwork) }
+        .alert("Cairn Wallet", isPresented: Binding(get: { wallet.errorText != nil }, set: { if !$0 { wallet.errorText = nil } })) {
+            Button("OK") { wallet.errorText = nil }
+        } message: { Text(wallet.errorText ?? "") }
+        .sheet(isPresented: $showCreate) {
+            passwordSheet("Create wallet") { data in
+                Task { if await wallet.run("create", password: data) != nil { await wallet.refreshWallet() } }
+            } close: { showCreate = false }
+        }
+        .sheet(item: $review) { payment in
+            NavigationStack {
+                Form {
+                    Text(payment.payload["network"] as? String ?? "").textCase(.uppercase)
+                    Text(units(payment.payload["amount"])).font(.title2.bold())
+                    Text("Fee \(units(payment.payload["fee"]))")
+                    Text(payment.payload["address"] as? String ?? "").font(.footnote.monospaced())
+                    SecureField("Wallet password", text: $password)
+                    Button("Authorize and broadcast") {
+                        let data = Data(password.utf8); password = ""; review = nil
+                        Task {
+                            if let result = await wallet.run("send", fields: ["approval": payment.payload["approval"] ?? ""], password: data) {
+                                let prefix = result["uncertain"] as? Bool == true ? "Broadcast uncertain. Saved transaction" : "Broadcast transaction"
+                                wallet.errorText = "\(prefix) \(result["txid"] as? String ?? "")"
+                            }
+                        }
+                    }
+                }.navigationTitle("Review transfer").toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Cancel") { password = ""; review = nil; Task { _ = await wallet.run("cancel") } }
+                    }
+                }
+            }.interactiveDismissDisabled()
+        }
+        .sheet(isPresented: $showEntry) {
+            NavigationStack {
+                Form {
+                    TextField("Cairn invitation", text: $invitation, axis: .vertical)
+                        .lineLimit(3...8).textInputAutocapitalization(.never).autocorrectionDisabled()
+                    Button("Review invitation") {
+                        let text = invitation.trimmingCharacters(in: .whitespacesAndNewlines)
+                        invitation = ""; showEntry = false
+                        Task { await preview(text) }
+                    }
+                }.navigationTitle("Pair with a node").toolbar {
+                    ToolbarItem(placement: .cancellationAction) { Button("Cancel") { invitation = ""; showEntry = false } }
+                }
+            }
+        }
+        .sheet(item: $reviewInvitation) { invite in
+            NavigationStack {
+                Form {
+                    Text(invite.payload["address"] as? String ?? "").font(.headline)
+                    Text(invite.payload["network"] as? String ?? "").textCase(.uppercase)
+                    Text("Use an invitation from a node you trust.")
+                    Button("Pair this phone") {
+                        reviewInvitation = nil
+                        Task {
+                            if await wallet.run("pair", fields: ["invitation": invite.payload["invitation"] ?? ""]) != nil {
+                                await wallet.refreshWallet()
+                            }
+                        }
+                    }
+                }.navigationTitle("Review invitation").toolbar {
+                    ToolbarItem(placement: .cancellationAction) { Button("Cancel") { reviewInvitation = nil } }
+                }
+            }
+        }
+        .sheet(isPresented: $showReceive) {
+            VStack(spacing: 18) {
+                Text("Receiving address").font(.title2.bold())
+                if let code = receiveQR(wallet.address) {
+                    Image(uiImage: code).interpolation(.none).resizable().scaledToFit().frame(maxWidth: 320)
+                        .accessibilityLabel("Receiving address QR code")
+                }
+                Text(wallet.address).font(.caption.monospaced()).textSelection(.enabled)
+                Button("Done") { showReceive = false }
+            }.padding()
+        }
+        .sheet(item: $scan) { purpose in
+            NavigationStack {
+                CameraScanner { decoded in
+                    scan = nil
+                    Task {
+                        if purpose == .pairing { await preview(decoded) }
+                        else if let value = await wallet.run("validate-address", fields: ["address": decoded]) {
+                            recipient = value["address"] as? String ?? ""
+                        }
+                    }
+                }
+                .navigationTitle("Scan a Cairn QR code").navigationBarTitleDisplayMode(.inline)
+                .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { scan = nil } } }
+            }
+        }
+        .fileImporter(isPresented: $restore, allowedContentTypes: [.data]) { result in
+            do {
+                let url = try result.get()
+                let allowed = url.startAccessingSecurityScopedResource()
+                defer { if allowed { url.stopAccessingSecurityScopedResource() } }
+                let file = try FileHandle(forReadingFrom: url)
+                defer { try? file.close() }
+                let bytes = try file.read(upToCount: 4097) ?? Data()
+                if bytes.count > 4096 { throw WalletError.operation("wallet-size") }
+                password = ""; restoreBytes = bytes
+            } catch { wallet.errorText = error.localizedDescription }
+        }
+        .sheet(isPresented: Binding(get: { restoreBytes != nil }, set: { if !$0 { restoreBytes = nil } })) {
+            passwordSheet("Restore encrypted backup") { data in
+                guard let bytes = restoreBytes else { return }
+                restoreBytes = nil
+                Task {
+                    if await wallet.run("restore", fields: ["envelope": bytes.base64EncodedString()], password: data) != nil {
+                        await wallet.refreshWallet()
+                    }
+                }
+            } close: { restoreBytes = nil }
+        }
+        .fileExporter(isPresented: $export, document: backup, contentType: .data,
+                      defaultFilename: "cairn-\(savedNetwork).wallet") { result in
+            if case .failure(let error) = result { wallet.errorText = error.localizedDescription }
+            backup = BackupDocument()
+        }
+    }
+
+    private var networkPicker: some View {
+        Menu(wallet.network.uppercased()) {
+            ForEach(["regtest", "testnet", "mainnet"], id: \.self) { network in
+                Button(network.uppercased()) {
+                    savedNetwork = network
+                    Task { await wallet.select(network) }
+                }
+            }
+        }
+    }
+
+    private func passwordSheet(_ title: String, submit: @escaping (Data) -> Void, close: @escaping () -> Void) -> some View {
+        NavigationStack {
+            Form {
+                SecureField("Wallet password", text: $password)
+                Button("Continue") {
+                    let secret = Data(password.utf8)
+                    password = ""
+                    submit(secret)
+                    close()
+                }
+            }.navigationTitle(title).toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { password = ""; close() } }
+            }
+        }
+    }
+
+    private func preview(_ encoded: String) async {
+        if var info = await wallet.run("inspect-invitation", fields: ["invitation": encoded]) {
+            info["invitation"] = encoded
+            reviewInvitation = Approval(payload: info)
+        }
+    }
+
+    private func receiveQR(_ address: String) -> UIImage? {
+        let filter = CIFilter.qrCodeGenerator()
+        filter.message = Data(address.utf8)
+        guard let output = filter.outputImage?.transformed(by: CGAffineTransform(scaleX: 8, y: 8)) else { return nil }
+        let margin = output.extent.insetBy(dx: -32, dy: -32)
+        guard let pixels = CIContext().createCGImage(
+            output.composited(over: CIImage(color: .white).cropped(to: margin)), from: margin
+        ) else { return nil }
+        return UIImage(cgImage: pixels)
+    }
+}
+
+private extension Dictionary where Key == String, Value == Any {
+    var selfHash: String { (self["txid"] as? String ?? "") + ":\(self["position"] as? Int ?? 0)" }
+}
+
+@main
+struct CairnApp: App {
+    var body: some Scene { WindowGroup { WalletView() } }
+}

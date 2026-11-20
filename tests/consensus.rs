@@ -1,0 +1,91 @@
+use cairn_rust::{
+    codec::{Block, Header},
+    consensus::{Network, asert, block_id, scan, subsidy, verify_signature, work},
+    ledger::Ledger,
+};
+
+#[test]
+fn published_genesis_commitments_and_canonical_bytes() {
+    for (name, id) in [
+        (
+            "mainnet",
+            "0000bf2bdfb22079b98210c03a4f09df14a5cf43e2c00a88b2e1869cf53c46a6",
+        ),
+        (
+            "testnet",
+            "00afc1a8f2108d8f4c79755431c1b6402eaba1fc3743d43641a5edcca760ac11",
+        ),
+        (
+            "regtest",
+            "09658fb01b4949f8a2c6e799689fc683efaebc3610691a4fd6d8d54648b47b95",
+        ),
+    ] {
+        let net = Network::named(name).unwrap();
+        let genesis = net.genesis();
+        assert_eq!(hex::encode(block_id(&genesis)), id);
+        assert_eq!(Header::decode(&genesis.encode()).unwrap(), genesis);
+        let mut bytes = genesis.encode().to_vec();
+        bytes.extend([0, 0]);
+        let mut ledger = Ledger::new(net).unwrap();
+        assert_eq!(
+            ledger.add(&bytes, u64::MAX).unwrap(),
+            (block_id(&genesis), false)
+        );
+        for i in 0..bytes.len() {
+            assert!(Block::decode(&bytes[..i]).is_err());
+        }
+        bytes.push(0);
+        assert!(matches!(Block::decode(&bytes), Err("trailing")));
+    }
+}
+
+#[test]
+fn genesis_mining_and_bounded_nonce_preimages() {
+    let net = Network::named("regtest").unwrap();
+    let mut header = net.genesis();
+    let nonce = header.nonce;
+    header.nonce = 0;
+    assert!(scan(&header, nonce as u32).unwrap().solution.is_none());
+    assert_eq!(
+        scan(&header, nonce as u32 + 1).unwrap().solution,
+        Some((nonce, block_id(&net.genesis())))
+    );
+    header.nonce = u64::MAX;
+    header.target = [0; 32];
+    header.target[31] = 1;
+    assert!(scan(&header, 1).unwrap().exhausted_nonce);
+    assert!(matches!(scan(&header, 5_000_001), Err("hash-budget")));
+}
+
+#[test]
+fn target_and_subsidy_boundaries() {
+    let net = Network::named("mainnet").unwrap();
+    let genesis = net.genesis();
+    assert_eq!(asert(net, 0, genesis.time), genesis.target);
+    assert_eq!(hex::encode(asert(net, u32::MAX, 0)), format!("{:064x}", 1));
+    assert_eq!(work(&genesis.target).unwrap().to_string(), "65536");
+    assert_eq!(subsidy(0), 0);
+    assert_eq!(subsidy(210_000), 5_000_000_000);
+    assert_eq!(subsidy(210_001), 2_500_000_000);
+    assert_eq!(subsidy(u32::MAX), 0);
+}
+
+#[test]
+fn rfc8032_vector_one_and_noncanonical_scalar() {
+    let pubkey: [u8; 32] =
+        hex::decode("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a")
+            .unwrap()
+            .try_into()
+            .unwrap();
+    let mut proof: [u8; 64] = hex::decode(concat!(
+        "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e06522490155",
+        "5fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b",
+    ))
+    .unwrap()
+    .try_into()
+    .unwrap();
+    assert!(verify_signature(&pubkey, b"", &proof));
+    assert!(!verify_signature(&pubkey, b"altered", &proof));
+    proof[32..].fill(0xff);
+    assert!(!verify_signature(&pubkey, b"", &proof));
+}
