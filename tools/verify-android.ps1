@@ -1,8 +1,8 @@
 param(
     [Parameter(Mandatory)][string]$Ndk,
-    [string]$Directory = 'dist/Cairn-Android-0.3.3',
+    [string]$Directory = 'dist/Cairn-Android-0.3.4',
     [string]$BundleTool,
-    [string]$Evidence = 'evidence/m35-android-artifacts.json'
+    [string]$Evidence = 'evidence/m36-android-artifacts.json'
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot

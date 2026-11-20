@@ -10,7 +10,7 @@ Run the Rust node with an explicit wallet listener and an endpoint that the phon
 .\cairn-rust.exe node start --network regtest --dir var/rust2-regtest --allow-local --wallet-bind LAN_IP:39491 --wallet-advertise LAN_IP:39491
 ```
 
-Open the same node profile in the desktop app and select **Connect my phone**. In the phone wallet, select the same network and choose **Settings → Scan desktop invitation**. Review the address and network before pressing **Pair**. The invitation is private and expires after five minutes. For manual entry, save an invitation on the same trusted computer, and transfer it through a private channel.
+Open the same node profile in the desktop app and select **Connect my phone**. In the phone wallet, select the same network and choose **Settings → Scan desktop QR** on Android or **Settings → Scan desktop invitation** on iOS. Review the address and network before pressing **Pair**. The invitation is private and expires after five minutes. For manual entry, save an invitation on the same trusted computer, and transfer it through a private channel.
 
 ```powershell
 .\cairn-rust.exe phone invite --network regtest --dir var/rust2-regtest --out var/phone-invitation.token
@@ -23,6 +23,8 @@ With a public hostname, advertise that exact name and a reachable TLS port. Both
 Moving the node, changing the name or restarting the phone listener may require a fresh invitation. Keys stay in the wallet. The paired node sees queried addresses and signed transactions, and it can affect the balance or confirmation status it reports. The phone checks hash-committed input amounts before signing. It delegates chain selection to the paired node.
 
 ## Android build
+
+Android 0.3.4 uses the desktop Cairn palette, Source Sans 3, and stone artwork. Use **Overview** for balances and node status, **Receive** for the address and QR, and **Settings** for pairing, backups, and appearance.
 
 Use the pinned Rust toolchain, Java 21, Android SDK 36, Build Tools 36.0.0 and NDK r30 `30.0.16248370`. Set `JAVA_HOME`, `ANDROID_HOME` and `CARGO_HOME`, and run from the project:
 
@@ -38,7 +40,7 @@ The debug APK uses `org.cairn.wallet.rustdev` and the build host’s Android deb
 On a test device or emulator, install the standalone APK and the instrumented test package, then run the test runner. Substitute a serial from `adb devices` for `TEST_SERIAL`.
 
 ```powershell
-adb -s TEST_SERIAL install -r dist/Cairn-Android-0.3.3/Cairn-Wallet-rustdev.apk
+adb -s TEST_SERIAL install -r dist/Cairn-Android-0.3.4/Cairn-Wallet-rustdev.apk
 adb -s TEST_SERIAL install -r mobile/android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 adb -s TEST_SERIAL shell am instrument -w org.cairn.wallet.rustdev.test/androidx.test.runner.AndroidJUnitRunner
 ```

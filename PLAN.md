@@ -54,3 +54,8 @@
 3. Export the newest qualified artifacts and source as one `cairn` folder. Update the existing private GitHub history using only reviewed source and sanitized validation evidence. Retire confirmed obsolete copies after protecting wallet and node data.
 4. Run `tools/demo.ps1 -Nodes 5 -TransferRounds 24` against the packaged CLI. Run `tools/test-linux-vm.ps1 -TestExecutables MANIFEST -TestDiskFull` to verify the release archive, isolated filesystem exhaustion, and replay as an unprivileged Linux user.
 5. Run `cargo run --release --locked --example fuzz -- 60 NEW-DIRECTORY` for the signed-spend and framed-wire campaign. Keep the default parser campaign available without a profile directory.
+
+## M36 Android desktop design
+
+1. Bring the desktop palette, font, and wallet cards to a compact Android layout. Verify contrast and exact amount display. Keep pairing, signing, backup, and wallet storage on the existing Rust pathways.
+2. Run `testDebugUnitTest`, `lintRelease`, the Android package builds, and `tools/verify-android.ps1`. Check package identity and the debug signer against 0.3.3 before transferring 0.3.4 to the phone.

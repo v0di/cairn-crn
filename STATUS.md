@@ -58,3 +58,8 @@ The 0.3 Rust candidate includes the node, miner, CLI, desktop wallet, and native
 - Android device installation remains blocked until a physical phone is visible to ADB. Archived local project copies and their profiles remain in place pending an exact removal plan and confirmation. The Windows host test does not qualify public operation, store signing or physical-device workflows.
 - The Gradle 8.14.8 rebuild passed strict lint and packaging. The APK and AAB matched the Desktop copies byte for byte using the verified staged Rust libraries.
 - All nine hosted jobs passed for source revision `45db4fc`, covering Windows, Linux and macOS core and desktop tests, the Linux package, Android packaging, and an unsigned iOS simulator build. [CI](https://github.com/v0di/cairn-crn/actions/runs/44809842070)
+
+## M36 Android desktop design
+
+- The Android wallet now uses the desktop palette, Source Sans 3, stone artwork, outlined cards, and a compact bottom navigation bar. Receive has an inline QR code and selectable receiving address.
+- Balance visibility applies to Overview, Send, and Activity. The design uses the existing wallet setup, pairing, transfer review, and recovery flows.

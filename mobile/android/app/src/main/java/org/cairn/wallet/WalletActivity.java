@@ -9,17 +9,21 @@ import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.Typeface;
-import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.text.Spannable;
+import android.text.SpannableString;
 import android.text.InputType;
+import android.text.style.ForegroundColorSpan;
+import android.text.style.RelativeSizeSpan;
 import android.view.Gravity;
 import android.view.View;
 import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.EditText;
+import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -30,6 +34,7 @@ import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.appcompat.app.AppCompatDelegate;
 import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
 import com.google.zxing.BarcodeFormat;
 import com.google.zxing.qrcode.QRCodeWriter;
@@ -38,12 +43,15 @@ import java.io.OutputStream;
 import java.nio.CharBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import java.util.Locale;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.function.Consumer;
 import org.json.JSONArray;
 import org.json.JSONObject;
+import org.cairn.wallet.WalletStyle.Mark;
+import org.cairn.wallet.WalletStyle.Palette;
 
 public final class WalletActivity extends AppCompatActivity {
   private static final String[] NETWORKS = {"regtest", "testnet", "mainnet"};
@@ -51,9 +59,13 @@ public final class WalletActivity extends AppCompatActivity {
   private static final long REFRESH_MS = 4_000;
   private static final long RETRY_MS = 12_000;
   private enum Tone { GOOD, WARNING, ERROR }
+  private static final String[] PAGES = {"Wallet", "Send", "Receive", "Activity", "Settings"};
+  private static final String[] PAGE_LABELS = {"Overview", "Send", "Receive", "Activity", "Settings"};
+  private static final Mark[] PAGE_MARKS = {Mark.OVERVIEW, Mark.SEND, Mark.RECEIVE, Mark.ACTIVITY, Mark.SETTINGS};
   private final ExecutorService worker = Executors.newSingleThreadExecutor();
   private final Handler main = new Handler(Looper.getMainLooper());
   private final Runnable refresh = this::refreshVisibleWallet;
+  private final Runnable clearNotice = () -> { message = ""; updateMessage(); };
   private RustBridge core;
   private String network = "regtest";
   private String page = "Wallet";
@@ -76,6 +88,9 @@ public final class WalletActivity extends AppCompatActivity {
   private LinearLayout body;
   private TextView messageView;
   private ScrollView walletScroll;
+  private Typeface regular;
+  private Typeface semibold;
+  private Palette palette;
   private ActivityResultLauncher<Intent> scanner;
   private ActivityResultLauncher<String> permission;
   private ActivityResultLauncher<String> restoreFile;
@@ -84,6 +99,14 @@ public final class WalletActivity extends AppCompatActivity {
   @Override public void onCreate(Bundle state) {
     super.onCreate(state);
     getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+    WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
+    getDelegate().setLocalNightMode(getPreferences(MODE_PRIVATE)
+        .getInt("appearance", AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM));
+    regular = Typeface.createFromAsset(getAssets(), "SourceSans3-Regular.ttf");
+    semibold = Typeface.createFromAsset(getAssets(), "SourceSans3-Semibold.ttf");
+    if (state != null && Arrays.asList(PAGES).contains(state.getString("page"))) {
+      page = state.getString("page", "Wallet");
+    }
     network = getPreferences(MODE_PRIVATE).getString("network", "regtest");
     if (!Arrays.asList(NETWORKS).contains(network)) network = "regtest";
     hide = getPreferences(MODE_PRIVATE).getBoolean("hide", false);
@@ -121,6 +144,11 @@ public final class WalletActivity extends AppCompatActivity {
     });
     render();
     openNetwork();
+  }
+
+  @Override protected void onSaveInstanceState(Bundle state) {
+    state.putString("page", page);
+    super.onSaveInstanceState(state);
   }
 
   private void openNetwork() {
@@ -266,12 +294,24 @@ public final class WalletActivity extends AppCompatActivity {
     message = text;
     messageTone = tone;
     updateMessage();
+    main.removeCallbacks(clearNotice);
+    main.postDelayed(clearNotice, switch (tone) {
+      case GOOD -> 5_000;
+      case WARNING -> 8_000;
+      case ERROR -> 12_000;
+    });
   }
 
   private void updateMessage() {
     if (messageView == null) return;
     messageView.setText(message);
     messageView.setTextColor(toneColor(messageTone));
+    int fill = switch (messageTone) {
+      case GOOD -> palette.positiveBg();
+      case WARNING -> palette.warningBg();
+      case ERROR -> palette.errorBg();
+    };
+    messageView.setBackground(WalletStyle.surface(fill, 0, dp(12), 0));
     messageView.setVisibility(message.isEmpty() ? View.GONE : View.VISIBLE);
   }
 
@@ -281,59 +321,133 @@ public final class WalletActivity extends AppCompatActivity {
   }
 
   private int toneColor(Tone tone) {
-    return Color.parseColor(switch (tone) {
-      case GOOD -> dark() ? "#8DE2BD" : "#187052";
-      case WARNING -> dark() ? "#F6D383" : "#765200";
-      case ERROR -> dark() ? "#FFACAB" : "#A33236";
-    });
+    return switch (tone) {
+      case GOOD -> palette.green();
+      case WARNING -> palette.amber();
+      case ERROR -> palette.red();
+    };
   }
 
   private void render() {
-    boolean night = dark();
-    int paper = Color.parseColor(night ? "#101D19" : "#F3F7F4");
-    int text = Color.parseColor(night ? "#EFF8F3" : "#172823");
-    int accent = Color.parseColor(night ? "#8DE2BD" : "#18765E");
+    palette = WalletStyle.palette(dark());
+    LinearLayout shell = stack();
+    shell.setBackgroundColor(palette.canvas());
+    shell.addView(header());
     ScrollView scroll = new ScrollView(this);
     walletScroll = scroll;
     scroll.setFillViewport(true);
-    scroll.setBackgroundColor(paper);
-    body = new LinearLayout(this);
-    body.setOrientation(LinearLayout.VERTICAL);
-    body.setPadding(dp(20), dp(20), dp(20), dp(26));
-    scroll.addView(body);
-    ViewCompat.setOnApplyWindowInsetsListener(scroll, (view, insets) -> {
+    scroll.setVerticalScrollBarEnabled(false);
+    FrameLayout content = new FrameLayout(this);
+    body = stack();
+    body.setPadding(dp(16), dp(14), dp(16), dp(20));
+    content.addView(body, new FrameLayout.LayoutParams(contentWidth(),
+        FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.CENTER_HORIZONTAL));
+    scroll.addView(content);
+    shell.addView(scroll, new LinearLayout.LayoutParams(
+        LinearLayout.LayoutParams.MATCH_PARENT, 0, 1));
+
+    messageView = text("", 15, palette.text(), false);
+    messageView.setPadding(dp(12), dp(8), dp(12), dp(8));
+    messageView.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+    LinearLayout.LayoutParams notice = matchWidth();
+    notice.setMargins(dp(16), dp(4), dp(16), dp(6));
+    shell.addView(messageView, notice);
+    updateMessage();
+    shell.addView(navigation());
+    ViewCompat.setOnApplyWindowInsetsListener(shell, (view, insets) -> {
+      var safe = insets.getInsets(WindowInsetsCompat.Type.systemBars()
+          | WindowInsetsCompat.Type.displayCutout());
       var offsets = insets.getInsets(WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.ime());
-      scroll.setPadding(offsets.left, offsets.top, offsets.right, offsets.bottom);
+      view.setPadding(safe.left, safe.top, safe.right, Math.max(safe.bottom, offsets.bottom));
       return insets;
     });
-    setContentView(scroll);
-    label("Cairn", 32, accent, true);
-    button(network.toUpperCase(java.util.Locale.ROOT), this::chooseNetwork);
-    LinearLayout nav = new LinearLayout(this);
-    for (String item : new String[]{"Wallet", "Send", "Activity", "Settings"}) {
-      Button button = new Button(this);
-      button.setText(item);
-      button.setTextSize(12);
-      button.setAllCaps(false);
-      button.setPadding(0, 0, 0, 0);
-      button.setOnClickListener(view -> { if (!busy) {
-        page = item;
-        render();
-        scheduleRefresh(0);
-      } });
-      nav.addView(button, new LinearLayout.LayoutParams(0, dp(55), 1));
+    setContentView(shell);
+    WindowCompat.getInsetsController(getWindow(), shell).setAppearanceLightStatusBars(!dark());
+    WindowCompat.getInsetsController(getWindow(), shell).setAppearanceLightNavigationBars(!dark());
+    ViewCompat.requestApplyInsets(shell);
+    label(PAGE_LABELS[Arrays.asList(PAGES).indexOf(page)], 27, palette.text(), true);
+    if (stale && ("Wallet".equals(page) || "Activity".equals(page))) {
+      TextView warning = label("Node unavailable. Showing the last update.", 14, palette.amber(), false);
+      warning.setBackground(WalletStyle.surface(palette.warningBg(), 0, dp(10), 0));
+      warning.setPadding(dp(12), dp(8), dp(12), dp(8));
     }
-    body.addView(nav);
-    messageView = label("", 14, text, false);
-    updateMessage();
-    if (stale && ("Wallet".equals(page) || "Activity".equals(page)))
-      label("Node unavailable. Showing the last update.", 14, toneColor(Tone.WARNING), false);
     switch (page) {
-      case "Send" -> sendPage(text);
-      case "Activity" -> activityPage(text);
-      case "Settings" -> settings(text);
-      default -> overview(text, accent, night);
+      case "Send" -> sendPage();
+      case "Receive" -> receivePage();
+      case "Activity" -> activityPage();
+      case "Settings" -> settings();
+      default -> overview();
     }
+  }
+
+  private FrameLayout header() {
+    FrameLayout frame = new FrameLayout(this);
+    frame.setBackgroundColor(palette.surface());
+    LinearLayout row = row();
+    row.setPadding(dp(14), dp(6), dp(12), dp(6));
+    row.addView(icon(Mark.BRAND, palette.purple(), 32));
+    TextView brand = text("Cairn", 25, palette.purple(), true);
+    brand.setPadding(dp(5), 0, 0, 0);
+    row.addView(brand, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+    Button networks = action(network.substring(0, 1).toUpperCase(Locale.ROOT) + network.substring(1),
+        false, this::chooseNetwork);
+    networks.setTextColor(palette.purple());
+    networks.setBackground(WalletStyle.control(palette.soft(), 0, palette.purple(), dp(20), 0));
+    networks.setPadding(dp(11), 0, dp(11), 0);
+    row.addView(networks);
+    FrameLayout theme = iconControl(dark() ? Mark.SUN : Mark.MOON, "Appearance", this::chooseAppearance);
+    LinearLayout.LayoutParams tool = new LinearLayout.LayoutParams(dp(44), dp(48));
+    tool.leftMargin = dp(5);
+    row.addView(theme, tool);
+    frame.addView(row, new FrameLayout.LayoutParams(contentWidth(),
+        FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER_HORIZONTAL));
+    View separator = new View(this);
+    separator.setBackgroundColor(palette.line());
+    frame.addView(separator, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, dp(1), Gravity.BOTTOM));
+    return frame;
+  }
+
+  private FrameLayout navigation() {
+    FrameLayout frame = new FrameLayout(this);
+    frame.setBackgroundColor(palette.surface());
+    LinearLayout row = row();
+    row.setPadding(dp(4), dp(5), dp(4), dp(5));
+    for (int i = 0; i < PAGES.length; i++) {
+      String item = PAGES[i];
+      boolean selected = item.equals(page);
+      int ink = selected ? palette.purple() : palette.muted();
+      LinearLayout tab = stack();
+      tab.setGravity(Gravity.CENTER);
+      tab.setMinimumHeight(dp(54));
+      tab.setSelected(selected);
+      tab.setFocusable(true);
+      tab.setBackground(WalletStyle.control(selected ? palette.soft() : palette.surface(),
+          0, ink, dp(11), 0));
+      tab.setContentDescription(PAGE_LABELS[i]);
+      tab.addView(icon(PAGE_MARKS[i], ink, 20));
+      TextView label = text(PAGE_LABELS[i], 11, ink, true);
+      label.setGravity(Gravity.CENTER);
+      label.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+      tab.addView(label);
+      tab.setOnClickListener(view -> select(item));
+      LinearLayout.LayoutParams placement = new LinearLayout.LayoutParams(0,
+          LinearLayout.LayoutParams.WRAP_CONTENT, 1);
+      placement.setMargins(dp(2), 0, dp(2), 0);
+      row.addView(tab, placement);
+    }
+    frame.addView(row, new FrameLayout.LayoutParams(contentWidth(),
+        FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER_HORIZONTAL));
+    View separator = new View(this);
+    separator.setBackgroundColor(palette.line());
+    frame.addView(separator, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, dp(1)));
+    return frame;
+  }
+
+  private void select(String target) {
+    if (busy || target.equals(page)) return;
+    page = target;
+    render();
+    scheduleRefresh(0);
   }
 
   private void chooseNetwork() {
@@ -352,69 +466,173 @@ public final class WalletActivity extends AppCompatActivity {
         }).show();
   }
 
-  private void overview(int text, int accent, boolean night) {
-    String address = wallet.isNull("address") ? "" : wallet.optString("address", "");
-    label("Spendable", 15, text, false);
-    TextView total = label(hide ? "••••••" : units(balance.optString("spendable")), 29, accent, true);
-    total.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-    GradientDrawable panel = new GradientDrawable();
-    panel.setColor(Color.parseColor(night ? "#1C3028" : "#E0EEE6"));
-    panel.setCornerRadius(dp(16));
-    total.setBackground(panel);
-    total.setPadding(dp(16), dp(18), dp(16), dp(18));
-    if (!hide && balance.has("spendable")) {
-      label("Pending " + units(balance.optString("unconfirmed")), 14, toneColor(Tone.WARNING), false);
-      label("Immature " + units(balance.optString("immature")), 14, toneColor(Tone.WARNING), false);
+  private String walletAddress() {
+    return wallet.isNull("address") ? "" : wallet.optString("address", "");
+  }
+
+  private void overview() {
+    boolean hasWallet = !walletAddress().isEmpty();
+    FrameLayout hero = new FrameLayout(this);
+    hero.setBackground(WalletStyle.surface(palette.surface(), palette.line(), dp(18), dp(1)));
+    FrameLayout.LayoutParams art = new FrameLayout.LayoutParams(dp(151), dp(146), Gravity.TOP | Gravity.END);
+    hero.addView(new WalletStyle.Illustration(this, Mark.STONES, palette.stone(), palette.orbit()), art);
+    LinearLayout details = stack();
+    details.setPadding(dp(16), dp(12), dp(16), dp(16));
+    LinearLayout heading = row();
+    TextView caption = text(hasWallet ? "Spendable balance" : "Your wallet", 16, palette.muted(), true);
+    heading.addView(caption, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+    if (hasWallet) {
+      heading.addView(iconControl(hide ? Mark.HIDDEN : Mark.EYE, hide ? "Show balances" : "Hide balances",
+          this::toggleBalanceVisibility), new LinearLayout.LayoutParams(dp(44), dp(48)));
+    } else {
+      caption.setMinimumHeight(dp(42));
+      caption.setGravity(Gravity.CENTER_VERTICAL);
     }
-    button("Refresh balance", () -> work(() -> call(command("balance"), EMPTY), value -> balance = value, true));
+    details.addView(heading);
+    if (hasWallet) {
+      balanceAmount(details, balance.optString("spendable"), palette.green(), true);
+      details.addView(text(wallet.isNull("endpoint") ? "Pair a node to load your balance" : "Available to send",
+          14, palette.muted(), false));
+      buttonPair(details, action("Send", true, () -> select("Send")),
+          action("Receive", false, () -> select("Receive")));
+    } else {
+      TextView title = text("Set up your wallet", 29, palette.text(), true);
+      details.addView(title);
+      details.addView(text("Create a wallet on this network or restore an encrypted backup.",
+          15, palette.muted(), false));
+      buttonPair(details, action("Create wallet", true, () -> enterPassword("Create wallet", secret ->
+          work(() -> call(command("create"), secret), value -> openNetwork(), true))),
+          action("Restore backup", false, () -> restoreFile.launch("*/*")));
+    }
+    hero.addView(details, new FrameLayout.LayoutParams(
+        FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT));
+    addBlock(body, hero, 0);
+
+    if (hasWallet) {
+      LinearLayout values = row();
+      values.setBaselineAligned(false);
+      summaryTile(values, "Confirmed", "confirmed", palette.green(), false);
+      summaryTile(values, "Pending", "unconfirmed", palette.amber(), true);
+      summaryTile(values, "Immature", "immature", palette.amber(), true);
+      addBlock(body, values, 10);
+    }
+    LinearLayout node = card();
+    node.addView(sectionTitle(Mark.NODE, "Your node"));
+    boolean paired = !wallet.isNull("endpoint");
+    TextView state = text(!paired ? "No node paired" : stale ? "Node unavailable" : "Node paired",
+        15, paired && !stale ? palette.green() : palette.amber(), true);
+    node.addView(state);
+    if (paired) {
+      node.addView(text(wallet.optString("endpoint"), 14, palette.muted(), false));
+      addBlock(node, action("Refresh balance", false, () -> work(() -> call(command("balance"), EMPTY),
+          value -> { balance = value; stale = false; }, true)), 8);
+    } else {
+      addBlock(node, action("Pair with a node", false, () -> select("Settings")), 8);
+    }
+    addBlock(body, node, 10);
+  }
+
+  private void balanceAmount(LinearLayout parent, String grains, int color, boolean large) {
+    String value = hide ? "••••••" : decimalAmount(grains);
+    int size = large ? 44 : 19;
+    TextView amount = text(value, size, hide || "—".equals(value) ? palette.text() : color, true);
+    if (!hide && !"—".equals(value)) {
+      SpannableString formatted = new SpannableString(value + "\u00a0CRN");
+      formatted.setSpan(new RelativeSizeSpan(large ? 0.44f : 0.68f), value.length(), formatted.length(),
+          Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
+      formatted.setSpan(new ForegroundColorSpan(palette.muted()), value.length(), formatted.length(),
+          Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
+      amount.setText(formatted);
+    }
+    amount.setMaxLines(1);
+    amount.setAutoSizeTextTypeUniformWithConfiguration(large ? 19 : 9, size, 1,
+        android.util.TypedValue.COMPLEX_UNIT_SP);
+    amount.setHeight(dp(large ? 56 : 27));
+    amount.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+    parent.addView(amount, matchWidth());
+  }
+
+  private void summaryTile(LinearLayout row, String title, String key, int ink, boolean gap) {
+    LinearLayout tile = card();
+    tile.setPadding(dp(9), dp(10), dp(9), dp(9));
+    tile.addView(text(title, 13, palette.muted(), true));
+    balanceAmount(tile, balance.optString(key), ink, false);
+    LinearLayout.LayoutParams placement = new LinearLayout.LayoutParams(0,
+        LinearLayout.LayoutParams.MATCH_PARENT, 1);
+    if (gap) placement.leftMargin = dp(6);
+    row.addView(tile, placement);
+  }
+
+  private void receivePage() {
+    String address = walletAddress();
+    LinearLayout card = card();
     if (address.isEmpty()) {
-      button("Create wallet", () -> enterPassword("Create wallet", secret ->
-          work(() -> call(command("create"), secret), value -> openNetwork(), true)));
-      button("Restore encrypted backup", () -> restoreFile.launch("*/*"));
+      card.addView(text("Set up a wallet to receive CRN.", 17, palette.text(), true));
+      addBlock(card, action("Wallet setup", true, () -> select("Wallet")), 8);
+      addBlock(body, card, 0);
       return;
     }
-    label("Receive CRN", 20, text, true);
-    TextView pub = label(address, 13, text, false);
+    card.addView(sectionTitle(Mark.RECEIVE, "Receiving address"));
+    try {
+      ImageView qr = addressQr(address);
+      LinearLayout.LayoutParams frame = new LinearLayout.LayoutParams(dp(210), dp(210));
+      frame.gravity = Gravity.CENTER_HORIZONTAL;
+      frame.setMargins(0, dp(12), 0, dp(10));
+      card.addView(qr, frame);
+    } catch (Exception ignored) {
+      card.addView(text("QR code is unavailable. You can still copy the address.", 14, palette.amber(), false));
+    }
+    TextView pub = text(address, 14, palette.text(), false);
     pub.setTypeface(Typeface.MONOSPACE);
     pub.setTextIsSelectable(true);
-    button("Copy receiving address", () -> {
+    pub.setBackground(WalletStyle.surface(palette.inset(), palette.line(), dp(10), dp(1)));
+    pub.setPadding(dp(12), dp(10), dp(12), dp(10));
+    addBlock(card, pub, 6);
+    addBlock(card, action("Copy address", true, () -> {
       getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("Cairn address", address));
       showMessage("Address copied.");
-    });
-    button("Show receiving QR", () -> showAddressQr(address));
+    }), 10);
+    addBlock(body, card, 0);
   }
 
-  private void showAddressQr(String address) {
-    try {
-      var grid = new QRCodeWriter().encode(address, BarcodeFormat.QR_CODE, 500, 500);
-      int size = grid.getWidth();
-      int[] pixels = new int[size * size];
-      for (int y = 0; y < size; y++)
-        for (int x = 0; x < size; x++) pixels[y * size + x] = grid.get(x, y) ? Color.BLACK : Color.WHITE;
-      ImageView view = new ImageView(this);
-      view.setAdjustViewBounds(true);
-      view.setContentDescription("Receiving address QR code");
-      view.setImageBitmap(Bitmap.createBitmap(pixels, size, size, Bitmap.Config.ARGB_8888));
-      new AlertDialog.Builder(this).setTitle("Receiving address").setView(view)
-          .setPositiveButton("Done", (dialog, ignored) -> {}).show();
-    } catch (Exception error) {
-      showMessage("QR code is unavailable.", Tone.ERROR);
+  private ImageView addressQr(String address) throws Exception {
+    var grid = new QRCodeWriter().encode(address, BarcodeFormat.QR_CODE, 420, 420);
+    int size = grid.getWidth();
+    int[] pixels = new int[size * size];
+    for (int y = 0; y < size; y++)
+      for (int x = 0; x < size; x++) pixels[y * size + x] = grid.get(x, y) ? Color.BLACK : Color.WHITE;
+    ImageView view = new ImageView(this);
+    view.setBackgroundColor(Color.WHITE);
+    view.setContentDescription("Receiving address QR code");
+    view.setImageBitmap(Bitmap.createBitmap(pixels, size, size, Bitmap.Config.ARGB_8888));
+    return view;
+  }
+
+  private void sendPage() {
+    LinearLayout card = card();
+    card.addView(sectionTitle(Mark.SEND, "New transfer"));
+    if (walletAddress().isEmpty()) {
+      card.addView(text("Create or restore a wallet to send CRN.", 15, palette.muted(), false));
+      addBlock(card, action("Wallet setup", true, () -> select("Wallet")), 10);
+      addBlock(body, card, 0);
+      return;
     }
-  }
-
-  private void sendPage(int color) {
-    label("Send CRN", 22, color, true);
+    if (!hide && balance.has("spendable")) {
+      card.addView(text("Available  " + units(balance.optString("spendable")), 14,
+          stale ? palette.amber() : palette.green(), true));
+    }
     EditText recipient = entry("Receiving address", InputType.TYPE_CLASS_TEXT);
-    body.addView(recipient);
+    addBlock(card, recipient, 12);
     scannedRecipient = recipient;
-    button("Scan address", () -> scan("address"));
+    addBlock(card, action("Scan address", false, () -> scan("address")), 6);
     EditText amount = entry("Amount in CRN", InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
-    body.addView(amount);
-    button("Review transfer", () -> {
+    addBlock(card, amount, 12);
+    addBlock(card, action("Review transfer", true, () -> {
       String to = recipient.getText().toString().trim();
       String total = amount.getText().toString().trim();
       work(() -> call(command("prepare", "address", to, "amount", total), EMPTY), this::review, false);
-    });
+    }), 10);
+    addBlock(body, card, 0);
   }
 
   private void review(JSONObject value) {
@@ -439,25 +657,43 @@ public final class WalletActivity extends AppCompatActivity {
     work(() -> call(command("cancel"), EMPTY), ignored -> {}, false);
   }
 
-  private void activityPage(int color) {
-    label("Confirmed activity", 22, color, true);
-    button("Refresh history", () -> history(null, null));
+  private void activityPage() {
+    LinearLayout panel = card();
+    panel.addView(sectionTitle(Mark.ACTIVITY, "Confirmed activity"));
+    addBlock(panel, action("Refresh history", false, () -> history(null, null)), 7);
+    addBlock(body, panel, 0);
     JSONArray entries = history.optJSONArray("entries");
-    if (entries != null) {
-      if (entries.length() == 0) label("No confirmed transactions.", 14, color, false);
-      for (int i = 0; i < entries.length(); i++) {
-        JSONObject entry = entries.optJSONObject(i);
-        if (entry == null) continue;
-        String net = entry.optString("net");
-        String kind = entry.optBoolean("coinbase") ? "Mining reward" : net.startsWith("-") ? "Sent" : "Received";
-        label(hide ? kind : kind + "  " + units(net), 17,
-            toneColor(net.startsWith("-") ? Tone.ERROR : Tone.GOOD), true);
-        label(entry.optInt("confirmations") + " confirmations", 13, color, false);
-        label(entry.optString("txid"), 12, color, false).setTextIsSelectable(true);
-      }
+    if (entries == null || entries.length() == 0) {
+      TextView empty = text(entries == null ? "Activity will appear here after it loads." : "No confirmed transactions.",
+          15, palette.muted(), false);
+      addBlock(panel, empty, 9);
+      return;
+    }
+    for (int i = 0; i < entries.length(); i++) {
+      JSONObject entry = entries.optJSONObject(i);
+      if (entry == null) continue;
+      String net = entry.optString("net");
+      boolean outgoing = net.startsWith("-");
+      boolean reward = entry.optBoolean("coinbase");
+      String kind = reward ? "Mining reward" : outgoing ? "Sent" : "Received";
+      int color = outgoing ? palette.red() : palette.green();
+      LinearLayout item = card();
+      item.addView(sectionTitle(reward ? Mark.REWARD : outgoing ? Mark.SEND : Mark.RECEIVE, kind));
+      if (!hide) balanceAmount(item, net, color, false);
+      int count = entry.optInt("confirmations");
+      item.addView(text(count + (count == 1 ? " confirmation" : " confirmations"), 14, palette.muted(), false));
+      addBlock(item, action("Transaction details", false, () -> {
+        TextView txid = text(entry.optString("txid"), 14, palette.text(), false);
+        txid.setPadding(dp(20), dp(12), dp(20), dp(12));
+        txid.setTextIsSelectable(true);
+        new AlertDialog.Builder(this).setTitle("Transaction ID").setView(txid)
+            .setPositiveButton("Done", null).show();
+      }), 5);
+      addBlock(body, item, 8);
     }
     if (!history.isNull("cursor")) {
-      button("Older activity", () -> history(history.optString("cursor"), history.optString("tip")));
+      addBlock(body, action("Older activity", false,
+          () -> history(history.optString("cursor"), history.optString("tip"))), 8);
     }
   }
 
@@ -468,12 +704,13 @@ public final class WalletActivity extends AppCompatActivity {
     }, true);
   }
 
-  private void settings(int color) {
-    label("Connection", 22, color, true);
-    label(wallet.isNull("endpoint") ? "No node paired" : wallet.optString("endpoint"), 15,
-        toneColor(wallet.isNull("endpoint") ? Tone.WARNING : Tone.GOOD), false);
-    button("Scan desktop invitation", () -> scan("pairing"));
-    button("Enter invitation", () -> {
+  private void settings() {
+    LinearLayout connection = card();
+    connection.addView(sectionTitle(Mark.NODE, "Node connection"));
+    connection.addView(text(wallet.isNull("endpoint") ? "No node paired" : wallet.optString("endpoint"), 15,
+        toneColor(wallet.isNull("endpoint") ? Tone.WARNING : Tone.GOOD), false));
+    addBlock(connection, action("Scan desktop QR", true, () -> scan("pairing")), 10);
+    addBlock(connection, action("Enter invitation", false, () -> {
       EditText field = entry("Cairn invitation", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
       new AlertDialog.Builder(this).setTitle("Pair with a node").setView(field)
           .setNegativeButton("Cancel", (dialog, ignored) -> field.getText().clear())
@@ -482,24 +719,38 @@ public final class WalletActivity extends AppCompatActivity {
             field.getText().clear();
             previewPairing(value);
           }).show();
-    });
-    if (wallet.has("endpoint") && !wallet.isNull("endpoint")) button("Disconnect this phone", () ->
-        work(() -> call(command("disconnect"), EMPTY), value -> { openNetwork(); }, true));
-    label("Wallet and display", 22, color, true);
-    button("Save encrypted backup", () -> work(() -> call(command("backup"), EMPTY), value -> {
+    }), 6);
+    if (!wallet.isNull("endpoint")) {
+      addBlock(connection, action("Disconnect this phone", false, () ->
+          work(() -> call(command("disconnect"), EMPTY), value -> openNetwork(), true)), 6);
+    }
+    addBlock(body, connection, 0);
+    LinearLayout preferences = card();
+    preferences.addView(sectionTitle(Mark.SETTINGS, "Wallet and display"));
+    if (!walletAddress().isEmpty()) {
+      addBlock(preferences, action("Save encrypted backup", false, () -> work(() -> call(command("backup"), EMPTY), value -> {
       exportBuffer = android.util.Base64.decode(value.optString("envelope"), android.util.Base64.DEFAULT);
       saveFile.launch("cairn-" + network + ".wallet");
-    }, false));
-    button(hide ? "Show balances" : "Hide balances", () -> {
-      hide = !hide;
-      getPreferences(MODE_PRIVATE).edit().putBoolean("hide", hide).apply();
-      render();
-    });
-    button("Appearance", () -> new AlertDialog.Builder(this).setTitle("Appearance")
+      }, false)), 8);
+    }
+    addBlock(preferences, action(hide ? "Show balances" : "Hide balances", false, this::toggleBalanceVisibility), 6);
+    addBlock(preferences, action("Appearance", false, this::chooseAppearance), 6);
+    addBlock(body, preferences, 10);
+  }
+
+  private void toggleBalanceVisibility() {
+    hide = !hide;
+    getPreferences(MODE_PRIVATE).edit().putBoolean("hide", hide).apply();
+    render();
+  }
+
+  private void chooseAppearance() {
+    new AlertDialog.Builder(this).setTitle("Appearance")
         .setItems(new String[]{"System", "Light", "Dark"}, (dialog, index) -> {
           int[] modes = {AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM, AppCompatDelegate.MODE_NIGHT_NO, AppCompatDelegate.MODE_NIGHT_YES};
-          AppCompatDelegate.setDefaultNightMode(modes[index]);
-        }).show());
+          getPreferences(MODE_PRIVATE).edit().putInt("appearance", modes[index]).apply();
+          getDelegate().setLocalNightMode(modes[index]);
+        }).show();
   }
 
   private void previewPairing(String invite) {
@@ -565,30 +816,129 @@ public final class WalletActivity extends AppCompatActivity {
 
   private static void clearPassword(EditText field) { if (field != null) field.getText().clear(); }
 
-  private TextView label(String value, int size, int color, boolean bold) {
+  private TextView text(String value, int size, int color, boolean strong) {
     TextView view = new TextView(this);
     view.setText(value);
     view.setTextSize(size);
     view.setTextColor(color);
-    if (bold) view.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-    view.setPadding(0, dp(8), 0, dp(8));
+    view.setTypeface(strong ? semibold : regular);
+    view.setIncludeFontPadding(false);
+    return view;
+  }
+
+  private TextView label(String value, int size, int color, boolean strong) {
+    TextView view = text(value, size, color, strong);
+    view.setPadding(0, dp(7), 0, dp(11));
     body.addView(view);
     return view;
   }
 
-  private void button(String title, Runnable action) {
+  private Button action(String title, boolean primary, Runnable action) {
     Button button = new Button(this);
     button.setText(title);
     button.setAllCaps(false);
-    button.setMinHeight(dp(49));
+    button.setTextSize(16);
+    button.setTypeface(semibold);
+    button.setLetterSpacing(0);
+    button.setMinWidth(0);
+    button.setMinimumWidth(0);
+    button.setMinHeight(dp(48));
+    button.setPadding(dp(10), dp(6), dp(10), dp(6));
+    button.setTextColor(primary ? Color.WHITE : palette.purple());
+    button.setBackgroundTintList(null);
+    button.setBackground(WalletStyle.control(primary ? palette.primary() : palette.surface(),
+        palette.line(), primary ? Color.WHITE : palette.purple(), dp(10), primary ? 0 : dp(1)));
     button.setOnClickListener(view -> { if (!busy) action.run(); });
-    body.addView(button);
+    return button;
+  }
+
+  private FrameLayout iconControl(Mark mark, String title, Runnable action) {
+    FrameLayout touch = new FrameLayout(this);
+    touch.setContentDescription(title);
+    touch.setFocusable(true);
+    touch.setBackground(WalletStyle.control(palette.soft(), 0, palette.purple(), dp(12), 0));
+    touch.setOnClickListener(view -> { if (!busy) action.run(); });
+    touch.addView(new WalletStyle.Illustration(this, mark, palette.purple(), 0),
+        new FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER));
+    return touch;
+  }
+
+  private View icon(Mark mark, int ink, int size) {
+    View icon = new WalletStyle.Illustration(this, mark, ink, 0);
+    icon.setLayoutParams(new LinearLayout.LayoutParams(dp(size), dp(size)));
+    return icon;
+  }
+
+  private LinearLayout sectionTitle(Mark mark, String title) {
+    LinearLayout row = row();
+    FrameLayout badge = new FrameLayout(this);
+    badge.setBackground(WalletStyle.surface(palette.soft(), 0, dp(10), 0));
+    badge.addView(new WalletStyle.Illustration(this, mark, palette.purple(), 0),
+        new FrameLayout.LayoutParams(dp(19), dp(19), Gravity.CENTER));
+    row.addView(badge, new LinearLayout.LayoutParams(dp(34), dp(34)));
+    TextView heading = text(title, 18, palette.text(), true);
+    heading.setPadding(dp(8), 0, 0, 0);
+    row.addView(heading, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+    row.setPadding(0, 0, 0, dp(5));
+    return row;
+  }
+
+  private LinearLayout stack() {
+    LinearLayout stack = new LinearLayout(this);
+    stack.setOrientation(LinearLayout.VERTICAL);
+    return stack;
+  }
+
+  private LinearLayout row() {
+    LinearLayout row = new LinearLayout(this);
+    row.setGravity(Gravity.CENTER_VERTICAL);
+    return row;
+  }
+
+  private LinearLayout card() {
+    LinearLayout card = stack();
+    card.setBackground(WalletStyle.surface(palette.surface(), palette.line(), dp(15), dp(1)));
+    card.setPadding(dp(13), dp(12), dp(13), dp(12));
+    return card;
+  }
+
+  private LinearLayout.LayoutParams matchWidth() {
+    return new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
+        LinearLayout.LayoutParams.WRAP_CONTENT);
+  }
+
+  private int contentWidth() {
+    return getResources().getConfiguration().screenWidthDp >= 648
+        ? dp(616) : FrameLayout.LayoutParams.MATCH_PARENT;
+  }
+
+  private void addBlock(LinearLayout parent, View item, int gap) {
+    LinearLayout.LayoutParams placement = matchWidth();
+    placement.topMargin = dp(gap);
+    parent.addView(item, placement);
+  }
+
+  private void buttonPair(LinearLayout parent, Button first, Button second) {
+    LinearLayout actions = row();
+    actions.setBaselineAligned(false);
+    actions.addView(first, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+    LinearLayout.LayoutParams placement = new LinearLayout.LayoutParams(0,
+        LinearLayout.LayoutParams.WRAP_CONTENT, 1);
+    placement.leftMargin = dp(8);
+    actions.addView(second, placement);
+    addBlock(parent, actions, 12);
   }
 
   private EditText entry(String hint, int inputType) {
     EditText field = new EditText(this);
     field.setHint(hint);
     field.setInputType(inputType);
+    field.setTextColor(palette.text());
+    field.setHintTextColor(palette.muted());
+    field.setTypeface(regular);
+    field.setMinimumHeight(dp(52));
+    field.setPadding(dp(12), dp(10), dp(12), dp(10));
+    field.setBackground(WalletStyle.surface(palette.inset(), palette.line(), dp(10), dp(1)));
     field.setSaveEnabled(false);
     field.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
     field.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(2400)});
@@ -598,15 +948,16 @@ public final class WalletActivity extends AppCompatActivity {
   private int dp(int value) { return Math.round(getResources().getDisplayMetrics().density * value); }
 
   private static String units(String grains) {
-    if (grains == null || grains.isEmpty()) return "—";
-    try {
-      return new java.math.BigDecimal(grains).movePointLeft(8).stripTrailingZeros().toPlainString() + "\u00a0CRN";
-    } catch (NumberFormatException error) { return "—"; }
+    String value = decimalAmount(grains);
+    return "—".equals(value) ? value : value + "\u00a0CRN";
   }
+
+  private static String decimalAmount(String grains) { return WalletStyle.amount(grains); }
 
   @Override protected void onDestroy() {
     closed = true;
     main.removeCallbacks(refresh);
+    main.removeCallbacks(clearNotice);
     worker.execute(() -> { if (core != null) core.close(); });
     worker.shutdown();
     super.onDestroy();
