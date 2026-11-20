@@ -1,0 +1,49 @@
+[
+  {
+    "name": "desktop (macos-latest)",
+    "conclusion": "success",
+    "failedSteps": []
+  },
+  {
+    "name": "android",
+    "conclusion": "failure",
+    "failedSteps": [
+      "Run $env:JAVA_HOME = $env:JAVA_HOME_21_X64"
+    ]
+  },
+  {
+    "name": "desktop (windows-latest)",
+    "conclusion": "success",
+    "failedSteps": []
+  },
+  {
+    "name": "desktop (ubuntu-latest)",
+    "conclusion": "success",
+    "failedSteps": []
+  },
+  {
+    "name": "linux-package",
+    "conclusion": "success",
+    "failedSteps": []
+  },
+  {
+    "name": "core (ubuntu-latest)",
+    "conclusion": "success",
+    "failedSteps": []
+  },
+  {
+    "name": "core (macos-latest)",
+    "conclusion": "success",
+    "failedSteps": []
+  },
+  {
+    "name": "ios",
+    "conclusion": "success",
+    "failedSteps": []
+  },
+  {
+    "name": "core (windows-latest)",
+    "conclusion": "success",
+    "failedSteps": []
+  }
+]

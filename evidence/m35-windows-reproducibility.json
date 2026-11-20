@@ -1,0 +1,7 @@
+{
+  "compiler": "rustc 1.100.0 (0ef1bc386 2026-11-09)\r\nbinary: rustc\r\ncommit-hash: 0ef1bc386059596dada8fb65b50425aab2ea637a\r\ncommit-date: 2026-11-09\r\nhost: x86_64-pc-windows-gnu\r\nrelease: 1.100.0\r\nLLVM version: 23.1.5",
+  "reproducible": true,
+  "first": "5e5037ce1b52652664b4310cb2dbcd23dc7a6a021b45fbb059d61611401e56c7",
+  "second": "5e5037ce1b52652664b4310cb2dbcd23dc7a6a021b45fbb059d61611401e56c7",
+  "bytes": 3883008
+}

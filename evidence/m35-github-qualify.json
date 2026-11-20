@@ -1,0 +1,65 @@
+{
+  "private": true,
+  "commit": "ca7dbe9a2360a074dafc7109dd24e1308c4eadf0",
+  "status": "completed",
+  "conclusion": "failure",
+  "url": "https://github.com/v0di/cairn-crn/actions/runs/44807517826",
+  "jobs": [
+    {
+      "name": "ios",
+      "status": "completed",
+      "conclusion": "success",
+      "failedSteps": []
+    },
+    {
+      "name": "linux-package",
+      "status": "completed",
+      "conclusion": "success",
+      "failedSteps": []
+    },
+    {
+      "name": "core (windows-latest)",
+      "status": "completed",
+      "conclusion": "success",
+      "failedSteps": []
+    },
+    {
+      "name": "android",
+      "status": "completed",
+      "conclusion": "failure",
+      "failedSteps": [
+        "Run $env:JAVA_HOME = $env:JAVA_HOME_21_X64"
+      ]
+    },
+    {
+      "name": "desktop (macos-latest)",
+      "status": "completed",
+      "conclusion": "success",
+      "failedSteps": []
+    },
+    {
+      "name": "desktop (ubuntu-latest)",
+      "status": "completed",
+      "conclusion": "success",
+      "failedSteps": []
+    },
+    {
+      "name": "desktop (windows-latest)",
+      "status": "completed",
+      "conclusion": "success",
+      "failedSteps": []
+    },
+    {
+      "name": "core (ubuntu-latest)",
+      "status": "completed",
+      "conclusion": "success",
+      "failedSteps": []
+    },
+    {
+      "name": "core (macos-latest)",
+      "status": "completed",
+      "conclusion": "success",
+      "failedSteps": []
+    }
+  ]
+}

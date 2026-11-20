@@ -1,0 +1,20 @@
+running 4 tests
+test genesis_mining_and_bounded_nonce_preimages ... ok
+test published_genesis_commitments_and_canonical_bytes ... ok
+test rfc8032_vector_one_and_noncanonical_scalar ... ok
+test target_and_subsidy_boundaries ... ok
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.16s
+test independent_outpoint_model_matches_each_committed_state ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.63s
+running 3 tests
+test history_pagination_is_tip_bound_and_keeps_pruned_activity ... ok
+test pairing_rejects_hostname_cert_network_replay_and_revokes_device ... ok
+test phone_wallet_restores_persists_pairing_reviews_sends_and_reads_activity ... ok
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 7.20s
+running 5 tests
+test fork_pruning_corruption_and_format_guard ... ok
+test malformed_signatures_conflicts_and_monetary_conservation ... ok
+test six_process_discovery_wallet_mining_recovery ... ok
+test tcp_partition_prefers_shorter_higher_work_chain ... ok
+test transport_rejects_wrong_authentication_and_malformed_frames ... ok
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 20.88s

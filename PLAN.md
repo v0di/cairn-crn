@@ -52,3 +52,5 @@
 1. Use a bounded wallet-view query and background refresh. Verify the result against known pending and confirmed payments and benchmark the old request sequence against the combined response.
 2. Recheck core, desktop, mobile, consensus boundaries, three isolated networks, reproducible binary builds, artifact privacy, licences and dependency advisories. Compare protocol 1 economics against a lower-cap alternative.
 3. Export the newest qualified artifacts and source as one `cairn` folder. Update the existing private GitHub history using only reviewed source and sanitized validation evidence. Retire confirmed obsolete copies after protecting wallet and node data.
+4. Run `tools/demo.ps1 -Nodes 5 -TransferRounds 24` against the packaged CLI. Run `tools/test-linux-vm.ps1 -TestExecutables MANIFEST -TestDiskFull` to verify the release archive, isolated filesystem exhaustion, and replay as an unprivileged Linux user.
+5. Run `cargo run --release --locked --example fuzz -- 60 NEW-DIRECTORY` for the signed-spend and framed-wire campaign. Keep the default parser campaign available without a profile directory.

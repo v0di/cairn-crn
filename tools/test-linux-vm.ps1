@@ -5,6 +5,7 @@ param(
     [string]$Archive = 'dist/cairn-linux-x64.tar.gz',
     [string[]]$QemuPrefix = @(),
     [string]$Machine = 'pc,accel=tcg',
+    [string]$KernelOptions = '',
     [string]$TestExecutables,
     [switch]$TestDiskFull,
     [ValidateRange(30,900)][int]$TimeoutSeconds = 360
@@ -111,9 +112,10 @@ $boot.UseShellExecute = $false
 $boot.CreateNoWindow = $true
 $boot.RedirectStandardOutput = $true
 $boot.RedirectStandardError = $true
+$kernelArguments = ('console=ttyS0 rdinit=/cairn-init ' + $KernelOptions).TrimEnd()
 $arguments = $QemuPrefix + @('-machine',$Machine,'-nodefaults','-display','none','-serial',"file:$serial",
     '-monitor','none','-net','none','-no-reboot','-m','768','-smp','2','-kernel',(Resolve-Path -LiteralPath $Kernel).Path,
-    '-initrd',$expanded,'-append','console=ttyS0 rdinit=/cairn-init')
+    '-initrd',$expanded,'-append',$kernelArguments)
 foreach ($argument in $arguments) { $boot.ArgumentList.Add($argument) }
 $process = [Diagnostics.Process]::Start($boot)
 $stdout = $process.StandardOutput.ReadToEndAsync()

@@ -57,7 +57,8 @@ $publicEvidence = @(
     'm35-packaged-networks.json','m35-packaged-demo.json','m35-network-measure.json','m35-clean-build.json',
     'm35-desktop-dependencies.json','m35-mobile-dependencies.json','m35-linux-dependencies.json',
     'm35-android-maven.json','m35-wallet-measure.json','m35-core-measure.json',
-    'm35-ios-static.json','m35-fuzz.json'
+    'm35-ios-static.json','m35-fuzz.json','m35-fuzz-stateful.json','m35-disk-full.json',
+    'm35-github-jobs.json','m35-github-qualify.json','m35-android-device.json'
 )
 foreach ($name in $publicEvidence) {
     $path = Join-Path $root "evidence/$name"

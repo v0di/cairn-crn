@@ -1,0 +1,8 @@
+    Finished `release` profile [optimized] target(s) in 3m 00s
+running 5 tests
+test fork_pruning_corruption_and_format_guard ... ok
+test malformed_signatures_conflicts_and_monetary_conservation ... ok
+test six_process_discovery_wallet_mining_recovery ... ok
+test tcp_partition_prefers_shorter_higher_work_chain ... ok
+test transport_rejects_wrong_authentication_and_malformed_frames ... ok
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 62.53s

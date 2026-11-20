@@ -1,0 +1,9 @@
+{
+  "target": "x86_64-unknown-linux-musl",
+  "binarySha256": "dcd4a874652d6a0aae165143e2c6c98aaba68cf28c9f4722626ccf166d469c86",
+  "archiveSha256": "57bfab0d38df4f9178cfe85b0e0cce1c247102c64fbd1e0502657770685d2648",
+  "staticElf": true,
+  "sameHostBinaryReproducible": true,
+  "files": 298,
+  "archive": "cairn-linux-x64.tar.gz"
+}

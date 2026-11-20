@@ -1,0 +1,21 @@
+{
+  "network": "regtest",
+  "nodes": 2,
+  "height": 5,
+  "tip": "419c81417f07d80a3abbaeb07ed10a0bcbaa50d18e9bbe9b3c483ea0356cd627",
+  "transferRounds": 1,
+  "receiverSpendableGrains": "100000000",
+  "historyEntries": 1,
+  "backupRestored": true,
+  "allProfilesReplayed": true,
+  "workloadSeconds": 15.11,
+  "peerRelayPollMs": [
+    1893.53
+  ],
+  "blockConvergencePollMs": [
+    4583.41
+  ],
+  "sampledPeakAggregateWorkingSetBytes": 16596992,
+  "aggregateDatabaseBytes": 286720.0,
+  "aggregateDatabaseGrowthBytes": 0.0
+}

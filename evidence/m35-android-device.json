@@ -1,0 +1,8 @@
+{
+  "authorizedPhysicalDevices": 0,
+  "unauthorizedPhysicalDevices": 0,
+  "offlineEmulators": 1,
+  "outcome": "no-authorized-device",
+  "developmentVersionCode": null,
+  "testedArtifactSha256": "536b8f0595caad87ca7104ee26d307dbb1b8f36d171d97fb6a9a86a969e89921"
+}

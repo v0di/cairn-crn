@@ -1,0 +1,10 @@
+{
+  "filesystem": "8 MiB isolated Linux tmpfs",
+  "user": 65534,
+  "diskFullObserved": true,
+  "failedBackupLeftNoDestination": true,
+  "originalWalletAndDatabaseHashesUnchanged": true,
+  "replayAndRestoreAfterFreeingSpace": true,
+  "testedArchiveSha256": "57bfab0d38df4f9178cfe85b0e0cce1c247102c64fbd1e0502657770685d2648",
+  "console": "var\\vm-5e3cf53f\\serial.log"
+}

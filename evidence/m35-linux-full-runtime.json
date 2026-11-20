@@ -1,0 +1,12 @@
+{
+  "guestPassed": true,
+  "testedArchiveSha256": "57bfab0d38df4f9178cfe85b0e0cce1c247102c64fbd1e0502657770685d2648",
+  "suites": [
+    "consensus",
+    "model",
+    "phone",
+    "system"
+  ],
+  "diskFullTested": true,
+  "console": "var\\vm-fbb32b06\\serial.log"
+}

@@ -1,13 +1,21 @@
 #![forbid(unsafe_code)]
-use std::time::{Duration, Instant};
+use std::{
+    fs,
+    io::Cursor,
+    path::Path,
+    time::{Duration, Instant},
+};
 
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use cairn_rust::{
     RunResult,
-    codec::{Header, Output, Tx, encode_block, encode_tx},
+    codec::{Block, HEADER_BYTES, Header, Input, Outpoint, Output, Tx, encode_block, encode_tx},
     consensus::{GENESIS_TIME, Network, asert, block_id, merkle, scan, tx_id},
     ledger::Ledger,
-    phone, wire,
+    node::Engine,
+    phone,
+    store::{DEFAULT_DISK, Store},
+    wallet, wire,
 };
 use ed25519_dalek::SigningKey;
 use serde_json::json;
@@ -19,9 +27,52 @@ fn next(seed: &mut u64) -> u64 {
     *seed >> 32
 }
 
+fn funded_spend(net: Network, directory: &Path) -> RunResult<(Engine, Vec<u8>)> {
+    const OUTPUT_AMOUNT: u64 = 4_999_999_000;
+    fs::create_dir(directory)?;
+    let key = SigningKey::from_bytes(&[39; 32]);
+    let owner = key.verifying_key().to_bytes();
+    let engine = Engine::new(Store::open(directory, net, None, DEFAULT_DISK)?);
+    let mut first_reward = None;
+    for height in 1u64..=3 {
+        let mut template = engine.template(owner, Some(GENESIS_TIME + 10 * height))?;
+        let mut header = Header::decode(&template[..HEADER_BYTES])?;
+        header.nonce = scan(&header, 5_000)?.solution.ok_or("fuzz-seed-proof")?.0;
+        template[..HEADER_BYTES].copy_from_slice(&header.encode());
+        if height == 1 {
+            first_reward = Some(tx_id(Block::decode(&template)?.txs[0].raw));
+        }
+        if !engine.submit_block(&template)?.selected {
+            return Err("fuzz-seed-chain".into());
+        }
+    }
+    let unsigned = encode_tx(
+        net.id,
+        0,
+        0,
+        0,
+        &[Input {
+            point: Outpoint {
+                id: first_reward.ok_or("fuzz-seed-outpoint")?,
+                index: 0,
+            },
+            owner,
+            signature: [0; 64],
+        }],
+        &[Output {
+            owner,
+            amount: OUTPUT_AMOUNT,
+        }],
+    )?;
+    let signed = wallet::sign(&unsigned, net, &key)?;
+    assert_eq!(engine.store.validate_pending(&Tx::decode(&signed)?)?, 1_000);
+    Ok((engine, signed))
+}
+
 fn main() -> RunResult<()> {
-    let seconds = std::env::args()
-        .nth(1)
+    let mut args = std::env::args().skip(1);
+    let seconds = args
+        .next()
         .map(|item| item.parse::<u64>())
         .transpose()?
         .unwrap_or(30);
@@ -29,6 +80,13 @@ fn main() -> RunResult<()> {
         return Err("seconds-limit".into());
     }
     let net = Network::named("regtest")?;
+    let spend = args
+        .next()
+        .map(|path| funded_spend(net, Path::new(&path)))
+        .transpose()?;
+    if args.next().is_some() {
+        return Err("fuzz SECONDS [NEW-DIRECTORY]".into());
+    }
     let public = SigningKey::from_bytes(&[29; 32]).verifying_key().to_bytes();
     let coin = encode_tx(
         net.id,
@@ -58,6 +116,9 @@ fn main() -> RunResult<()> {
         br#"{"ids":[],"ids":[],"kind":"b","t":"inv"}"#,
         br#"{"addresses":["127.0.0.1:39371"],"t":"addr"}"#,
     ];
+    let mut framed = Vec::new();
+    let magic = *b"CRN3";
+    wire::write(&mut framed, &magic, &wire::decode(frames[0])?)?;
     let fixture = rcgen::generate_simple_self_signed(vec!["localhost".into()])?;
     let invitation = format!("cairn-wallet:1:{}",URL_SAFE_NO_PAD.encode(serde_json::to_vec(&json!({
         "address":"localhost:39600", "certificate":URL_SAFE_NO_PAD.encode(fixture.cert.der().as_ref()),
@@ -71,8 +132,9 @@ fn main() -> RunResult<()> {
     while start.elapsed() < budget {
         let which = next(&mut seed) as usize % counters.len();
         let corpus = match which {
-            0 => coin.as_slice(),
+            0 => spend.as_ref().map_or(coin.as_slice(), |(_, raw)| raw),
             1 => block.as_slice(),
+            2 if spend.is_some() => framed.as_slice(),
             2 => frames[next(&mut seed) as usize % frames.len()],
             _ => invitation.as_bytes(),
         };
@@ -89,15 +151,37 @@ fn main() -> RunResult<()> {
             0 => {
                 if let Ok(tx) = Tx::decode(&bytes) {
                     let _ = tx.unsigned();
+                    if let Some((engine, original)) = &spend {
+                        let result = engine.store.validate_pending(&tx);
+                        match result {
+                            Ok(fee) => {
+                                assert_eq!(fee, 1_000);
+                                assert_eq!(&bytes, original);
+                            }
+                            Err(_) => assert_ne!(&bytes, original),
+                        }
+                    }
                 }
             }
             1 => {
                 let _ = Ledger::new(net)?.add(&bytes, GENESIS_TIME + 1000);
             }
             2 => {
-                if let Ok(value) = wire::decode(&bytes)
-                    && let Some(ids) = value.get("ids")
-                {
+                let decoded = if spend.is_some() {
+                    let mut input = Cursor::new(&bytes);
+                    let result = wire::read(&mut input, &magic, 512, &mut wire::Budget::default());
+                    if let Ok(Some(value)) = result {
+                        let mut canonical = Vec::new();
+                        wire::write(&mut canonical, &magic, &value)?;
+                        assert_eq!(canonical, bytes[..input.position() as usize]);
+                        Some(value)
+                    } else {
+                        None
+                    }
+                } else {
+                    wire::decode(&bytes).ok()
+                };
+                if let Some(ids) = decoded.as_ref().and_then(|value| value.get("ids")) {
                     let _ = wire::hashes(ids, 32);
                 }
             }
@@ -112,7 +196,8 @@ fn main() -> RunResult<()> {
     println!(
         "{}",
         json!({"actualMs":start.elapsed().as_millis(),"transactionInputs":counters[0],
-        "blockInputs":counters[1],"wireInputs":counters[2],"invitationInputs":counters[3],"campaign":"seeded parser and validation mutation"})
+        "blockInputs":counters[1],"wireInputs":counters[2],"invitationInputs":counters[3],
+        "statefulSpendAndFraming":spend.is_some(),"campaign":"seeded parser and validation mutation"})
     );
     Ok(())
 }
