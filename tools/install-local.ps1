@@ -5,7 +5,8 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
-$destination = Join-Path (Resolve-Path -LiteralPath $Desktop).Path $FolderName
+$desktopPath = (Resolve-Path -LiteralPath $Desktop).Path
+$destination = Join-Path $desktopPath $FolderName
 if (Test-Path -LiteralPath $destination) { throw 'The candidate destination already exists' }
 
 $source = @(
@@ -51,8 +52,9 @@ $publicEvidence = @(
     'm31-desktop-process.json','m31-desktop-package.json','m33-desktop-process.json',
     'm33-desktop-package.json','m34-desktop-process.json','m34-desktop-package.json',
     'm35-windows-reproducibility.json','m35-windows-package.json','m35-linux-package.json',
-    'm35-linux-runtime.json','m35-desktop-process.json','m35-desktop-package.json',
+    'm35-linux-runtime.json','m35-linux-full-runtime.json','m35-final-desktop-process.json','m35-desktop-package.json',
     'm35-android-artifacts.json','m35-networks.json','m35-demo.json','m35-core-dependencies.json',
+    'm35-packaged-networks.json','m35-packaged-demo.json','m35-network-measure.json','m35-clean-build.json',
     'm35-desktop-dependencies.json','m35-mobile-dependencies.json','m35-linux-dependencies.json',
     'm35-android-maven.json','m35-wallet-measure.json','m35-core-measure.json',
     'm35-ios-static.json','m35-fuzz.json'
@@ -99,10 +101,11 @@ foreach ($archiveName in @('Cairn-iOS-0.3.3-source.zip','cairn-linux-x64.tar.gz'
     Add-File (Get-Item -LiteralPath "$archive.sha256")
     $releases += $archiveName
 }
-New-Item -ItemType Directory -Path $destination | Out-Null
+$staging = Join-Path $desktopPath ('.' + $FolderName + '-staging-' + [Guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $staging | Out-Null
 foreach ($name in $files.Keys) {
     $from = Join-Path $root $name
-    $to = Join-Path $destination $name
+    $to = Join-Path $staging $name
     New-Item -ItemType Directory -Path (Split-Path -Parent $to) -Force | Out-Null
     Copy-Item -LiteralPath $from -Destination $to
     if ((Get-FileHash -LiteralPath $to -Algorithm SHA256).Hash.ToLowerInvariant() -cne $files[$name]) {
@@ -119,18 +122,25 @@ $logNames = @('m26-core-tests.log','m26-desktop-tests.log','m26-mobile-bridge-te
               'm33-desktop-build.log','m33-desktop-clippy.log','m34-desktop-tests.log',
               'm34-desktop-build.log','m34-desktop-clippy.log','m35-core-tests.log',
               'm35-desktop-tests.log','m35-mobile-tests.log','m35-android-build.log',
-              'm35-core-clippy.log','m35-desktop-clippy.log','m35-mobile-clippy.log')
+              'm35-core-clippy.log','m35-desktop-clippy.log','m35-mobile-clippy.log',
+              'm35-final-desktop-build.log','m35-packaged-system.log','m35-linux-full-tests.log')
 foreach ($log in $logNames) {
     $inputLog = Join-Path $root "evidence/$log"
     if (!(Test-Path -LiteralPath $inputLog -PathType Leaf)) { continue }
     $summary = @(Get-Content -LiteralPath $inputLog | Where-Object {
         $_ -match '^(running \d+ tests?$|test [A-Za-z0-9_]+ \.{3} ok$|test result: |\s*Finished .* profile|BUILD SUCCESSFUL|\d+ actionable tasks|> Task :app:(testDebugUnitTest|lintRelease|bundleRelease|assembleDebugAndroidTest)(\s|$))'
     })
-    $targetLog = Join-Path $destination "evidence/$log"
+    $targetLog = Join-Path $staging "evidence/$log"
     New-Item -ItemType Directory -Path (Split-Path -Parent $targetLog) -Force | Out-Null
     @('Validation result excerpt', '') + $summary | Set-Content -LiteralPath $targetLog -Encoding utf8
     $exports += 1
 }
+$resolvedStaging = Get-Item -LiteralPath $staging
+if ($resolvedStaging.FullName -cne $staging -or $resolvedStaging.Attributes -band [IO.FileAttributes]::ReparsePoint -or
+    [IO.Path]::GetDirectoryName($destination) -cne $desktopPath -or (Test-Path -LiteralPath $destination)) {
+    throw 'Candidate export paths changed during verification'
+}
+[IO.Directory]::Move($staging,$destination)
 [ordered]@{project=$destination;sourceFilesVerified=$sourceCount;copiedFilesVerified=$files.Count;
     validationLogExcerpts=$exports;releases=$releases} |
     ConvertTo-Json -Depth 4

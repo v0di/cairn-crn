@@ -21,7 +21,9 @@ foreach ($network in @('regtest','testnet','mainnet')) {
     $node = [Diagnostics.Process]::Start($start)
     try {
         $line = $node.StandardOutput.ReadLineAsync()
-        if (!$line.Wait(15000) -or !($line.Result | ConvertFrom-Json).ready) { throw "$network did not start" }
+        if (!$line.Wait(15000) -or !$line.Result -or !($line.Result | ConvertFrom-Json).ready) {
+            throw "$network did not start"
+        }
         $genesis = & $binary node status @common | ConvertFrom-Json
         if ($LASTEXITCODE -or $genesis.network -cne $network -or $genesis.height -ne 0) {
             throw "$network did not report its genesis"

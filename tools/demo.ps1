@@ -1,4 +1,8 @@
-param([string]$Exe = 'dist/cairn-windows-x64/cairn-rust.exe')
+param(
+    [string]$Exe = 'dist/cairn-windows-x64/cairn-rust.exe',
+    [ValidateRange(2,8)][int]$Nodes = 2,
+    [ValidateRange(1,32)][int]$TransferRounds = 1
+)
 
 $ErrorActionPreference = 'Stop'
 $binary = (Resolve-Path -LiteralPath $Exe).Path
@@ -27,19 +31,23 @@ function Start-DemoNode([string]$Profile, [int]$Neighbor = 0) {
     $process = [Diagnostics.Process]::Start($start)
     $profiles[$Profile] = $process
     $line = $process.StandardOutput.ReadLineAsync()
-    if (!$line.Wait(15000)) { throw 'Demo node did not start' }
+    if (!$line.Wait(15000) -or !$line.Result) { throw 'Demo node did not report startup. Check its error output.' }
     $ready = $line.Result | ConvertFrom-Json
     if (!$ready.ready -or !$ready.port) { throw 'Demo node did not report its peer port' }
     return [int]$ready.port
 }
 
-function Wait-Tip([string]$Profile, [string]$Tip) {
+function Wait-Nodes([string[]]$Pending, [int]$Mempool, [string]$Tip = '') {
     $timer = [Diagnostics.Stopwatch]::StartNew()
     while ($timer.Elapsed.TotalSeconds -lt 30) {
-        if ((Invoke-Cairn $Profile @('node','status')).tip -ceq $Tip) { return }
-        Start-Sleep -Milliseconds 200
+        $Pending = @(foreach ($profile in $Pending) {
+            $status = Invoke-Cairn $profile @('node','status')
+            if ($status.mempool -ne $Mempool -or ($Tip -and $status.tip -cne $Tip)) { $profile }
+        })
+        if (!$Pending.Count) { return [math]::Round($timer.Elapsed.TotalMilliseconds,2) }
+        Start-Sleep -Milliseconds 100
     }
-    throw 'The demo node did not reach the expected tip'
+    throw 'The demo nodes did not reach the expected tip and mempool size'
 }
 
 try {
@@ -51,19 +59,42 @@ try {
     $restored = Join-Path $sandbox 'restored.wallet'
     $port = Start-DemoNode $first
     $null = Start-DemoNode $second $port
+    for ($i = 2; $i -lt $Nodes; $i++) {
+        $null = Start-DemoNode (Join-Path $sandbox "peer-$i") $port
+    }
     $alice = (Invoke-Cairn $first @('wallet','create','--wallet',$miner) -Secret).address
     $bob = (Invoke-Cairn $second @('wallet','create','--wallet',$receiver) -Secret).address
     $null = Invoke-Cairn $first @('mine','local','--address',$alice,'--count','4')
-    $null = Invoke-Cairn $first @('tx','transfer','--wallet',$miner,'--address',$bob,
-                                  '--amount','100000000','--fee','1000','--yes') -Secret
-    $null = Invoke-Cairn $first @('mine','local','--address',$alice)
     $tip = (Invoke-Cairn $first @('node','status')).tip
-    Wait-Tip $second $tip
+    $null = Wait-Nodes @($profiles.Keys) 0 $tip
+    $list = @($profiles.Keys | Where-Object { $_ -cne $first })
+    $startBytes = ($profiles.Keys | ForEach-Object { (Get-Item -LiteralPath (Join-Path $_ 'chain.redb')).Length } |
+        Measure-Object -Sum).Sum
+    $workloadTimer = [Diagnostics.Stopwatch]::StartNew()
+    $maxWorkingSet = 0L
+    $sendMs = [Collections.Generic.List[double]]::new()
+    $blockMs = [Collections.Generic.List[double]]::new()
+    for ($round = 0; $round -lt $TransferRounds; $round++) {
+        $null = Invoke-Cairn $first @('tx','transfer','--wallet',$miner,'--address',$bob,
+                                      '--amount','100000000','--fee','1000','--yes') -Secret
+        $sendMs.Add((Wait-Nodes $list 1))
+        $mined = Invoke-Cairn $first @('mine','local','--address',$alice)
+        if ($mined.mined.Count -ne 1) { throw 'Expected exactly one mined block' }
+        $tip = (Invoke-Cairn $first @('node','status')).tip
+        $blockMs.Add((Wait-Nodes @($profiles.Keys) 0 $tip))
+        $workingSet = ($profiles.Values | ForEach-Object { $_.Refresh(); $_.WorkingSet64 } |
+            Measure-Object -Sum).Sum
+        $maxWorkingSet = [math]::Max($maxWorkingSet,[long]$workingSet)
+    }
+    $workloadTimer.Stop()
+    $endBytes = ($profiles.Keys | ForEach-Object { (Get-Item -LiteralPath (Join-Path $_ 'chain.redb')).Length } |
+        Measure-Object -Sum).Sum
     $null = Invoke-Cairn $second @('wallet','backup','--wallet',$receiver,'--out',$backup)
     $recover = Invoke-Cairn $second @('wallet','restore','--wallet',$restored,'--file',$backup) -Secret
     $balance = Invoke-Cairn $second @('wallet','balance','--wallet',$restored)
     $history = Invoke-Cairn $second @('wallet','history','--wallet',$restored)
-    if ($recover.address -cne $bob -or $balance.spendable -cne '100000000' -or $history.entries.Count -ne 1) {
+    $expectedGrains = ([long]$TransferRounds * 100000000).ToString([Globalization.CultureInfo]::InvariantCulture)
+    if ($recover.address -cne $bob -or $balance.spendable -cne $expectedGrains -or $history.entries.Count -ne $TransferRounds) {
         throw 'Demo transfer and restored history did not agree'
     }
     foreach ($profile in $profiles.Keys) {
@@ -71,9 +102,12 @@ try {
         if (!$profiles[$profile].WaitForExit(12000)) { throw 'Demo node shutdown timed out' }
         if (!(Invoke-Cairn $profile @('chain','verify')).verified) { throw 'Demo node replay failed' }
     }
-    [ordered]@{network='regtest';nodes=2;height=5;tip=$tip;
+    [ordered]@{network='regtest';nodes=$Nodes;height=(4 + $TransferRounds);tip=$tip;transferRounds=$TransferRounds;
         receiverSpendableGrains=$balance.spendable;historyEntries=$history.entries.Count;
-        backupRestored=$true;bothProfilesReplayed=$true} | ConvertTo-Json
+        backupRestored=$true;allProfilesReplayed=$true;workloadSeconds=[math]::Round($workloadTimer.Elapsed.TotalSeconds,2);
+        peerRelayPollMs=$sendMs;blockConvergencePollMs=$blockMs;
+        sampledPeakAggregateWorkingSetBytes=$maxWorkingSet;aggregateDatabaseBytes=$endBytes;
+        aggregateDatabaseGrowthBytes=($endBytes - $startBytes)} | ConvertTo-Json -Depth 3
 } finally {
     $password = $null
     foreach ($process in $profiles.Values) {

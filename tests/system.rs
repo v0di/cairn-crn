@@ -228,10 +228,11 @@ fn six_process_discovery_wallet_mining_recovery() -> RunResult<()> {
     )?;
     let id = transfer["txid"].as_str().ok_or("txid")?;
     wait("transaction-relay", || {
-        Ok(
-            (nodes[3].cli(&["tx", "status", "--txid", id], false)?["state"] == "mempool")
-                .then_some(()),
-        )
+        let recipient_ready =
+            nodes[3].cli(&["tx", "status", "--txid", id], false)?["state"] == "mempool";
+        let miner_ready =
+            nodes[1].cli(&["tx", "status", "--txid", id], false)?["state"] == "mempool";
+        Ok((recipient_ready && miner_ready).then_some(()))
     })?;
     let pend = nodes[3].cli(&["wallet", "balance", "--wallet", bob_text], false)?;
     assert_eq!(pend["unconfirmed"], "100000000");

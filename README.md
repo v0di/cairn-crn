@@ -35,6 +35,8 @@ From PowerShell 7 in the project directory, run the two-node Regtest demo. It mi
 ./tools/demo.ps1
 ```
 
+Use `./tools/demo.ps1 -Nodes 5 -TransferRounds 24` for a longer loopback run with five isolated nodes. It reports peer relay and convergence poll times, sampled process memory, database growth, and the final restored balance.
+
 Set `$exe = (Resolve-Path 'dist/cairn-windows-x64/cairn-rust.exe').Path` in two PowerShell terminals. For a local build use `target/release/cairn-rust.exe`. Start a fresh isolated node:
 
 ```powershell

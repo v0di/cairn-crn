@@ -21,7 +21,17 @@ $previousLibraries = $env:CAIRN_ANDROID_LIBS
 $manifest = Join-Path $repo 'mobile/rust/Cargo.toml'
 $gradleArguments = @('--no-daemon','--max-workers=2')
 $cargoArguments = @('--manifest-path',$manifest,'--locked','--release')
-if ($Offline) { $gradleArguments += '--offline'; $cargoArguments += '--offline' }
+$fetchArguments = @('--manifest-path',$manifest,'--locked','--target','aarch64-linux-android','--target','x86_64-linux-android')
+if ($Offline) { $gradleArguments += '--offline'; $cargoArguments += '--offline'; $fetchArguments += '--offline' }
+$cargoCache = if ($env:CARGO_HOME) { $env:CARGO_HOME } else {
+    Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::UserProfile)) '.cargo'
+}
+& $Cargo fetch @fetchArguments
+if ($LASTEXITCODE -ne 0) { throw 'Locked Android dependency fetch failed' }
+$registries = @(Get-ChildItem -LiteralPath (Join-Path $cargoCache 'registry/src') -Directory |
+    Select-Object -ExpandProperty FullName)
+$pathMappings = ,@($repo,'/cairn')
+foreach ($registry in $registries) { $pathMappings += ,@($registry,'/registry') }
 try {
     foreach ($spec in @(@('aarch64-linux-android','arm64-v8a'), @('x86_64-linux-android','x86_64'))) {
         $rustTarget = $spec[0]
@@ -30,9 +40,8 @@ try {
         [Environment]::SetEnvironmentVariable("CC_$key",$clang)
         [Environment]::SetEnvironmentVariable("CFLAGS_$key",("--target=" + $rustTarget + '29'))
         [Environment]::SetEnvironmentVariable("AR_$key",$archive)
-        $registry = Get-ChildItem -LiteralPath (Join-Path $env:CARGO_HOME 'registry/src') -Directory | Select-Object -First 1 -ExpandProperty FullName
         $flags = @('-C',('linker='+$clang),'-C',('link-arg=--target='+$rustTarget+'29'),'-C','link-arg=-Wl,-z,max-page-size=16384')
-        foreach ($pair in @(@($repo,'/cairn'),@($registry,'/registry'))) {
+        foreach ($pair in $pathMappings) {
             foreach ($form in @($pair[0],$pair[0].Replace('\','/')) | Select-Object -Unique) {
                 $flags += "--remap-path-prefix=$form=$($pair[1])"
             }

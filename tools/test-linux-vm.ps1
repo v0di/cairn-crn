@@ -6,6 +6,7 @@ param(
     [string[]]$QemuPrefix = @(),
     [string]$Machine = 'pc,accel=tcg',
     [string]$TestExecutables,
+    [switch]$TestDiskFull,
     [ValidateRange(30,900)][int]$TimeoutSeconds = 360
 )
 
@@ -39,6 +40,10 @@ export PATH=/usr/bin:/usr/sbin:/bin:/sbin
 /usr/bin/busybox mount -t proc proc /proc
 /usr/bin/busybox mount -t sysfs sysfs /sys
 mkdir -p /etc /tmp
+if [ -f /cairn-disk-full.sh ]; then
+    mkdir /cairn-full
+    mount -t tmpfs -o size=8m,mode=1777,nosuid,nodev,noexec tmpfs /cairn-full || exit 1
+fi
 # Alpine's early initramfs gives the guest root directory mode 0700.
 chmod 755 /
 chmod 1777 /tmp
@@ -61,6 +66,9 @@ wc -l < /tmp/checksums.log
 uname -srmo
 ./cairn-rust --help > /tmp/help.log
 ./demo.sh
+if [ -f /cairn-disk-full.sh ]; then
+    sh /cairn-disk-full.sh "$PWD/cairn-rust"
+fi
 export CAIRN_TEST_BIN="$PWD/cairn-rust"
 for test in /cairn-test-*; do
     if [ -x "$test" ]; then
@@ -75,6 +83,10 @@ try {
     Write-Newc 'cairn-init' 33261 ([Text.Encoding]::UTF8.GetBytes($init.Replace([string][char]13,'') + [char]10)) (++$sequence)
     Write-Newc 'cairn-run' 33188 ([Text.Encoding]::UTF8.GetBytes($run.Replace([string][char]13,'') + [char]10)) (++$sequence)
     Write-Newc 'cairn-release.tar.gz' 33188 ([IO.File]::ReadAllBytes($archivePath)) (++$sequence)
+    if ($TestDiskFull) {
+        $script = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'test-disk-full-linux.sh')).Replace([string][char]13,'')
+        Write-Newc 'cairn-disk-full.sh' 33188 ([Text.Encoding]::UTF8.GetBytes($script)) (++$sequence)
+    }
     if ($TestExecutables) {
         $tests = @(Get-Content -LiteralPath $TestExecutables -Raw | ConvertFrom-Json)
         if ($tests.Count -ne $required.Count) { throw 'Expected four Rust integration executables' }
@@ -118,5 +130,9 @@ try {
 }
 $results = Get-Content -LiteralPath $serial -Raw
 if ($results -notmatch '(?m)^CAIRN_LINUX_EXIT=0\r?$') { throw 'Linux guest checks did not complete successfully' }
+if ($TestDiskFull -and $results -notmatch '(?m)^CAIRN_DISK_FULL=backup_and_init_rejected_originals_preserved_recovery_verified\r?$') {
+    throw 'Linux guest disk-full check did not complete successfully'
+}
 [ordered]@{guestPassed=$true;testedArchiveSha256=(Get-FileHash -LiteralPath $archivePath).Hash.ToLowerInvariant();
-    suites=if($TestExecutables){$required}else{@()};console=[IO.Path]::GetRelativePath($root,$serial)} | ConvertTo-Json
+    suites=if($TestExecutables){$required}else{@()};diskFullTested=[bool]$TestDiskFull;
+    console=[IO.Path]::GetRelativePath($root,$serial)} | ConvertTo-Json
