@@ -77,3 +77,4 @@ The 0.3 Rust candidate includes the node, miner, CLI, desktop wallet, and native
 - Android 0.3.5 replaces the pairing file with a synced atomic rename. Wallet creation and restore use Android's no-replace rename to protect existing files.
 - Four Rust phone tests passed on serial rerun. Both Android native builds, the JVM tests, strict lint, signature and alignment checks, and Bundletool validation passed. The APK was re-signed with the original development key to permit an in-place upgrade. [Validation](VALIDATION_REPORT.md)
 - The existing Android installation was upgraded from 0.3.4 to 0.3.5 using ADB. Android reported version code 10 afterward.
+- A fresh desktop invitation paired successfully on the physical Android phone over Wi-Fi. Android displayed the node address and the Regtest node registered a new authenticated session.

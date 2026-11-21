@@ -6,6 +6,7 @@
 - The Android build compiled both native ABIs and ran JVM tests, strict release lint, and the APK, instrumented APK, and unsigned bundle tasks. The final Android package checks cover the development signature, 16 KiB alignment, machine-path scanning, and Bundletool validation. The ARM64 Rust inventory contains 111 dependencies with licence declarations and zero OSV matches at the time of the check. [Artifact checks](evidence/m38-android-artifacts.json) [Dependencies](evidence/m38-android-rust-dependencies.json)
 - The initial APK used a different local development signer. The final APK was re-signed with the key whose certificate matches 0.3.4 and verified again before installation. [Upgrade checks](evidence/m38-android-upgrade.json)
 - `adb install -r --no-streaming` updated the existing app in place. The Android package manager reported 0.3.5 and version code 10 afterward. The separate instrumentation APK was built. [Installation evidence](evidence/m38-android-install.json)
+- The operator scanned a fresh desktop invitation with USB unplugged and confirmed that Android displayed the paired node address. The live Regtest node reported an enrollment after the update.
 
 ## M37, phone access from the desktop
 
