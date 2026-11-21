@@ -70,3 +70,10 @@ The 0.3 Rust candidate includes the node, miner, CLI, desktop wallet, and native
 - **Start node** enables the authenticated wallet listener on a local IPv4 address. It tries port 39491, with an available-port fallback. The pairing invitation carries the actual endpoint.
 - Thirteen desktop tests passed. A separate integration test used the packaged CLI to start an isolated Regtest node with the preferred port occupied, pair over TLS, read node status, and verify that the phone token could not authorize shutdown.
 - The Windows release binary passed an isolated startup check. The assembled package passed its file and checksum checks.
+
+## M38 Android pairing storage
+
+- A live Wi-Fi trace reached the Regtest listener, and the node enrolled phone sessions. Android reported a local operation error when the app tried to persist the connection.
+- Android 0.3.5 replaces the pairing file with a synced atomic rename. Wallet creation and restore use Android's no-replace rename to protect existing files.
+- Four Rust phone tests passed on serial rerun. Both Android native builds, the JVM tests, strict lint, signature and alignment checks, and Bundletool validation passed. The APK was re-signed with the original development key to permit an in-place upgrade. [Validation](VALIDATION_REPORT.md)
+- The existing Android installation was upgraded from 0.3.4 to 0.3.5 using ADB. Android reported version code 10 afterward.

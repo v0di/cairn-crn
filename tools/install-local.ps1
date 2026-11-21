@@ -60,19 +60,21 @@ $publicEvidence = @(
     'm35-ios-static.json','m35-fuzz.json','m35-fuzz-stateful.json','m35-disk-full.json',
     'm35-github-jobs.json','m35-github-qualify.json','m35-android-device.json',
     'm36-android-artifacts.json','m36-android-upgrade.json','m36-android-fonts.json',
-    'm37-desktop-process.json','m37-desktop-package.json'
+    'm37-desktop-process.json','m37-desktop-package.json',
+    'm38-android-artifacts.json','m38-android-upgrade.json','m38-android-rust-dependencies.json',
+    'm38-android-install.json'
 )
 foreach ($name in $publicEvidence) {
     $path = Join-Path $root "evidence/$name"
     if (Test-Path -LiteralPath $path -PathType Leaf) { Add-File (Get-Item -LiteralPath $path) }
 }
 $releases = @()
-foreach ($release in @('cairn-windows-x64','cairn-wallet-windows-x64','Cairn-Android-0.3.4')) {
+foreach ($release in @('cairn-windows-x64','cairn-wallet-windows-x64','Cairn-Android-0.3.5')) {
     $folder = Join-Path $root "dist/$release"
     $sums = Join-Path $folder 'SHA256SUMS'
     if (!(Test-Path -LiteralPath $sums -PathType Leaf)) { throw "Release package missing: $release" }
-    if ($release -ceq 'Cairn-Android-0.3.4') {
-        $androidGate = Get-Content (Join-Path $root 'evidence/m36-android-artifacts.json') -Raw | ConvertFrom-Json
+    if ($release -ceq 'Cairn-Android-0.3.5') {
+        $androidGate = Get-Content (Join-Path $root 'evidence/m38-android-artifacts.json') -Raw | ConvertFrom-Json
         if (!$androidGate.apkSignature -or !$androidGate.alignment16K -or !$androidGate.bundletoolValidated) {
             throw 'Android artifact validation is required'
         }
@@ -126,7 +128,7 @@ $logNames = @('m26-core-tests.log','m26-desktop-tests.log','m26-mobile-bridge-te
               'm34-desktop-build.log','m34-desktop-clippy.log','m35-core-tests.log',
               'm35-desktop-tests.log','m35-mobile-tests.log','m35-android-build.log',
               'm35-core-clippy.log','m35-desktop-clippy.log','m35-mobile-clippy.log',
-              'm35-final-desktop-build.log','m35-packaged-system.log','m35-linux-full-tests.log','m36-android-result.log',
+              'm35-final-desktop-build.log','m35-packaged-system.log','m35-linux-full-tests.log','m36-android-result.log','m38-result.log',
               'm37-desktop-result.log')
 foreach ($log in $logNames) {
     $inputLog = Join-Path $root "evidence/$log"

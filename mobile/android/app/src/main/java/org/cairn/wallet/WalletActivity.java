@@ -279,6 +279,7 @@ public final class WalletActivity extends AppCompatActivity {
       case "phone-invitation-invalid", "phone-invitation-expired-or-clock" ->
           "This invitation expired or was already used. Create a new one.";
       case "phone-connect" -> "Could not reach the node. Check the address and the phone’s connection.";
+      case "phone-connection-save" -> "Reached the node, but couldn’t save the connection on this phone.";
       case "wallet-authentication-failed" -> "The wallet password did not unlock this backup.";
       case "insufficient-funds" -> "There are not enough spendable coins for this amount and fee.";
       case "tip-changed-retry" -> "The chain changed. Refresh and try again.";

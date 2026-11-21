@@ -28,7 +28,7 @@ Moving the node, changing the name or restarting the phone listener may require 
 
 ## Android build
 
-Android 0.3.4 uses the desktop Cairn palette, Source Sans 3, and stone artwork. Use **Overview** for balances and node status, **Receive** for the address and QR, and **Settings** for pairing, backups, and appearance.
+Android 0.3.5 saves pairing credentials and encrypted wallets using atomic file operations supported in the Android app sandbox. Install the APK over the existing Cairn app to retain the wallet, then scan a fresh desktop invitation.
 
 Use the pinned Rust toolchain, Java 21, Android SDK 36, Build Tools 36.0.0 and NDK r30 `30.0.16248370`. Set `JAVA_HOME`, `ANDROID_HOME` and `CARGO_HOME`, and run from the project:
 
@@ -39,12 +39,12 @@ cargo fetch --locked --manifest-path mobile/rust/Cargo.toml
 ./tools/verify-android.ps1 -Ndk 'PATH-TO-ANDROID-NDK' -BundleTool 'PATH-TO-BUNDLETOOL.jar'
 ```
 
-The debug APK uses `org.cairn.wallet.rustdev` and the build host’s Android debug signer. The AAB uses `org.cairn.wallet` and is unsigned. Owner signing and distribution require the corresponding store account and original upload identity. The checksums cover the delivered files.
+The debug APK uses `org.cairn.wallet.rustdev`. For an in-place update, use the same debug keystore as the installed APK. Verify the certificate with `apksigner verify --print-certs` before installation. The AAB uses `org.cairn.wallet` and is unsigned. Owner signing and distribution require the corresponding store account and original upload identity. The checksums cover the delivered files.
 
 On a test device or emulator, install the standalone APK and the instrumented test package, then run the test runner. Substitute a serial from `adb devices` for `TEST_SERIAL`.
 
 ```powershell
-adb -s TEST_SERIAL install -r dist/Cairn-Android-0.3.4/Cairn-Wallet-rustdev.apk
+adb -s TEST_SERIAL install -r dist/Cairn-Android-0.3.5/Cairn-Wallet-rustdev.apk
 adb -s TEST_SERIAL install -r mobile/android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 adb -s TEST_SERIAL shell am instrument -w org.cairn.wallet.rustdev.test/androidx.test.runner.AndroidJUnitRunner
 ```

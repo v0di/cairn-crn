@@ -1,0 +1,9 @@
+{
+  "androidInstalled": true,
+  "package": "org.cairn.wallet.rustdev",
+  "currentVersion": "0.3.5",
+  "versionCode": 10,
+  "previousVersion": "0.3.4",
+  "method": "adb install -r",
+  "apkSha256": "7ea147ea1b9e4641590a272d4bfdac094c2c677b551df9340ef5c716a1672d20"
+}

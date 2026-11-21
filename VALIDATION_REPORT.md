@@ -1,5 +1,12 @@
 # Rust candidate validation
 
+## M38, Android pairing storage
+
+- `cargo test --release --locked --offline --test phone -- --test-threads=1` passed four tests. The new test blocked the connection destination, verified the typed error and staging cleanup, then paired with a fresh invitation and reopened the wallet. Two tests timed out in the first parallel run during the Android build. Formatting and strict core Clippy passed. [Results](evidence/m38-result.log)
+- The Android build compiled both native ABIs and ran JVM tests, strict release lint, and the APK, instrumented APK, and unsigned bundle tasks. The final Android package checks cover the development signature, 16 KiB alignment, machine-path scanning, and Bundletool validation. The ARM64 Rust inventory contains 111 dependencies with licence declarations and zero OSV matches at the time of the check. [Artifact checks](evidence/m38-android-artifacts.json) [Dependencies](evidence/m38-android-rust-dependencies.json)
+- The initial APK used a different local development signer. The final APK was re-signed with the key whose certificate matches 0.3.4 and verified again before installation. [Upgrade checks](evidence/m38-android-upgrade.json)
+- `adb install -r --no-streaming` updated the existing app in place. The Android package manager reported 0.3.5 and version code 10 afterward. The separate instrumentation APK was built. [Installation evidence](evidence/m38-android-install.json)
+
 ## M37, phone access from the desktop
 
 - On Windows, `cargo test --manifest-path desktop/Cargo.toml --release --locked --offline` passed all 13 regular desktop tests, including the local IPv4 selection cases. With `CAIRN_TEST_BIN` set to the packaged CLI, the separate `desktop_launch_enables_pairing_even_when_the_preferred_port_is_busy` test passed. It occupied the preferred port, paired over TLS using the fallback port, read the isolated node's status, and checked rejection of a phone-issued shutdown. [Test results](evidence/m37-desktop-result.log)

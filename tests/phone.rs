@@ -145,6 +145,47 @@ fn pairing_rejects_hostname_cert_network_replay_and_revokes_device() -> RunResul
 }
 
 #[test]
+fn phone_pairing_reports_failed_storage_and_can_be_retried() -> RunResult<()> {
+    let temp = Area::new()?;
+    let node = Fixture::new(&temp.0.join("node"))?;
+    let root = temp.0.join("phone");
+    let mut phone = MobileWallet::open(&root, "regtest")?;
+    let profile = root.join("regtest");
+    let token = profile.join("connection.token");
+    let password = b"Test-only storage fixture password";
+    let receiving = call(&mut phone, json!({"op":"create"}), password)?["address"].clone();
+    fs::create_dir(&token)?;
+    let error = call(
+        &mut phone,
+        json!({"op":"pair","invitation":node.phone.issue()?}),
+        &[],
+    )
+    .unwrap_err();
+    assert_eq!(error.to_string(), "phone-connection-save");
+    assert_eq!(fs::read_dir(&profile)?.count(), 2);
+    let wallet = call(&mut phone, json!({"op":"wallet"}), &[])?;
+    assert!(wallet["endpoint"].is_null());
+    assert_eq!(wallet["address"], receiving);
+
+    fs::remove_dir(&token)?;
+    call(
+        &mut phone,
+        json!({"op":"pair","invitation":node.phone.issue()?}),
+        &[],
+    )?;
+    let mut reopened = MobileWallet::open(&root, "regtest")?;
+    assert_eq!(
+        call(&mut reopened, json!({"op":"wallet"}), &[])?["address"],
+        receiving
+    );
+    assert_eq!(
+        call(&mut reopened, json!({"op":"balance"}), &[])?["spendable"],
+        "0"
+    );
+    Ok(())
+}
+
+#[test]
 fn phone_wallet_restores_persists_pairing_reviews_sends_and_reads_activity() -> RunResult<()> {
     let temp = Area::new()?;
     let node = Fixture::new(&temp.0.join("node"))?;

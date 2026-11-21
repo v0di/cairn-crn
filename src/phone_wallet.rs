@@ -124,7 +124,9 @@ impl MobileWallet {
             "pair" => {
                 wire::fields(&value, &["op", "invitation"])?;
                 let client = phone::PhoneClient::pair(wire::text(&value, "invitation")?, self.net)?;
-                client.save(&self.connection_file)?;
+                client
+                    .save(&self.connection_file)
+                    .map_err(|_| "phone-connection-save")?;
                 self.remote = Some(client.address());
                 self.endpoint = Some(Endpoint::phone(client));
                 self.pending = None;

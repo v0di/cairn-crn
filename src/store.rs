@@ -89,6 +89,24 @@ pub fn private_directory(path: &Path) -> RunResult<()> {
 }
 
 pub fn write_new(path: &Path, bytes: &[u8]) -> RunResult<()> {
+    publish_private(path, bytes, |staged, destination| {
+        // Android apps may rename their own files, but SELinux denies hard links.
+        #[cfg(target_os = "android")]
+        {
+            use rustix::fs::{CWD, RenameFlags, renameat_with};
+            renameat_with(CWD, staged, CWD, destination, RenameFlags::NOREPLACE)?;
+            Ok(())
+        }
+        #[cfg(not(target_os = "android"))]
+        fs::hard_link(staged, destination)
+    })
+}
+
+fn publish_private(
+    path: &Path,
+    bytes: &[u8],
+    publish: impl FnOnce(&Path, &Path) -> std::io::Result<()>,
+) -> RunResult<()> {
     use std::io::Write;
     let parent = path
         .parent()
@@ -101,38 +119,27 @@ pub fn write_new(path: &Path, bytes: &[u8]) -> RunResult<()> {
         .write(true)
         .create_new(true)
         .open(&temporary)?;
-    let result = (|| -> RunResult<()> {
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        drop(file);
-        fs::hard_link(&temporary, path)?;
-        #[cfg(unix)]
-        fs::File::open(parent)?.sync_all()?;
-        Ok(())
-    })();
+    let written = file.write_all(bytes).and_then(|()| file.sync_all());
+    drop(file);
+    let result = written.and_then(|()| publish(&temporary, path));
     let cleanup = fs::remove_file(&temporary);
     result?;
-    cleanup?;
-    Ok(())
-}
-
-pub(crate) fn replace_private(path: &Path, bytes: &[u8]) -> RunResult<()> {
-    let parent = path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .ok_or("private-file-parent")?;
-    let staged = parent.join(format!(
-        ".replace-{}.tmp",
-        hex::encode(crate::wallet::random::<16>()?)
-    ));
-    write_new(&staged, bytes)?;
-    if let Err(error) = fs::rename(&staged, path) {
-        let _ = fs::remove_file(&staged);
-        return Err(error.into());
+    match cleanup {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        result => result?,
     }
     #[cfg(unix)]
     fs::File::open(parent)?.sync_all()?;
     Ok(())
+}
+
+pub(crate) fn replace_private(path: &Path, bytes: &[u8]) -> RunResult<()> {
+    path.parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .ok_or("private-file-parent")?;
+    publish_private(path, bytes, |staged, destination| {
+        fs::rename(staged, destination)
+    })
 }
 
 fn coin_bytes(coin: Coin) -> [u8; COIN_BYTES] {

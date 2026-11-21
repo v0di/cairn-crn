@@ -1,0 +1,28 @@
+Rust phone tests, first parallel run
+    Finished `release` profile [optimized] target(s) in 7m 14s
+running 4 tests
+test history_pagination_is_tip_bound_and_keeps_pruned_activity ... ok
+test phone_pairing_reports_failed_storage_and_can_be_retried ... FAILED
+test phone_wallet_restores_persists_pairing_reviews_sends_and_reads_activity ... FAILED
+test pairing_rejects_hostname_cert_network_replay_and_revokes_device ... ok
+test result: FAILED. 2 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 31.32s
+Rust phone tests, serial rerun
+    Finished `release` profile [optimized] target(s) in 0.53s
+running 4 tests
+test history_pagination_is_tip_bound_and_keeps_pruned_activity ... ok
+test pairing_rejects_hostname_cert_network_replay_and_revokes_device ... ok
+test phone_pairing_reports_failed_storage_and_can_be_retried ... ok
+test phone_wallet_restores_persists_pairing_reviews_sends_and_reads_activity ... ok
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 71.63s
+Rust strict lint
+    Finished `release` profile [optimized] target(s) in 1m 26s
+Android build
+    Finished `release` profile [optimized] target(s) in 0.63s
+    Finished `release` profile [optimized] target(s) in 0.85s
+> Task :app:testDebugUnitTest
+> Task :app:lintRelease
+> Task :app:assembleDebugAndroidTest
+> Task :app:assembleDebug
+> Task :app:bundleRelease
+BUILD SUCCESSFUL in 6m 16s
+123 actionable tasks: 48 executed, 75 up-to-date

@@ -1,0 +1,7 @@
+{
+  "version": "0.3.5",
+  "versionCode": 10,
+  "previousDebugSignerMatches": true,
+  "package": "org.cairn.wallet.rustdev",
+  "apkSha256": "7ea147ea1b9e4641590a272d4bfdac094c2c677b551df9340ef5c716a1672d20"
+}

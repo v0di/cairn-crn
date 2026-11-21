@@ -29,6 +29,9 @@ public final class NativeWalletTest {
       assertEquals("testnet", initial.getString("network"));
       String receiving = source.call(new JSONObject().put("op", "create"), password()).getString("address");
       String backup = source.call(new JSONObject().put("op", "backup"), new byte[0]).getString("envelope");
+      assertThrows(IllegalArgumentException.class,
+          () -> source.call(new JSONObject().put("op", "create"), password()));
+      assertEquals(backup, source.call(new JSONObject().put("op", "backup"), new byte[0]).getString("envelope"));
       JSONObject restore = new JSONObject().put("op", "restore").put("envelope", backup);
       assertEquals(receiving, recovered.call(restore, password()).getString("address"));
       IllegalArgumentException err = assertThrows(IllegalArgumentException.class,
