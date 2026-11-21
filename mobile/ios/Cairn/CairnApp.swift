@@ -224,6 +224,46 @@ private struct Approval: Identifiable {
     let payload: [String: Any]
 }
 
+private struct WalletPasswordField: View {
+    @Environment(\.scenePhase) private var scenePhase
+    @Binding var password: String
+    @State private var visible = false
+    @FocusState private var focused: Field?
+
+    private enum Field: Hashable { case masked, revealed }
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Group {
+                if visible {
+                    TextField("Wallet password", text: $password)
+                        .focused($focused, equals: .revealed)
+                } else {
+                    SecureField("Wallet password", text: $password)
+                        .focused($focused, equals: .masked)
+                }
+            }
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
+            .privacySensitive()
+
+            Button {
+                let wasEditing = focused != nil
+                visible.toggle()
+                if wasEditing { focused = visible ? .revealed : .masked }
+            } label: {
+                Image(systemName: visible ? "eye" : "eye.slash")
+                    .frame(width: 44, height: 44)
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel(visible ? "Hide password" : "Show password")
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase != .active { visible = false }
+        }
+    }
+}
+
 private struct WalletView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.colorScheme) private var colorScheme
@@ -247,21 +287,61 @@ private struct WalletView: View {
     @State private var backup = BackupDocument()
     @State private var scan: ScanPurpose?
 
+    private var accent: Color {
+        colorScheme == .dark ? Color(red: 0.76, green: 0.67, blue: 1) : Color(red: 0.37, green: 0.24, blue: 0.71)
+    }
+
+    private var balanceSummary: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("Spendable balance").font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button {
+                    hide.toggle()
+                } label: {
+                    Image(systemName: hide ? "eye.slash" : "eye")
+                        .frame(width: 44, height: 44)
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel(hide ? "Show balances" : "Hide balances")
+            }
+            Text(hide ? "••••••" : units(wallet.balance["spendable"]))
+                .font(.largeTitle.weight(.semibold)).monospacedDigit()
+                .foregroundStyle(hide || wallet.balance["spendable"] == nil ? Color.primary : WalletTone.good.color(colorScheme))
+                .lineLimit(1).minimumScaleFactor(0.55)
+            if !hide && wallet.balance["spendable"] != nil {
+                HStack(alignment: .top, spacing: 12) {
+                    summaryAmount("Pending", key: "unconfirmed")
+                    summaryAmount("Immature", key: "immature")
+                }
+            }
+            if wallet.stale {
+                Label("Node unavailable", systemImage: "exclamationmark.circle")
+                    .font(.footnote).foregroundStyle(WalletTone.warning.color(colorScheme))
+            }
+        }
+        .padding(.vertical, 8)
+        .padding(.horizontal, 2)
+    }
+
+    private func summaryAmount(_ label: String, key: String) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(label).font(.caption).foregroundStyle(.secondary)
+            Text(units(wallet.balance[key])).font(.subheadline.weight(.semibold))
+                .foregroundStyle(WalletTone.warning.color(colorScheme)).monospacedDigit()
+                .lineLimit(1).minimumScaleFactor(0.5)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
     var body: some View {
         TabView(selection: $tab) {
             NavigationStack {
                 List {
                     Section {
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text("Spendable").font(.subheadline)
-                            Text(hide ? "••••••" : units(wallet.balance["spendable"]))
-                                .font(.largeTitle.bold()).foregroundStyle(WalletTone.good.color(colorScheme)).lineLimit(1).minimumScaleFactor(0.6)
-                            if !hide && wallet.balance["spendable"] != nil {
-                                Text("Pending \(units(wallet.balance["unconfirmed"]))").font(.footnote).foregroundStyle(WalletTone.warning.color(colorScheme))
-                                Text("Immature \(units(wallet.balance["immature"]))").font(.footnote).foregroundStyle(WalletTone.warning.color(colorScheme))
-                            }
-                            if wallet.stale { Text("Node unavailable. Showing the last update.").font(.footnote).foregroundStyle(WalletTone.warning.color(colorScheme)) }
-                        }.padding(.vertical, 8)
+                        balanceSummary
+                            .listRowBackground(accent.opacity(0.09))
                         Button("Refresh balance") { Task { await wallet.refreshBalance() } }
                     }
                     Section("Receive CRN") {
@@ -346,6 +426,7 @@ private struct WalletView: View {
             }.tabItem { Label("Settings", systemImage: "gearshape") }.tag(3)
         }
         .disabled(wallet.busy)
+        .tint(accent)
         .overlay(alignment: .topTrailing) { if wallet.busy { ProgressView().padding() } }
         .preferredColorScheme(appearance == "Dark" ? .dark : appearance == "Light" ? .light : nil)
         .task { await wallet.select(savedNetwork) }
@@ -369,19 +450,19 @@ private struct WalletView: View {
                     }
             }
         }
-        .sheet(isPresented: $showCreate) {
+        .sheet(isPresented: $showCreate, onDismiss: { password = "" }) {
             passwordSheet("Create wallet") { data in
                 Task { if await wallet.run("create", password: data) != nil { await wallet.refreshWallet() } }
             } close: { showCreate = false }
         }
-        .sheet(item: $review) { payment in
+        .sheet(item: $review, onDismiss: { password = "" }) { payment in
             NavigationStack {
                 Form {
                     Text(payment.payload["network"] as? String ?? "").textCase(.uppercase)
                     Text(units(payment.payload["amount"])).font(.title2.bold())
                     Text("Fee \(units(payment.payload["fee"]))")
                     Text(payment.payload["address"] as? String ?? "").font(.footnote.monospaced())
-                    SecureField("Wallet password", text: $password)
+                    WalletPasswordField(password: $password)
                     Button("Authorize and broadcast") {
                         let data = Data(password.utf8); password = ""; review = nil
                         Task {
@@ -471,7 +552,8 @@ private struct WalletView: View {
                 password = ""; restoreBytes = bytes
             } catch { wallet.show(error.localizedDescription) }
         }
-        .sheet(isPresented: Binding(get: { restoreBytes != nil }, set: { if !$0 { restoreBytes = nil } })) {
+        .sheet(isPresented: Binding(get: { restoreBytes != nil }, set: { if !$0 { restoreBytes = nil } }),
+               onDismiss: { password = "" }) {
             passwordSheet("Restore encrypted backup") { data in
                 guard let bytes = restoreBytes else { return }
                 restoreBytes = nil
@@ -503,7 +585,7 @@ private struct WalletView: View {
     private func passwordSheet(_ title: String, submit: @escaping (Data) -> Void, close: @escaping () -> Void) -> some View {
         NavigationStack {
             Form {
-                SecureField("Wallet password", text: $password)
+                WalletPasswordField(password: $password)
                 Button("Continue") {
                     let secret = Data(password.utf8)
                     password = ""

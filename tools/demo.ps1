@@ -74,6 +74,8 @@ try {
     $maxWorkingSet = 0L
     $sendMs = [Collections.Generic.List[double]]::new()
     $blockMs = [Collections.Generic.List[double]]::new()
+    $workingSetSamples = [Collections.Generic.List[long]]::new()
+    $privateByteSamples = [Collections.Generic.List[long]]::new()
     for ($round = 0; $round -lt $TransferRounds; $round++) {
         $null = Invoke-Cairn $first @('tx','transfer','--wallet',$miner,'--address',$bob,
                                       '--amount','100000000','--fee','1000','--yes') -Secret
@@ -82,8 +84,15 @@ try {
         if ($mined.mined.Count -ne 1) { throw 'Expected exactly one mined block' }
         $tip = (Invoke-Cairn $first @('node','status')).tip
         $blockMs.Add((Wait-Nodes @($profiles.Keys) 0 $tip))
-        $workingSet = ($profiles.Values | ForEach-Object { $_.Refresh(); $_.WorkingSet64 } |
-            Measure-Object -Sum).Sum
+        $workingSet = 0L
+        $privateBytes = 0L
+        foreach ($process in $profiles.Values) {
+            $process.Refresh()
+            $workingSet += $process.WorkingSet64
+            $privateBytes += $process.PrivateMemorySize64
+        }
+        $workingSetSamples.Add($workingSet)
+        $privateByteSamples.Add($privateBytes)
         $maxWorkingSet = [math]::Max($maxWorkingSet,[long]$workingSet)
     }
     $workloadTimer.Stop()
@@ -106,6 +115,7 @@ try {
         receiverSpendableGrains=$balance.spendable;historyEntries=$history.entries.Count;
         backupRestored=$true;allProfilesReplayed=$true;workloadSeconds=[math]::Round($workloadTimer.Elapsed.TotalSeconds,2);
         peerRelayPollMs=$sendMs;blockConvergencePollMs=$blockMs;
+        aggregateWorkingSetSamplesBytes=$workingSetSamples;aggregatePrivateMemorySamplesBytes=$privateByteSamples;
         sampledPeakAggregateWorkingSetBytes=$maxWorkingSet;aggregateDatabaseBytes=$endBytes;
         aggregateDatabaseGrowthBytes=($endBytes - $startBytes)} | ConvertTo-Json -Depth 3
 } finally {

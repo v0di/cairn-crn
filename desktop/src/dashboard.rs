@@ -98,7 +98,7 @@ impl Cairn {
             None => (
                 t.purple,
                 Icon::Notice,
-                if self.mining {
+                if self.mining.is_some() {
                     "Mining to your wallet…"
                 } else {
                     "Working…"
@@ -351,6 +351,12 @@ impl Cairn {
     }
 
     fn page(&mut self, ui: &mut Ui, t: Theme) {
+        if self.view != View::Wallet {
+            self.wallet_password_visible = false;
+        }
+        if self.view != View::Send {
+            self.send_password_visible = false;
+        }
         let heading = match self.view {
             View::Send => "Send CRN",
             View::Receive => "Receive CRN",
@@ -371,6 +377,32 @@ impl Cairn {
             },
         ));
         ui.add_space(11.0);
+        if self.view == View::Node
+            && let Some(job) = &self.mining
+        {
+            theme::card(ui, t, |ui| {
+                ui.horizontal(|ui| {
+                    theme::badge(ui, Icon::Reward, t.amber_soft, t.amber);
+                    ui.label(theme::title(
+                        format!("Mining with {}", self.miner.label()),
+                        22.0,
+                    ));
+                });
+                let completed = job.completed();
+                ui.add(
+                    egui::ProgressBar::new(completed as f32 / self.count as f32)
+                        .text(format!("{completed} of {} blocks added", self.count)),
+                );
+                if job.stopping() {
+                    theme::caption(ui, t, "Stopping after the current mining operation…");
+                } else if theme::action(ui, t, "Stop mining", false).clicked() {
+                    job.stop();
+                }
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_millis(250));
+            });
+            return;
+        }
         ui.add_enabled_ui(self.task.is_none(), |ui| match self.view {
             View::Overview => self.overview_page(ui, t),
             View::History => self.history_view(ui),

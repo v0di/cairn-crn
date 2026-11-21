@@ -70,3 +70,10 @@
 1. Use Android-compatible atomic writes for encrypted wallets and pairing credentials. Test successful reconnect, storage failure, and refusal to replace an existing wallet through create or restore.
 2. Run the Rust phone tests and strict lint. Build Android 0.3.5 with `tools/build-android.ps1 -Ndk PATH -Offline`, then run `tools/verify-android.ps1 -Ndk PATH -BundleTool JAR`.
 3. Verify the Android upgrade signer, deliver the update in place, and check a fresh QR pairing over Wi-Fi.
+
+## M39 End-to-end verification and app improvements
+
+1. Rerun the core and wallet suites, three-network checks, peer and recovery scenarios, seeded parser and protocol checks, and isolated resource workloads. Record timings, memory, coverage boundaries and any repaired failures.
+2. Verify masked-by-default password controls on desktop, Android and iOS. Exercise wallet creation, restoration and payment review while keeping passwords local.
+3. Add a desktop mining device selector. Compare the GPU's bounded nonce search against the CPU on the same inputs, validate GPU results on the CPU before submission, and test cancellation and unavailable adapters.
+4. Rebuild and verify distributable artifacts. Update the source review and readiness record with the exact scope established by the checks.

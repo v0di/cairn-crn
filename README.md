@@ -23,6 +23,8 @@ Choose **Create wallet…** to select Regtest, Testnet, or Mainnet, review or ch
 
 In **Node & mining**, use **Browse…** under **Node data folder** to select or create a folder. **Start node** enables phone access on the local network. Use **Connect my phone** to pair an Android or iOS wallet on the same Wi-Fi. **Check connection** checks the selected profile for a running node. Small notifications appear near the bottom and fade automatically. Errors stay visible longer than confirmations. [Phone pairing guide](mobile/README.md)
 
+Desktop wallet password fields include a show and hide button. In **Node & mining**, choose **CPU** or **GPU**, an unlocked wallet's reward address, and up to 100 blocks per job. **Stop mining** stops the job between batches. GPU mode requires graphics compute support. The app verifies every returned nonce on the CPU before ordinary node validation.
+
 See [Linux CLI setup](LINUX.md) for the x86-64 archive. The CLI package runs directly. The desktop build has separate system library requirements.
 
 The desktop refreshes the selected node and unlocked wallet in the background. The phone refreshes the visible wallet or activity tab while in the foreground, and marks stale values when it loses contact with its paired node. Both use green for successful or positive states, red for failures or outgoing activity, and yellow for warnings or unsettled balances. See [Validation](VALIDATION_REPORT.md), [Economics](ECONOMICS.md), and the [release checklist](RELEASE_CHECKLIST.md) for platform and public-operation evidence.

@@ -2,7 +2,7 @@
 
 The release has three distinct gates. Each requires its own evidence.
 
-The Windows x64 CLI and Linux x86-64 CLI candidates have passed their packaged system tests. The Linux results are from an offline Alpine virtual machine. The desktop GUI, real-device mobile and public-network gates are tracked separately. [Validation report](VALIDATION_REPORT.md)
+Windows x64 and Linux x86-64 CLI packages have passed packaged system tests. The Linux results are from an offline Alpine virtual machine. Consult the validation report for results on the current source revision, app builds, physical devices and public operation. [Validation report](VALIDATION_REPORT.md)
 
 ## CLI and node
 

@@ -646,9 +646,12 @@ impl Store {
         write.set_durability(Durability::Immediate)?;
         let (tip, parent, selected, cumulative) = {
             let headers = write.open_table(HEADERS)?;
-            if entry(&headers, &id)?.is_some() {
+            if let Some(existing) = entry(&headers, &id)? {
                 if block.header.height == 0 && raw != encode_block(&self.net.genesis(), &[])? {
                     return Err("corrupt-genesis".into());
+                }
+                if hash(b"storage-body", &[raw]) != existing.body_hash {
+                    return Err("duplicate-block-body".into());
                 }
                 return Ok(Admission {
                     id,

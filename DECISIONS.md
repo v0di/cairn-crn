@@ -20,3 +20,7 @@ The desktop starts locked. Unlocking authenticates the encrypted wallet with its
 ## Android wallet storage
 
 The Android app sandbox prohibits hard links. Pairing credentials are staged with restrictive permissions, synced and atomically renamed over the previous credential. Wallet creation and restore use an atomic no-replace rename on Android, through the safe file API in Rustix 1.1.6. The operation fails if the destination already exists. The filesystem is synced after publication. The stored formats remain compatible with existing wallets. [Android SELinux rules](https://android.googlesource.com/platform/system/sepolicy/+/e6945d00463ba1c55b4cfd560757b28536f6fba1/private/app_neverallows.te#92) [Android syscall list](https://android.googlesource.com/platform/bionic/+/refs/heads/main/libc/SYSCALLS.TXT#175) [Rustix advisory](https://rustsec.org/advisories/RUSTSEC-2026-0486.html)
+
+## Desktop mining
+
+The previous ten-block limit was a desktop picker bound. The desktop now matches the CLI limit of 100 blocks per job and checks for a stop request between bounded batches. SHA-256, network targets, template checks and reward rules follow protocol 1. The wgpu worker reuses fixed-size buffers, validates a known header on setup and verifies a reported nonce with the CPU. The ordinary node submission path still validates the block. [SHA-256 standard](https://csrc.nist.gov/pubs/fips/180-4/upd1/final) [wgpu device API](https://docs.rs/wgpu/30.0.2/wgpu/struct.Device.html)

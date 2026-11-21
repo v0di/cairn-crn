@@ -10,9 +10,11 @@ publish = false
 cairn-rust = { path = ".." }
 eframe = { version = "=0.37.0", default-features = false, features = ["default_fonts", "glow", "wayland", "x11", "accesskit", "clipboard"] }
 hex = "=0.4.3"
+pollster = "=1.0.3"
 qrcode = { version = "=0.14.1", default-features = false }
 rfd = { version = "=0.18.0", default-features = false, features = ["xdg-portal"] }
 serde_json = "=1.0.149"
+wgpu = { version = "=30.0.2", default-features = false, features = ["std", "wgsl", "dx12", "metal", "vulkan"] }
 zeroize = "=1.8.2"
 
 [profile.release]

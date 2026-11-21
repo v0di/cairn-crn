@@ -1,6 +1,6 @@
 # Security
 
-Treat this build as experimental while the Rust cutover is being qualified. Report suspected issues privately to the project maintainer. Include the affected version, commands, network, observable behaviour and a minimal defensive test where useful. Keep private keys, passwords, wallet backups, invitation codes and authentication tokens private.
+Report suspected issues privately to the project maintainer. Include the affected version, commands, network, observable behaviour and a minimal defensive test where useful. Keep private keys, passwords, wallet backups, invitation codes and authentication tokens private. See the [validation report](VALIDATION_REPORT.md) for the verification scope of each build.
 
 For suspected wallet compromise, preserve the encrypted recovery materials and inspect the selected history using a trusted node. Use a fresh machine and an uncompromised key for any recovery transfer. For suspected consensus or database corruption, preserve the old profile and reconcile using an archival replay in a separate directory before sending payments.
 

@@ -349,6 +349,7 @@ fn fork_pruning_corruption_and_format_guard() -> RunResult<()> {
     assert!(Store::open(&path, net, Some(8), DEFAULT_DISK).is_err());
     let mut slow = net.genesis();
     let mut first = None;
+    let mut first_block = None;
     for i in 1..=20 {
         let raw = make_block(
             net,
@@ -359,6 +360,7 @@ fn fork_pruning_corruption_and_format_guard() -> RunResult<()> {
         )?;
         if first.is_none() {
             first = Some(tx_id(Block::decode(&raw)?.txs[0].raw));
+            first_block = Some(raw.clone());
         }
         slow = Block::decode(&raw)?.header;
         archival.add(&raw, GENESIS_TIME + 900)?;
@@ -366,6 +368,21 @@ fn fork_pruning_corruption_and_format_guard() -> RunResult<()> {
     }
     assert_eq!(pruned.status()?["bodyCount"], 9);
     assert!(pruned.proof(&first.ok_or("first-tx")?)?.is_some());
+    let mut repeated = first_block.ok_or("first-block")?;
+    assert!(!pruned.add(&repeated, GENESIS_TIME + 900)?.new);
+    assert!(!archival.add(&repeated, GENESIS_TIME + 900)?.new);
+    *repeated.last_mut().ok_or("encoded-block")? ^= 1;
+    for store in [&pruned, &archival] {
+        let before = store.integrity_digest()?;
+        assert_eq!(
+            store
+                .add(&repeated, GENESIS_TIME + 900)
+                .unwrap_err()
+                .to_string(),
+            "duplicate-block-body"
+        );
+        assert_eq!(store.integrity_digest()?, before);
+    }
     assert!(pruned.export(&area.0.join("invalid-export")).is_err());
     let mut fast = net.genesis();
     let mut selected = false;

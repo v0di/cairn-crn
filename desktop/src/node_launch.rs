@@ -147,6 +147,15 @@ mod tests {
         assert_ne!(address.port(), preferred_port);
         assert_eq!(phone.call("status", json!({}))?["height"], 0);
         assert!(phone.call("shutdown", json!({})).is_err());
+        let reward = cairn_rust::wallet::create(
+            &profile.0.join("test.wallet"),
+            net,
+            b"Disposable mining fixture",
+        )?;
+        let job = crate::mining::Job::default();
+        job.run(&admin, net, &reward, 2, crate::mining::Engine::Cpu)?;
+        assert_eq!(job.completed(), 2);
+        assert_eq!(phone.call("status", json!({}))?["height"], 2);
         Ok(())
     }
 }

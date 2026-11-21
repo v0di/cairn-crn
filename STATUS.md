@@ -78,3 +78,9 @@ The 0.3 Rust candidate includes the node, miner, CLI, desktop wallet, and native
 - Four Rust phone tests passed on serial rerun. Both Android native builds, the JVM tests, strict lint, signature and alignment checks, and Bundletool validation passed. The APK was re-signed with the original development key to permit an in-place upgrade. [Validation](VALIDATION_REPORT.md)
 - The existing Android installation was upgraded from 0.3.4 to 0.3.5 using ADB. Android reported version code 10 afterward.
 - A fresh desktop invitation paired successfully on the physical Android phone over Wi-Fi. Android displayed the node address and the Regtest node registered a new authenticated session.
+
+## M39 End-to-end verification and app improvements
+
+- The baseline core suite passed across consensus, wallet and phone pairing, six-process discovery and recovery, and a shorter higher-work fork.
+- Duplicate block submissions now check the stored byte commitment, including after pruning. Outbound dialing resumes through learned peers from its last position while keeping explicitly configured peers first.
+- Desktop mining adds CPU or GPU selection, an in-app stop control and the CLI's 100-block job limit. Password eyes appear in desktop, Android and iOS wallet forms. Release and hardware checks are tracked in the validation report.

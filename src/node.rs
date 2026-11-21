@@ -443,6 +443,7 @@ pub fn serve(engine: Arc<Engine>, listener: TcpListener, options: PeerOptions) -
     let mut retry_outbound = BTreeMap::new();
     let mut retry_inbound = BTreeMap::new();
     let mut next_dial = Instant::now();
+    let mut last_discovered = None;
     while engine.running() {
         for i in (0..workers.len()).rev() {
             if workers[i].worker.is_finished() {
@@ -486,18 +487,31 @@ pub fn serve(engine: Arc<Engine>, listener: TcpListener, options: PeerOptions) -
             let now = Instant::now();
             retry_outbound.retain(|_, expires| *expires > now);
             retry_inbound.retain(|_, expires| *expires > now);
-            let seeds = options.seeds.iter().copied();
-            let discovered = engine
+            let seeds = options
+                .seeds
+                .iter()
+                .copied()
+                .map(|address| (address, false));
+            let mut discovered = engine
                 .store
                 .peers()?
                 .into_iter()
                 .filter_map(|text| text.parse::<SocketAddr>().ok())
                 .filter(|address| {
                     !options.connect_only && gossipable(*address, options.allow_local)
-                });
-            for address in seeds.chain(discovered) {
+                })
+                .collect::<Vec<_>>();
+            discovered.sort_unstable();
+            let rotate = discovered.partition_point(|address| Some(*address) <= last_discovered);
+            discovered.rotate_left(rotate);
+            for (address, learned) in
+                seeds.chain(discovered.into_iter().map(|address| (address, true)))
+            {
                 if workers.iter().filter(|peer| peer.outbound).count() >= MAX_OUTBOUND {
                     break;
+                }
+                if learned {
+                    last_discovered = Some(address);
                 }
                 let duplicate = address == local
                     || workers.iter().any(|peer| peer.address == address)

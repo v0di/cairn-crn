@@ -43,3 +43,10 @@ The M35 review covered the new `wallet-view` RPC, both mobile view loops, and th
 An emulated Linux run reached the payment recipient before the designated miner. The six-node test now observes both mempools before requesting a block. The Linux fault harness fills an isolated 8 MiB filesystem, checks the real operating-system error from wallet backup and profile initialization, compares the original wallet and chain database hashes, and verifies recovery once space is available. The Desktop export verifies files in a sibling staging directory before making the final project folder visible.
 
 The seeded fuzz harness exercises ordinary signed-input validation against a mature, test-only outpoint. Its independent comparisons require the expected fee for the known signature and reject mutations of authorized bytes. It also checks accepted framed input against its canonical re-encoding. The seed corpus lives in the harness.
+
+## M39 review
+
+- `src/store.rs` uses the original committed body hash when an existing block ID is submitted. The check runs for retained and pruned bodies before reporting a duplicate. The system regression compares state digests before and after rejection.
+- `src/node.rs` keeps configured peers first and advances through stored peers across outbound dial rounds. The existing connection, rate, backoff and address-group limits still apply.
+- Desktop mining uses previewed public reward addresses and bounded template and submission calls. The wgpu worker gets a header prefix, nonce range and target. It has no access to wallet credentials or a signing API. Driver computation and shader translation are dependency boundaries. CPU rehashing and independent full-node validation gate submission.
+- Password views use masked defaults, accessible eye labels, and visibility resets on app or window changes. Android clears the dialog field at dismissal and gives the dialog the same screenshot protection as the wallet activity. The iOS creation, payment and recovery sheets clear password state on dismissal.

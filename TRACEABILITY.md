@@ -24,3 +24,6 @@
 | Signed-spend and framed-wire fuzzing | `examples/fuzz.rs` | The profile-backed mode mutates a valid spend, a block, framed wire messages and an invitation, using a signed-spend approval oracle and a canonical framing comparison. |
 | Storage version transition | `tools/test-profile-migration.ps1`, `chain import`, `STORAGE.md` | Previous Rust format rejection, verified archive import and restored balance and history. |
 | CI, review, licences and release | `.github/workflows/ci.yml`, `tools`, `REVIEW.md` | Exact Windows runs and advisory records in `evidence/`. Other OS workflows are supplied. |
+| Bounded desktop mining and GPU result verification | `desktop/src/mining.rs`, `desktop/src/sha256.wgsl` | Static shader checks, nonce and cancellation tests, a hardware parity and timing test, and isolated node submission. |
+| Password visibility | Desktop, Android and iOS wallet forms | Masked and revealed text rendering and remasking on desktop focus loss. Android packages and iOS build coverage are recorded in the validation report. |
+| Duplicate block bodies after pruning | `src/store.rs` | `fork_pruning_corruption_and_format_guard` checks both storage modes, a genuine repeat and unchanged state after a mismatched body. |

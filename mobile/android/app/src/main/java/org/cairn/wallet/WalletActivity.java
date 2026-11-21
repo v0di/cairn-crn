@@ -91,6 +91,7 @@ public final class WalletActivity extends AppCompatActivity {
   private Typeface regular;
   private Typeface semibold;
   private Palette palette;
+  private AlertDialog passwordDialog;
   private ActivityResultLauncher<Intent> scanner;
   private ActivityResultLauncher<String> permission;
   private ActivityResultLauncher<String> restoreFile;
@@ -212,6 +213,7 @@ public final class WalletActivity extends AppCompatActivity {
     foreground = false;
     revision++;
     main.removeCallbacks(refresh);
+    if (passwordDialog != null) passwordDialog.dismiss();
     super.onPause();
   }
 
@@ -518,11 +520,18 @@ public final class WalletActivity extends AppCompatActivity {
       addBlock(body, values, 10);
     }
     LinearLayout node = card();
-    node.addView(sectionTitle(Mark.NODE, "Your node"));
     boolean paired = !wallet.isNull("endpoint");
-    TextView state = text(!paired ? "No node paired" : stale ? "Node unavailable" : "Node paired",
-        15, paired && !stale ? palette.green() : palette.amber(), true);
-    node.addView(state);
+    LinearLayout connectionHeading = row();
+    connectionHeading.addView(sectionTitle(Mark.NODE, "Your node"),
+        new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+    boolean connected = paired && !stale;
+    TextView state = text(connected ? "Paired" : stale ? "Unavailable" : "Unpaired",
+        13, connected ? palette.green() : palette.amber(), true);
+    state.setPadding(dp(10), dp(6), dp(10), dp(6));
+    state.setBackground(WalletStyle.surface(connected ? palette.positiveBg() : palette.warningBg(),
+        0, dp(12), 0));
+    connectionHeading.addView(state);
+    node.addView(connectionHeading);
     if (paired) {
       node.addView(text(wallet.optString("endpoint"), 14, palette.muted(), false));
       addBlock(node, action("Refresh balance", false, () -> work(() -> call(command("balance"), EMPTY),
@@ -797,7 +806,36 @@ public final class WalletActivity extends AppCompatActivity {
 
   private void enterPassword(String title, Consumer<byte[]> accept) {
     EditText field = entry("Wallet password", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-    AlertDialog dialog = new AlertDialog.Builder(this).setTitle(title).setView(field)
+    field.setSingleLine(true);
+    field.setLongClickable(false);
+    field.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(1024)});
+    LinearLayout passwordRow = row();
+    passwordRow.setPadding(dp(20), dp(14), dp(20), dp(8));
+    passwordRow.addView(field, new LinearLayout.LayoutParams(0, dp(52), 1));
+    FrameLayout visibility = new FrameLayout(this);
+    visibility.setContentDescription("Show password");
+    visibility.setFocusable(true);
+    visibility.setBackground(WalletStyle.control(palette.soft(), 0, palette.purple(), dp(12), 0));
+    View hiddenEye = new WalletStyle.Illustration(this, Mark.HIDDEN, palette.purple(), 0);
+    View visibleEye = new WalletStyle.Illustration(this, Mark.EYE, palette.purple(), 0);
+    FrameLayout.LayoutParams glyph = new FrameLayout.LayoutParams(dp(23), dp(23), Gravity.CENTER);
+    visibility.addView(hiddenEye, glyph);
+    visibility.addView(visibleEye, new FrameLayout.LayoutParams(dp(23), dp(23), Gravity.CENTER));
+    visibleEye.setVisibility(View.INVISIBLE);
+    LinearLayout.LayoutParams eyePlacement = new LinearLayout.LayoutParams(dp(50), dp(50));
+    eyePlacement.leftMargin = dp(8);
+    passwordRow.addView(visibility, eyePlacement);
+    field.setTransformationMethod(android.text.method.PasswordTransformationMethod.getInstance());
+    visibility.setOnClickListener(view -> {
+      boolean reveal = field.getTransformationMethod() instanceof android.text.method.PasswordTransformationMethod;
+      int selection = field.getSelectionEnd();
+      field.setTransformationMethod(reveal ? null : android.text.method.PasswordTransformationMethod.getInstance());
+      field.setSelection(selection < 0 ? field.length() : Math.min(selection, field.length()));
+      hiddenEye.setVisibility(reveal ? View.INVISIBLE : View.VISIBLE);
+      visibleEye.setVisibility(reveal ? View.VISIBLE : View.INVISIBLE);
+      visibility.setContentDescription(reveal ? "Hide password" : "Show password");
+    });
+    AlertDialog dialog = new AlertDialog.Builder(this).setTitle(title).setView(passwordRow)
         .setNegativeButton("Cancel", (d, ignored) -> clearPassword(field))
         .setPositiveButton("Continue", (d, ignored) -> {
           if (busy) { clearPassword(field); return; }
@@ -811,7 +849,12 @@ public final class WalletActivity extends AppCompatActivity {
           if (encoded.hasArray()) Arrays.fill(encoded.array(), (byte) 0);
           accept.accept(bytes);
         }).create();
-    dialog.setOnCancelListener(ignored -> clearPassword(field));
+    dialog.setOnDismissListener(ignored -> {
+      clearPassword(field);
+      if (passwordDialog == dialog) passwordDialog = null;
+    });
+    if (dialog.getWindow() != null) dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+    passwordDialog = dialog;
     dialog.show();
   }
 

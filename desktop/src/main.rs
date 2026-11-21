@@ -4,6 +4,7 @@
 mod create_wallet;
 mod dashboard;
 mod files;
+mod mining;
 mod node_launch;
 mod saved_wallets;
 mod theme;
@@ -11,7 +12,10 @@ mod theme;
 use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::mpsc::{self, Receiver},
+    sync::{
+        Arc,
+        mpsc::{self, Receiver},
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -182,7 +186,9 @@ struct Cairn {
     profile: PathField,
     root: PathBuf,
     wallet_password: String,
+    wallet_password_visible: bool,
     send_password: String,
+    send_password_visible: bool,
     destination: String,
     amount: String,
     fee: String,
@@ -210,7 +216,8 @@ struct Cairn {
     prune: String,
     disk: String,
     count: u32,
-    mining: bool,
+    miner: mining::Engine,
+    mining: Option<Arc<mining::Job>>,
 }
 
 fn profile_root() -> PathBuf {
@@ -332,7 +339,9 @@ impl Cairn {
             profile: PathField::default(),
             root,
             wallet_password: String::new(),
+            wallet_password_visible: false,
             send_password: String::new(),
+            send_password_visible: false,
             destination: String::new(),
             amount: String::new(),
             fee: "1000".into(),
@@ -360,7 +369,8 @@ impl Cairn {
             prune: String::new(),
             disk: String::new(),
             count: 1,
-            mining: false,
+            miner: mining::Engine::default(),
+            mining: None,
         };
         app.select_network();
         app
@@ -400,6 +410,8 @@ impl Cairn {
         self.pending = None;
         self.wallet_password.zeroize();
         self.send_password.zeroize();
+        self.wallet_password_visible = false;
+        self.send_password_visible = false;
         self.destination.clear();
         self.amount.clear();
     }
@@ -414,6 +426,7 @@ impl Cairn {
     }
     fn begin_wallet_creation(&mut self) {
         self.wallet_password.zeroize();
+        self.wallet_password_visible = false;
         self.creation = Some(NewWallet::new(&self.root, self.network));
     }
     fn use_overview(&mut self, overview: Overview) {
@@ -482,7 +495,7 @@ impl Cairn {
             }
         };
         self.task = None;
-        self.mining = false;
+        self.mining = None;
         self.next_refresh = match &result {
             Ok(Update::Overview(..) | Update::WalletUnlocked(..) | Update::History(..)) => {
                 Instant::now() + Duration::from_secs(4)
@@ -642,6 +655,7 @@ impl Cairn {
             Picker::RestoreBackup => {
                 let (net, directory, file) = self.paths();
                 let settings = self.wallet_settings();
+                self.wallet_password_visible = false;
                 let password =
                     Zeroizing::new(std::mem::take(&mut self.wallet_password).into_bytes());
                 self.start(ctx, move || {
@@ -686,6 +700,7 @@ impl Cairn {
         }
         let (net, directory, file) = self.paths();
         let settings = self.wallet_settings();
+        self.wallet_password_visible = false;
         let password = Zeroizing::new(std::mem::take(&mut self.wallet_password).into_bytes());
         self.clear_wallet_view();
         self.start(ctx, move || {
@@ -794,7 +809,13 @@ impl Cairn {
                 });
                 return;
             }
-            let password = password_field(ui, &mut self.wallet_password, "Wallet password");
+            let password = password_field(
+                ui,
+                t,
+                &mut self.wallet_password,
+                &mut self.wallet_password_visible,
+                "Wallet password",
+            );
             if std::mem::take(&mut self.focus_wallet_password) {
                 password.request_focus();
             }
@@ -883,11 +904,18 @@ impl Cairn {
                 );
                 ui.label(theme::title("Recipient address", 15.0));
                 theme::readonly(ui, &p.destination);
-                password_field(ui, &mut self.send_password, "Wallet password");
+                password_field(
+                    ui,
+                    t,
+                    &mut self.send_password,
+                    &mut self.send_password_visible,
+                    "Wallet password",
+                );
                 ui.add_space(5.0);
                 ui.horizontal_wrapped(|ui| {
                     if theme::action(ui, t, "Sign and broadcast", true).clicked() {
                         let p = self.pending.take().expect("prepared transfer");
+                        self.send_password_visible = false;
                         let password =
                             Zeroizing::new(std::mem::take(&mut self.send_password).into_bytes());
                         self.start(&ctx, move || {
@@ -915,6 +943,7 @@ impl Cairn {
                     if theme::action(ui, t, "Cancel", false).clicked() {
                         self.pending = None;
                         self.send_password.zeroize();
+                        self.send_password_visible = false;
                     }
                 });
             } else {
@@ -1149,50 +1178,57 @@ impl Cairn {
             ui.add_space(5.0);
             ui.label(theme::title("Reward address", 15.0));
             theme::readonly(ui, &self.address);
-            ui.add_space(4.0);
+            ui.add_space(8.0);
             ui.horizontal_wrapped(|ui| {
-                ui.label(theme::title("Blocks to mine", 15.0));
-                egui::ComboBox::from_id_salt("mining_count")
-                    .width(62.0)
-                    .selected_text(self.count.to_string())
-                    .show_ui(ui, |ui| {
-                        for count in 1..=10 {
-                            ui.selectable_value(&mut self.count, count, count.to_string());
-                        }
-                    });
+                ui.label(theme::title("Mining device", 15.0));
+                for engine in [mining::Engine::Cpu, mining::Engine::Gpu] {
+                    ui.selectable_value(&mut self.miner, engine, engine.label());
+                }
+                ui.separator();
+                let label = ui.label(theme::title("Blocks", 15.0));
+                ui.add(egui::DragValue::new(&mut self.count).range(1..=mining::MAX_BLOCKS))
+                    .labelled_by(label.id);
             });
             theme::caption(
                 ui,
                 t,
-                "Mining uses your CPU. New rewards must mature before you can spend them.",
+                if self.miner == mining::Engine::Gpu {
+                    "GPU mining requires a compatible graphics driver. Cairn verifies each result on the CPU."
+                } else {
+                    "CPU mining works without a dedicated graphics device."
+                },
+            );
+            theme::caption(
+                ui,
+                t,
+                "New mining rewards must mature before you can spend them.",
             );
             ui.add_space(6.0);
             let unit = if self.count == 1 { "block" } else { "blocks" };
             if theme::action(ui, t, &format!("Mine {} {unit}", self.count), true).clicked() {
                 let (net, dir, file) = self.paths();
-                let count = self.count.to_string();
+                let count = self.count;
+                let engine = self.miner;
                 let reward_address = self.address.clone();
-                self.mining = true;
+                let job = Arc::new(mining::Job::default());
+                self.mining = Some(job.clone());
                 self.start(&ctx, move || {
                     check_open_wallet(&file, net, &reward_address)?;
-                    let output = process()?
-                        .args(["mine", "work", "--network", net.name(), "--dir"])
-                        .arg(dir)
-                        .args(["--address", &reward_address, "--count", &count])
-                        .output()?;
-                    if !output.status.success() {
-                        return Err(String::from_utf8_lossy(&output.stderr).into_owned().into());
-                    }
-                    let data: Value = serde_json::from_slice(&output.stdout)?;
-                    let approved = data["mined"].as_array().map_or(0, |rows| {
-                        rows.iter().filter(|row| row["selected"] == true).count()
-                    });
-                    let notice = match approved {
-                        0 => Notice::Warning("No blocks were added to the selected chain.".into()),
-                        1 => Notice::Success("1 block added to the selected chain.".into()),
-                        count => {
-                            Notice::Success(format!("{count} blocks added to the selected chain."))
+                    let endpoint = Endpoint::for_profile(&dir, net)?;
+                    let result = job.run(&endpoint, net, &reward_address, count, engine);
+                    let completed = job.completed();
+                    let blocks = if completed == 1 { "block" } else { "blocks" };
+                    let notice = match result {
+                        Err(error) if completed > 0 => Notice::Error(format!(
+                            "Mining stopped after {completed} {blocks}. {error}"
+                        )),
+                        Err(error) => return Err(error),
+                        Ok(()) if job.stopping() => {
+                            Notice::Info(format!("Mining stopped. {completed} {blocks} added."))
                         }
+                        Ok(()) => Notice::Success(format!(
+                            "{completed} {blocks} added to the selected chain."
+                        )),
                     };
                     Ok(Update::Notice(notice))
                 });
@@ -1324,6 +1360,9 @@ impl Drop for Cairn {
     fn drop(&mut self) {
         self.wallet_password.zeroize();
         self.send_password.zeroize();
+        if let Some(job) = &self.mining {
+            job.stop();
+        }
     }
 }
 
@@ -1401,17 +1440,38 @@ fn draw_address_code(ui: &mut Ui, code: &QrCode, max_width: f32, label: &str) {
     }
 }
 
-fn password_field(ui: &mut Ui, password: &mut String, title: &str) -> egui::Response {
+fn password_field(
+    ui: &mut Ui,
+    t: Theme,
+    password: &mut String,
+    visible: &mut bool,
+    title: &str,
+) -> egui::Response {
+    if !ui.input(|input| input.focused) {
+        *visible = false;
+    }
     let label = ui.label(theme::title(title, 15.0));
-    let mut edit = egui::TextEdit::singleline(password)
-        .password(true)
-        .char_limit(1024)
-        .desired_width(f32::INFINITY)
-        .min_size(egui::vec2(0.0, 35.0))
-        .show(ui);
-    edit.state.clear_undoer();
-    edit.state.store(ui.ctx(), edit.response.id);
-    egui::Response::clone(&edit.response).labelled_by(label.id)
+    ui.horizontal(|ui| {
+        let width = (ui.available_width() - 38.0 - ui.spacing().item_spacing.x).max(30.0);
+        let mut edit = egui::TextEdit::singleline(password)
+            .password(!*visible)
+            .char_limit(1024)
+            .desired_width(width)
+            .min_size(egui::vec2(0.0, 35.0))
+            .show(ui);
+        edit.state.clear_undoer();
+        edit.state.store(ui.ctx(), edit.response.id);
+        let (icon, action) = if *visible {
+            (Icon::Eye, "Hide password")
+        } else {
+            (Icon::EyeOff, "Show password")
+        };
+        if theme::control(ui, t, icon, action).clicked() {
+            *visible = !*visible;
+        }
+        edit.response.labelled_by(label.id)
+    })
+    .inner
 }
 
 #[cfg(test)]
@@ -1444,6 +1504,53 @@ mod tests {
             ..Default::default()
         };
         ctx.run_ui(input, |ui| app.render(ui))
+    }
+
+    #[test]
+    fn password_reveal_is_local_and_resets_on_window_focus_loss() {
+        fn contains_clear_text(output: &egui::FullOutput, secret: &str) -> bool {
+            fn matches(shape: &egui::Shape, secret: &str) -> bool {
+                match shape {
+                    egui::Shape::Text(text) => text.galley.text() == secret,
+                    egui::Shape::Vec(shapes) => shapes.iter().any(|shape| matches(shape, secret)),
+                    _ => false,
+                }
+            }
+            output
+                .shapes
+                .iter()
+                .any(|shape| matches(&shape.shape, secret))
+        }
+
+        let ctx = egui::Context::default();
+        let secret = "Display test only";
+        let mut value = String::from(secret);
+        let mut visible = false;
+        let mut render = |visible: &mut bool, focused| {
+            ctx.run_ui(
+                egui::RawInput {
+                    focused,
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        password_field(
+                            ui,
+                            Theme::new(false),
+                            &mut value,
+                            visible,
+                            "Wallet password",
+                        );
+                    });
+                },
+            )
+        };
+        assert!(!contains_clear_text(&render(&mut visible, true), secret));
+        visible = true;
+        assert!(contains_clear_text(&render(&mut visible, true), secret));
+        assert!(!contains_clear_text(&render(&mut visible, false), secret));
+        assert!(!visible);
+        assert_eq!(value, secret);
     }
 
     #[test]

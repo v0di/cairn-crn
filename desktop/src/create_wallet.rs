@@ -15,6 +15,8 @@ pub(super) struct NewWallet {
     pub error: String,
     pub(super) password: Zeroizing<String>,
     pub(super) confirmation: Zeroizing<String>,
+    password_visible: bool,
+    confirmation_visible: bool,
 }
 
 impl NewWallet {
@@ -27,6 +29,8 @@ impl NewWallet {
             error: String::new(),
             password: Zeroizing::default(),
             confirmation: Zeroizing::default(),
+            password_visible: false,
+            confirmation_visible: false,
         }
     }
 }
@@ -83,6 +87,8 @@ impl Cairn {
                             .path
                             .set(suggested_path(&self.root, creation.network));
                         creation.error.clear();
+                        creation.password_visible = false;
+                        creation.confirmation_visible = false;
                     }
                     creation.path.show(
                         ui,
@@ -91,8 +97,20 @@ impl Cairn {
                         "Choose a location",
                     );
                     browse = theme::action(ui, t, "Choose location…", false).clicked();
-                    password_field(ui, &mut creation.password, "New password");
-                    password_field(ui, &mut creation.confirmation, "Confirm password");
+                    password_field(
+                        ui,
+                        t,
+                        &mut creation.password,
+                        &mut creation.password_visible,
+                        "New password",
+                    );
+                    password_field(
+                        ui,
+                        t,
+                        &mut creation.confirmation,
+                        &mut creation.confirmation_visible,
+                        "Confirm password",
+                    );
                     if !creation.error.is_empty() {
                         ui.label(theme::title(&creation.error, 14.0).color(t.error));
                     }
