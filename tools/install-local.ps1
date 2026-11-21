@@ -97,7 +97,7 @@ foreach ($release in @('cairn-windows-x64','cairn-wallet-windows-x64','Cairn-And
     Add-File (Get-Item -LiteralPath $sums)
     $releases += $release
 }
-foreach ($archiveName in @('Cairn-iOS-0.3.3-source.zip','cairn-linux-x64.tar.gz')) {
+foreach ($archiveName in @('Cairn-iOS-0.3.6-source.zip','cairn-linux-x64.tar.gz')) {
     $archive = Join-Path $root "dist/$archiveName"
     if (!(Test-Path -LiteralPath "$archive.sha256" -PathType Leaf)) { throw "Release archive missing: $archiveName" }
     $digest = (Get-Content -LiteralPath "$archive.sha256" -Raw).Trim().Split(' ')[0]

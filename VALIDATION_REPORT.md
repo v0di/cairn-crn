@@ -1,4 +1,10 @@
-# Rust candidate validation
+# Cairn validation
+
+## M39 project verification and app improvements
+
+- On Windows x64 build 26200, the baseline Rust suite passed 14 tests on an Intel Core i5-8265U with 4 cores, 8 threads and 19.9 GiB visible RAM. The test suite exercises canonical encoding and signatures, issuance and rollback against an independent outpoint model, TLS pairing and wallet recovery, corrupted and pruned storage, six-process discovery and recovery, and fork convergence by cumulative work.
+- The Windows desktop inventory checked 240 locked Rust packages and the ARM64 Android inventory checked 111. Both found zero OSV matches. These are checks of the selected Rust graphs and the advisory database at the time of execution. [Windows desktop inventory](evidence/m39-desktop-dependencies.json) [Android Rust inventory](evidence/m39-android-rust-dependencies.json)
+- The Windows host reported all three firewall profiles enabled with inbound blocking by default, and Defender enabled with real-time protection and same-day signatures. The display drivers were older than vendor packages supporting those GPUs. The host inspection covered these settings and versions. [Intel UHD 620 driver](https://www.intel.com/content/www/us/en/download/776137/intel-7th-10th-gen-processor-graphics-windows.html) [NVIDIA MX110 security driver](https://www.nvidia.com/en-us/drivers/details/280053/)
 
 ## M38, Android pairing storage
 

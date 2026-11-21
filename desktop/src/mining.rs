@@ -22,6 +22,7 @@ const GROUP: u32 = 64;
 const DOMAIN: &[u8; 14] = b"CAIRN/1/block\0";
 const WORK_WORDS: usize = 43;
 pub(super) const MAX_BLOCKS: u32 = 100;
+const _: () = assert!(DOMAIN.len() + HEADER_BYTES == 136);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum Engine {
@@ -306,7 +307,7 @@ fn work_bytes(header: &Header, count: u32) -> [u8; WORK_WORDS * 4] {
     bytes[168..].copy_from_slice(&count.to_be_bytes());
     // GPU buffers hold little-endian u32 values. SHA-256 interprets each
     // four-byte word of the network encoding as a big-endian integer.
-    for word in bytes.chunks_exact_mut(4) {
+    for word in bytes.as_chunks_mut::<4>().0 {
         word.reverse();
     }
     bytes

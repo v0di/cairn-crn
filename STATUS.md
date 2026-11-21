@@ -1,6 +1,6 @@
 # Rust cutover status
 
-The 0.3 Rust candidate includes the node, miner, CLI, desktop wallet, and native Android and iOS wallet source. Rust owns consensus, storage, networking, signing, pairing, and the logic shared by the phone apps. Android and iOS use native platform bindings for their UI and camera. There is no JavaScript in the candidate. Existing installations and profiles are preserved for verified migration.
+The Cairn Rust implementation includes the node, miner, CLI, desktop wallet, and native Android and iOS wallet source. Rust owns consensus, storage, networking, signing, pairing, and the logic shared by the phone apps. Android and iOS use native platform bindings for their UI and camera. Existing installations and profiles are preserved for verified migration.
 
 - The storage-format 2 upgrade indexes wallet history atomically with UTXOs and the selected chain. A format 1 profile migrates by validated archival export and import to a new directory. The wallet key envelope is unchanged. The migration test replayed the new profile, recovered the same address and checked its balance and chain history.
 - The Windows 13-case core suite exercised six-process Regtest recovery, shorter higher-work partition recovery, history after pruning and reorganisation, transfer signing, and TLS phone pairing. The independent phone bridge test, two desktop tests and 30-second parser campaign passed.
@@ -55,7 +55,7 @@ The 0.3 Rust candidate includes the node, miner, CLI, desktop wallet, and native
 - Preserved protocol 1 monetary parameters. See [Economics](ECONOMICS.md) for the independent cap calculation, alternative schedule and launch evidence needed.
 - The exported Desktop project is named `cairn`. It contains the verified Windows CLI and GUI, Linux CLI archive, Android test APK and unsigned bundle, iOS source, supporting documents and checksums. The existing private GitHub main branch carries the Rust source and validation fixes.
 - The final packaged Windows system rerun and all 13 packaged Linux integration cases passed. Five nodes completed 24 transfers and replayed their independent profiles. The full-filesystem fault test preserved the existing encrypted wallet and chain database.
-- Android device installation remains blocked until a physical phone is visible to ADB. Archived local project copies and their profiles remain in place pending an exact removal plan and confirmation. The Windows host test does not qualify public operation, store signing or physical-device workflows.
+- The M35 run had no physical Android device available. Later device installation and pairing results appear under M38.
 - The Gradle 8.14.8 rebuild passed strict lint and packaging. The APK and AAB matched the Desktop copies byte for byte using the verified staged Rust libraries.
 - All nine hosted jobs passed for source revision `45db4fc`, covering Windows, Linux and macOS core and desktop tests, the Linux package, Android packaging, and an unsigned iOS simulator build. [CI](https://github.com/v0di/cairn-crn/actions/runs/44809842070)
 

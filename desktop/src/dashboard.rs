@@ -351,10 +351,10 @@ impl Cairn {
     }
 
     fn page(&mut self, ui: &mut Ui, t: Theme) {
-        if self.view != View::Wallet {
+        if self.view != View::Wallet || self.wallet_picker || self.creation.is_some() {
             self.wallet_password_visible = false;
         }
-        if self.view != View::Send {
+        if self.view != View::Send || self.wallet_picker || self.creation.is_some() {
             self.send_password_visible = false;
         }
         let heading = match self.view {

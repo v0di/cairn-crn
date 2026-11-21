@@ -1,6 +1,6 @@
 # Rust source review
 
-The author reviewed the Rust candidate and recorded the following concerns and scope. The results apply to this source tree.
+This review records the inspected code paths, findings and scope for the Rust implementation.
 
 | Areas | Review |
 | --- | --- |
