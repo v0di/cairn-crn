@@ -1469,7 +1469,7 @@ fn password_field(
         if theme::control(ui, t, icon, action).clicked() {
             *visible = !*visible;
         }
-        edit.response.labelled_by(label.id)
+        egui::Response::clone(&edit.response).labelled_by(label.id)
     })
     .inner
 }
