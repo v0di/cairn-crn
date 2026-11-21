@@ -92,3 +92,4 @@ The Cairn Rust implementation includes the node, miner, CLI, desktop wallet, and
 
 - Transfer review checks additional UTXO pages as needed and keeps the largest 128 eligible outputs seen. It excludes node and local wallet reservations before selection and distinguishes an actual shortfall from the single-transaction input limit.
 - The desktop redesign uses square cards, stronger status colors, reflowing navigation and transaction cards with block height, confirmations and copyable transaction IDs. The funding explanation stays next to the payment form and follows balance privacy.
+- Windows passed 15 core tests, 17 regular desktop tests, the separate GPU and live desktop-node tests, and strict lint. The rebuilt wallet was checked in both themes in a real window, and the new package was copied to the Desktop project with 729 verified payload files.

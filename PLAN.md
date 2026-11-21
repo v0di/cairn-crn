@@ -77,3 +77,9 @@
 2. Verify masked-by-default password controls on desktop, Android and iOS. Exercise wallet creation, restoration and payment review while keeping passwords local.
 3. Add a desktop mining device selector. Compare the GPU's bounded nonce search against the CPU on the same inputs, validate GPU results on the CPU before submission, and test cancellation and unavailable adapters.
 4. Rebuild and verify distributable artifacts. Update the source review and readiness record with the exact scope established by the checks.
+
+## Desktop wallet and fragmented balances
+
+1. Exercise a wallet with more than 128 mature output records over local RPC. Compare a true shortfall, a payment above the single-transaction limit and a successful payment that uses a later page after reservations.
+2. Render Activity and Send in light and dark mode at narrow and desktop widths. Check hidden balances and the funding guidance.
+3. Run the desktop suite, loopback pairing and mining checks, and strict lint. Verify the current Windows package against its checksum manifest before copying it to the Desktop project.
