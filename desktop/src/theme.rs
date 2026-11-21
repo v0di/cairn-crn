@@ -18,10 +18,14 @@ pub struct Theme {
     pub primary: Color32,
     pub primary_hover: Color32,
     pub soft: Color32,
+    pub blue: Color32,
+    pub blue_soft: Color32,
     pub green: Color32,
+    pub green_soft: Color32,
     pub amber: Color32,
     pub amber_soft: Color32,
     pub error: Color32,
+    pub error_soft: Color32,
 }
 
 const fn rgb(hex: u32) -> Color32 {
@@ -33,38 +37,46 @@ impl Theme {
         if dark {
             Self {
                 dark,
-                canvas: rgb(0x15141e),
-                surface: rgb(0x201e2b),
-                inset: rgb(0x191723),
-                line: rgb(0x3a3549),
-                text: rgb(0xf3eff8),
-                muted: rgb(0xb6aec6),
-                purple: rgb(0xc1aaff),
-                primary: rgb(0x7353d3),
-                primary_hover: rgb(0x6746c6),
-                soft: rgb(0x352a4e),
-                green: rgb(0x90d5b6),
-                amber: rgb(0xead098),
-                amber_soft: rgb(0x3d3127),
-                error: rgb(0xffb4b4),
+                canvas: rgb(0x10141d),
+                surface: rgb(0x191f2c),
+                inset: rgb(0x121824),
+                line: rgb(0x343e53),
+                text: rgb(0xf1f4fc),
+                muted: rgb(0xaebad0),
+                purple: rgb(0xbcbbff),
+                primary: rgb(0x5549cb),
+                primary_hover: rgb(0x6254d5),
+                soft: rgb(0x2c2b51),
+                blue: rgb(0x90ccff),
+                blue_soft: rgb(0x203752),
+                green: rgb(0x75e0bc),
+                green_soft: rgb(0x1a3836),
+                amber: rgb(0xffd48c),
+                amber_soft: rgb(0x3e3024),
+                error: rgb(0xffaabd),
+                error_soft: rgb(0x422a3b),
             }
         } else {
             Self {
                 dark,
-                canvas: rgb(0xf7f8fb),
+                canvas: rgb(0xeef2f8),
                 surface: Color32::WHITE,
-                inset: rgb(0xf8f6fb),
-                line: rgb(0xe7e3ef),
-                text: rgb(0x242436),
-                muted: rgb(0x686578),
-                purple: rgb(0x5e3eb4),
-                primary: rgb(0x6b49ce),
-                primary_hover: rgb(0x5836b8),
-                soft: rgb(0xf0ebfb),
-                green: rgb(0x226b58),
-                amber: rgb(0x865517),
-                amber_soft: rgb(0xfff4de),
-                error: rgb(0x9b3746),
+                inset: rgb(0xf3f6fc),
+                line: rgb(0xd5ddec),
+                text: rgb(0x1a2336),
+                muted: rgb(0x505f77),
+                purple: rgb(0x4737a9),
+                primary: rgb(0x5142c2),
+                primary_hover: rgb(0x42339f),
+                soft: rgb(0xeeecff),
+                blue: rgb(0x1e5899),
+                blue_soft: rgb(0xe9f3ff),
+                green: rgb(0x126853),
+                green_soft: rgb(0xe4f5ed),
+                amber: rgb(0x805014),
+                amber_soft: rgb(0xfff2da),
+                error: rgb(0xa12d4b),
+                error_soft: rgb(0xffedf2),
             }
         }
     }
@@ -91,6 +103,8 @@ impl Theme {
         };
         visuals.panel_fill = self.canvas;
         visuals.window_fill = self.surface;
+        visuals.window_corner_radius = 0.into();
+        visuals.menu_corner_radius = 0.into();
         visuals.extreme_bg_color = self.inset;
         visuals.faint_bg_color = self.inset;
         visuals.hyperlink_color = self.purple;
@@ -112,7 +126,7 @@ impl Theme {
             &mut widgets.hovered,
             &mut widgets.active,
         ] {
-            state.corner_radius = 8.into();
+            state.corner_radius = 0.into();
             state.expansion = 0.0;
             state.fg_stroke.color = self.text;
         }
@@ -125,8 +139,7 @@ impl Theme {
         Frame::new()
             .fill(self.surface)
             .stroke(Stroke::new(1.0, self.line))
-            .corner_radius(14)
-            .inner_margin(Margin::same(20))
+            .inner_margin(Margin::same(16))
     }
 }
 
@@ -171,14 +184,24 @@ pub fn caption(ui: &mut Ui, t: Theme, text: impl Into<String>) {
 }
 
 pub fn card<R>(ui: &mut Ui, t: Theme, body: impl FnOnce(&mut Ui) -> R) -> R {
-    let frame = t.panel();
+    framed(ui, t.panel(), body).inner
+}
+
+pub fn accent_card(ui: &mut Ui, t: Theme, ink: Color32, fill: Color32, body: impl FnOnce(&mut Ui)) {
+    let rect = framed(ui, t.panel().fill(fill), body).response.rect;
+    let bar = Rect::from_min_size(
+        rect.left_top() + vec2(1.0, 1.0),
+        vec2(3.0, rect.height() - 2.0),
+    );
+    ui.painter().rect_filled(bar, 0, ink);
+}
+
+fn framed<R>(ui: &mut Ui, frame: Frame, body: impl FnOnce(&mut Ui) -> R) -> egui::InnerResponse<R> {
     let width = ui.available_width() - frame.total_margin().sum().x;
-    frame
-        .show(ui, |ui| {
-            ui.set_width(width.max(0.0));
-            body(ui)
-        })
-        .inner
+    frame.show(ui, |ui| {
+        ui.set_width(width.max(0.0));
+        body(ui)
+    })
 }
 
 pub fn column(ui: &mut Ui, width: f32, body: impl FnOnce(&mut Ui)) {
@@ -211,7 +234,7 @@ pub fn action(ui: &mut Ui, t: Theme, label: &str, primary: bool) -> Response {
         } else {
             title(label, 15.0).color(t.purple)
         };
-        ui.add(egui::Button::new(text).corner_radius(8))
+        ui.add(egui::Button::new(text).corner_radius(0))
             .on_hover_cursor(egui::CursorIcon::PointingHand)
     })
     .inner
@@ -421,7 +444,7 @@ pub fn draw_icon(painter: &Painter, center: Pos2, size: f32, icon: Icon, color: 
 
 pub fn badge(ui: &mut Ui, icon: Icon, background: Color32, foreground: Color32) {
     let (r, _) = ui.allocate_exact_size(vec2(38.0, 38.0), egui::Sense::hover());
-    ui.painter().rect_filled(r, 10, background);
+    ui.painter().rect_filled(r, 0, background);
     draw_icon(ui.painter(), r.center(), 19.0, icon, foreground);
 }
 
@@ -441,7 +464,7 @@ pub fn control(ui: &mut Ui, t: Theme, icon: Icon, label: &str) -> Response {
         t.line
     };
     ui.painter()
-        .rect(r, 9, fill, Stroke::new(1.0, border), StrokeKind::Inside);
+        .rect(r, 0, fill, Stroke::new(1.0, border), StrokeKind::Inside);
     let ink = if ui.is_enabled() { t.text } else { t.muted };
     draw_icon(ui.painter(), r.center(), 18.0, icon, ink);
     response
@@ -474,12 +497,12 @@ pub fn wallet_control(ui: &mut Ui, t: Theme, detail: Option<&str>) -> Response {
         t.surface
     };
     let painter = ui.painter();
-    painter.rect(rect, 9, bg, Stroke::new(1.0, stroke), StrokeKind::Inside);
+    painter.rect(rect, 0, bg, Stroke::new(1.0, stroke), StrokeKind::Inside);
     let center_y = rect.center().y;
     let badge_center = pos2(rect.left() + 22.0, center_y);
     painter.rect_filled(
         Rect::from_center_size(badge_center, vec2(28.0, 28.0)),
-        7,
+        0,
         t.soft,
     );
     let ink = if ui.is_enabled() { t.text } else { t.muted };
@@ -532,11 +555,11 @@ pub fn navigation(ui: &mut Ui, t: Theme, icon: Icon, label: &str, active: bool) 
         )
     });
     if response.hovered() || active {
-        ui.painter().rect_filled(r, 8, t.soft);
+        ui.painter().rect_filled(r, 0, t.soft);
     }
     if response.has_focus() {
         ui.painter()
-            .rect_stroke(r, 8, Stroke::new(1.0, t.purple), StrokeKind::Inside);
+            .rect_stroke(r, 0, Stroke::new(1.0, t.purple), StrokeKind::Inside);
     }
     let color = if active { t.purple } else { t.muted };
     draw_icon(
@@ -554,10 +577,65 @@ pub fn navigation(ui: &mut Ui, t: Theme, icon: Icon, label: &str, active: bool) 
         color,
     );
     if active {
-        ui.painter()
-            .circle_filled(pos2(r.right() - 15.0, r.center().y), 2.5, t.purple);
+        ui.painter().rect_filled(
+            Rect::from_min_size(r.left_top(), vec2(3.0, r.height())),
+            0,
+            t.purple,
+        );
     }
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+pub fn compact_tab(
+    ui: &mut Ui,
+    t: Theme,
+    icon: Icon,
+    short: &str,
+    label: &str,
+    active: bool,
+) -> Response {
+    let (rect, response) =
+        ui.allocate_exact_size(vec2(ui.available_width(), 49.0), egui::Sense::click());
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(
+            egui::accesskit::Role::Button,
+            ui.is_enabled(),
+            active,
+            label,
+        )
+    });
+    let painter = ui.painter();
+    if active || response.hovered() {
+        painter.rect_filled(rect, 0, t.soft);
+    }
+    if active {
+        painter.rect_filled(
+            Rect::from_min_size(rect.left_top(), vec2(rect.width(), 2.0)),
+            0,
+            t.purple,
+        );
+    }
+    if response.has_focus() {
+        painter.rect_stroke(rect, 0, Stroke::new(1.0, t.purple), StrokeKind::Inside);
+    }
+    let ink = if active { t.purple } else { t.muted };
+    draw_icon(
+        painter,
+        pos2(rect.center().x, rect.top() + 17.0),
+        17.0,
+        icon,
+        ink,
+    );
+    painter.text(
+        pos2(rect.center().x, rect.bottom() - 13.0),
+        Align2::CENTER_CENTER,
+        short,
+        semibold(11.0),
+        ink,
+    );
+    response
+        .on_hover_text(label)
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 fn ellipse(center: Pos2, radius: egui::Vec2, tilt: f32) -> Vec<Pos2> {

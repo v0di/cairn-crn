@@ -84,3 +84,11 @@ The Cairn Rust implementation includes the node, miner, CLI, desktop wallet, and
 - The baseline core suite passed across consensus, wallet and phone pairing, six-process discovery and recovery, and a shorter higher-work fork.
 - Duplicate block submissions now check the stored byte commitment, including after pruning. Outbound dialing resumes through learned peers from its last position while keeping explicitly configured peers first.
 - Desktop mining adds CPU or GPU selection, an in-app stop control and the CLI's 100-block job limit. Password eyes appear in desktop, Android and iOS wallet forms. Release and hardware checks are tracked in the validation report.
+- Final Windows core tests passed all 14 cases. Five nodes completed 12 payments and recovered the expected 12 CRN from backup. A separate localhost test cycled 1,500 peer connections with a 32 KiB private-memory sampling range. Windows locally mined and verified a block independently on each of the three configured networks.
+- Android 0.3.6 was installed over 0.3.5 on the connected Samsung. A device test uncovered a missing runner in the instrumentation APK. The rebuilt test package passed physical creation, encrypted backup, recovery, refusal to replace an existing wallet, and wrong-network recovery rejection.
+- All 16 regular Windows desktop tests passed. The physical NVIDIA MX110 matched the CPU's nonce results across the tested networks and boundaries. The separate loopback desktop test paired over TLS on a fallback port, checked shutdown permissions, and mined two CPU blocks.
+
+## Desktop wallet and fragmented balances
+
+- Transfer review checks additional UTXO pages as needed and keeps the largest 128 eligible outputs seen. It excludes node and local wallet reservations before selection and distinguishes an actual shortfall from the single-transaction input limit.
+- The desktop redesign uses square cards, stronger status colors, reflowing navigation and transaction cards with block height, confirmations and copyable transaction IDs. The funding explanation stays next to the payment form and follows balance privacy.

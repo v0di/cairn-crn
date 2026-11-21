@@ -3,6 +3,7 @@ use crate::{Result, require};
 pub const HEADER_BYTES: usize = 122;
 pub const MAX_BLOCK: usize = 1_048_576;
 pub const MAX_TX: usize = 32_768;
+pub const MAX_TX_INPUTS: u16 = 128;
 pub type Id = [u8; 32];
 
 struct Reader<'a> {
@@ -146,7 +147,7 @@ impl<'a> Tx<'a> {
         let height = r.u32()?;
         let extra = r.u64()?;
         require(version == 1 && kind <= 1, "tx-version-kind")?;
-        let ni = r.count(128)?;
+        let ni = r.count(MAX_TX_INPUTS)?;
         require(r.left.len() >= ni * 132 + 2, "truncated")?;
         let mut inputs = Vec::with_capacity(ni);
         for _ in 0..ni {
@@ -199,7 +200,7 @@ pub fn encode_tx(
     outputs: &[Output],
 ) -> Result<Vec<u8>> {
     require(
-        kind <= 1 && inputs.len() <= 128 && outputs.len() <= 128,
+        kind <= 1 && inputs.len() <= usize::from(MAX_TX_INPUTS) && outputs.len() <= 128,
         "tx-size-kind",
     )?;
     let mut raw = Vec::with_capacity(23 + 132 * inputs.len() + 40 * outputs.len());

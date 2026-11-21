@@ -196,6 +196,7 @@ struct Cairn {
     balance: Value,
     status: Value,
     pending: Option<Box<Payment>>,
+    funding_error: Option<wallet::FundingError>,
     task: Option<Receiver<RunResult<Update>>>,
     background_view: Option<BackgroundView>,
     refresh_revision: u64,
@@ -349,6 +350,7 @@ impl Cairn {
             balance: Value::Null,
             status: Value::Null,
             pending: None,
+            funding_error: None,
             task: None,
             background_view: None,
             refresh_revision: 0,
@@ -408,6 +410,7 @@ impl Cairn {
         self.history = Value::Null;
         self.older_history = false;
         self.pending = None;
+        self.funding_error = None;
         self.wallet_password.zeroize();
         self.send_password.zeroize();
         self.wallet_password_visible = false;
@@ -441,6 +444,7 @@ impl Cairn {
         self.history = Value::Null;
         self.older_history = false;
         self.pending = None;
+        self.funding_error = None;
         self.invite = None;
     }
     fn start(
@@ -554,7 +558,9 @@ impl Cairn {
             Ok(Update::Picked(_, None)) => {}
             Ok(Update::Notice(notice)) => self.notify(notice),
             Err(error) => {
-                if let Some(creation) = &mut self.creation {
+                if let Some(funding) = error.downcast_ref::<wallet::FundingError>() {
+                    self.funding_error = Some(*funding);
+                } else if let Some(creation) = &mut self.creation {
                     creation.error = error.to_string();
                 } else {
                     self.notify(Notice::Error(error.to_string()));
@@ -858,22 +864,17 @@ impl Cairn {
     }
     fn send(&mut self, ui: &mut Ui) {
         let t = Theme::new(self.dark);
-        if self.pending.is_none() && ui.available_width() >= 760.0 {
+        if self.pending.is_none() && ui.available_width() >= 690.0 {
             let available = ui.available_width() - ui.spacing().item_spacing.x;
             ui.horizontal_top(|ui| {
                 let lead = (available * 0.65).floor();
                 theme::column(ui, lead, |ui| self.send_form(ui, t, false));
                 theme::column(ui, available - lead, |ui| {
-                    theme::card(ui, t, |ui| {
-                        theme::badge(ui, Icon::Wallet, t.soft, t.purple);
-                        ui.label(theme::title("Spendable balance", 21.0));
+                    theme::accent_card(ui, t, t.green, t.surface, |ui| {
+                        theme::badge(ui, Icon::Wallet, t.green_soft, t.green);
+                        ui.label(theme::title("Total spendable", 21.0));
                         self.balance_number(ui, t, "spendable", 30.0);
-                        ui.separator();
-                        theme::caption(
-                            ui,
-                            t,
-                            "Check the recipient address and network before signing.",
-                        );
+                        theme::caption(ui, t, "Across all available outputs in this wallet.");
                     });
                 });
             });
@@ -948,43 +949,92 @@ impl Cairn {
                 });
             } else {
                 ui.label(theme::title("Payment details", 23.0));
-                theme::field(
+                let recipient_changed = theme::field(
                     ui,
                     "send_destination",
                     "Recipient address",
                     &mut self.destination,
                     "Paste a Cairn address",
-                );
-                if ui.available_width() >= 470.0 {
+                )
+                .changed();
+                let amounts_changed = if ui.available_width() >= 365.0 {
+                    let mut changed = false;
                     ui.columns(2, |cols| {
-                        theme::field(
+                        changed |= theme::field(
                             &mut cols[0],
                             "send_amount",
                             "Amount in CRN",
                             &mut self.amount,
                             "0.00",
-                        );
-                        theme::field(
+                        )
+                        .changed();
+                        changed |= theme::field(
                             &mut cols[1],
                             "send_fee",
                             "Fee in grains",
                             &mut self.fee,
                             "1000",
-                        );
+                        )
+                        .changed();
                     });
+                    changed
                 } else {
-                    theme::field(ui, "send_amount", "Amount in CRN", &mut self.amount, "0.00");
-                    theme::field(ui, "send_fee", "Fee in grains", &mut self.fee, "1000");
+                    let amount =
+                        theme::field(ui, "send_amount", "Amount in CRN", &mut self.amount, "0.00");
+                    let fee = theme::field(ui, "send_fee", "Fee in grains", &mut self.fee, "1000");
+                    amount.changed() || fee.changed()
+                };
+                if recipient_changed || amounts_changed {
+                    self.funding_error = None;
                 }
                 if show_balance {
                     theme::caption(
                         ui,
                         t,
-                        format!("Available  {} CRN", self.private_balance("spendable")),
+                        format!("Total spendable  {} CRN", self.private_balance("spendable")),
                     );
+                }
+                if let Some(funding) = self.funding_error {
+                    let limit = cairn_rust::codec::MAX_TX_INPUTS;
+                    let (heading, message, ink, fill) = if let Some(combined) = funding.input_limit
+                    {
+                        let message = if self.hide {
+                            format!(
+                                "One payment can combine up to {limit} outputs. Enter a smaller amount and let it confirm before sending the rest."
+                            )
+                        } else {
+                            format!(
+                                "One payment can combine up to {limit} outputs. That covers {} including the fee. Enter a smaller amount and let it confirm before sending the rest.",
+                                crn(combined)
+                            )
+                        };
+                        ("Split this payment", message, t.amber, t.amber_soft)
+                    } else {
+                        let message = if self.hide {
+                            "Enter a smaller amount or wait for pending funds to become available."
+                                .into()
+                        } else {
+                            format!(
+                                "This payment needs {} including the fee. {} is available for this payment.",
+                                crn(funding.required),
+                                crn(funding.available)
+                            )
+                        };
+                        (
+                            "Too little available for this payment",
+                            message,
+                            t.error,
+                            t.error_soft,
+                        )
+                    };
+                    theme::accent_card(ui, t, ink, fill, |ui| {
+                        ui.label(theme::title(heading, 16.0).color(ink));
+                        ui.label(message);
+                    });
                 }
                 ui.add_space(5.0);
                 if theme::action(ui, t, "Review transfer", true).clicked() {
+                    self.funding_error = None;
                     let (net, profile, wallet) = self.paths();
                     let to = self.destination.trim().to_owned();
                     let qty = self.amount.clone();
@@ -1250,19 +1300,21 @@ impl Cairn {
         let ctx = ui.ctx().clone();
         let mut choice = None;
         let t = Theme::new(self.dark);
-        theme::card(ui, t, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.label(theme::title("Confirmed transactions", 22.0));
-                if theme::action(ui, t, "Latest activity", false).clicked() {
-                    choice = Some((None, None));
-                }
-            });
-            if let Some(rows) = self.history["entries"]
-                .as_array()
-                .filter(|rows| !rows.is_empty())
+        ui.horizontal_wrapped(|ui| {
+            ui.label(theme::title("Confirmed transactions", 21.0));
+            if (self.older_history || self.history.is_null())
+                && theme::action(ui, t, "Latest activity", false).clicked()
             {
-                self.activity_rows(ui, t, rows.iter(), true);
-            } else {
+                choice = Some((None, None));
+            }
+        });
+        if let Some(rows) = self.history["entries"]
+            .as_array()
+            .filter(|rows| !rows.is_empty())
+        {
+            self.activity_rows(ui, t, rows, true);
+        } else {
+            theme::card(ui, t, |ui| {
                 theme::caption(
                     ui,
                     t,
@@ -1272,16 +1324,16 @@ impl Cairn {
                         "No confirmed activity for this wallet."
                     },
                 );
-            }
-            if let Some(cursor) = self.history["cursor"].as_str()
-                && theme::action(ui, t, "Older activity", false).clicked()
-            {
-                choice = Some((
-                    Some(cursor.to_owned()),
-                    self.history["tip"].as_str().map(str::to_owned),
-                ));
-            }
-        });
+            });
+        }
+        if let Some(cursor) = self.history["cursor"].as_str()
+            && theme::action(ui, t, "Older activity", false).clicked()
+        {
+            choice = Some((
+                Some(cursor.to_owned()),
+                self.history["tip"].as_str().map(str::to_owned),
+            ));
+        }
         if let Some((cursor, tip)) = choice {
             let (net, dir, _) = self.paths();
             let address = self.address.clone();
@@ -1296,63 +1348,95 @@ impl Cairn {
         }
     }
 
-    fn activity_rows<'a>(
-        &self,
-        ui: &mut Ui,
-        t: Theme,
-        rows: impl Iterator<Item = &'a Value>,
-        detailed: bool,
-    ) {
-        for (index, item) in rows.enumerate() {
-            ui.push_id(index, |ui| {
-                ui.separator();
-                let net = item["net"]
-                    .as_str()
-                    .and_then(|amount| amount.parse::<i64>().ok());
-                let (kind, icon, ink, background) = if item["coinbase"] == true {
-                    ("Mining reward", Icon::Reward, t.green, t.soft)
-                } else if net.is_some_and(|amount| amount < 0) {
-                    ("Sent", Icon::Send, t.error, t.soft)
-                } else {
-                    ("Received", Icon::Receive, t.green, t.soft)
-                };
-                ui.horizontal_wrapped(|ui| {
-                    theme::badge(ui, icon, background, ink);
-                    ui.vertical(|ui| {
-                        ui.label(theme::title(kind, 16.0));
-                        if let Some(count) = item["confirmations"].as_u64() {
-                            theme::caption(
-                                ui,
-                                t,
-                                if count == 1 {
-                                    "1 confirmation".into()
-                                } else {
-                                    format!("{count} confirmations")
-                                },
-                            );
+    fn activity_rows(&self, ui: &mut Ui, t: Theme, rows: &[Value], detailed: bool) {
+        if detailed && ui.available_width() >= 780.0 {
+            for (row, pair) in rows.chunks(2).enumerate() {
+                ui.push_id(row, |ui| {
+                    ui.columns(2, |columns| {
+                        for (item, column) in pair.iter().zip(columns) {
+                            self.activity_card(column, t, item, true);
                         }
                     });
-                    let amount = if self.hide {
-                        "••••••".into()
-                    } else {
-                        net.map_or_else(
-                            || "—".into(),
-                            |value| {
-                                format!(
-                                    "{}{}",
-                                    if value < 0 { "−" } else { "+" },
-                                    crn(value.unsigned_abs())
-                                )
-                            },
-                        )
-                    };
-                    ui.add(egui::Label::new(theme::title(amount, 17.0).color(ink)).extend());
                 });
-                if detailed && let Some(txid) = item["txid"].as_str() {
-                    theme::readonly(ui, txid);
+            }
+        } else {
+            for (row, item) in rows.iter().enumerate() {
+                ui.push_id(row, |ui| self.activity_card(ui, t, item, detailed));
+            }
+        }
+    }
+
+    fn activity_card(&self, ui: &mut Ui, t: Theme, item: &Value, detailed: bool) {
+        let net = item["net"]
+            .as_str()
+            .and_then(|amount| amount.parse::<i64>().ok());
+        let (kind, icon, value_ink, badge_ink, badge_fill) = if item["coinbase"] == true {
+            (
+                "Mining reward",
+                Icon::Reward,
+                t.green,
+                t.amber,
+                t.amber_soft,
+            )
+        } else if net.is_some_and(|amount| amount < 0) {
+            ("Sent", Icon::Send, t.error, t.error, t.error_soft)
+        } else {
+            ("Received", Icon::Receive, t.green, t.green, t.green_soft)
+        };
+        let amount = if self.hide {
+            "••••••".into()
+        } else {
+            net.map_or_else(
+                || "—".into(),
+                |value| {
+                    let sign = if value < 0 { "−" } else { "+" };
+                    format!("{sign}{}", crn(value.unsigned_abs()))
+                },
+            )
+        };
+        theme::accent_card(ui, t, badge_ink, t.surface, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                theme::badge(ui, icon, badge_fill, badge_ink);
+                ui.label(theme::title(kind, 17.0));
+                ui.add(egui::Label::new(
+                    theme::title(amount, if detailed { 24.0 } else { 18.0 }).color(value_ink),
+                ));
+            });
+            ui.horizontal_wrapped(|ui| {
+                if let Some(height) = item["height"].as_u64() {
+                    theme::caption(ui, t, format!("Block #{height}"));
+                }
+                if let Some(count) = item["confirmations"].as_u64() {
+                    theme::caption(
+                        ui,
+                        t,
+                        if count == 1 {
+                            "1 confirmation".into()
+                        } else {
+                            format!("{count} confirmations")
+                        },
+                    );
                 }
             });
-        }
+            if detailed && let Some(txid) = item["txid"].as_str() {
+                let short = txid
+                    .get(..10)
+                    .zip(txid.get(txid.len().saturating_sub(8)..))
+                    .map_or_else(
+                        || txid.to_owned(),
+                        |(first, last)| format!("{first}…{last}"),
+                    );
+                ui.separator();
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(egui::RichText::new(short).monospace().color(t.muted))
+                        .on_hover_text(txid);
+                    let copy = theme::action(ui, t, "Copy transaction ID", false);
+                    if copy.clicked() {
+                        ui.ctx().copy_text(txid.to_owned());
+                    }
+                });
+            }
+        });
     }
 }
 
@@ -1722,6 +1806,54 @@ mod tests {
                     assert!(text.contains("Reserved for sends"), "{text:?}");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn activity_cards_and_funding_message_render_in_both_layouts() {
+        let ctx = egui::Context::default();
+        theme::install_fonts(&ctx);
+        let mut app = test_app();
+        app.address = wallet::address(Network::named("regtest").unwrap(), [42; 32]).unwrap();
+        app.history = json!({"entries": [
+            {"net":"5000000000","coinbase":true,"height":13,"confirmations":4,"txid":"a".repeat(64)},
+            {"net":"-400000000","coinbase":false,"height":12,"confirmations":5,"txid":"b".repeat(64)}
+        ]});
+        for (width, dark) in [(340.0, true), (1180.0, false)] {
+            app.dark = dark;
+            app.view = View::History;
+            let mut text = String::new();
+            for shape in frame(&ctx, &mut app, width).shapes {
+                visible_text(&shape.shape, &mut text);
+            }
+            for expected in [
+                "Mining reward",
+                "Block #13",
+                "4 confirmations",
+                "Copy transaction ID",
+                "Sent",
+            ] {
+                assert!(
+                    text.contains(expected),
+                    "{expected} missing at {width}: {text:?}"
+                );
+            }
+            app.view = View::Send;
+            app.funding_error = Some(wallet::FundingError {
+                required: 645_000_001_000,
+                available: 650_000_000_000,
+                input_limit: Some(640_000_000_000),
+            });
+            for hide in [false, true] {
+                app.hide = hide;
+                let mut text = String::new();
+                for shape in frame(&ctx, &mut app, width).shapes {
+                    visible_text(&shape.shape, &mut text);
+                }
+                assert!(text.contains("Split this payment"), "{text:?}");
+                assert_eq!(text.contains("6400"), !hide, "{text:?}");
+            }
+            app.hide = false;
         }
     }
 

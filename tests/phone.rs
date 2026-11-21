@@ -8,11 +8,12 @@ use std::{
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use cairn_rust::{
     RunResult,
-    codec::{HEADER_BYTES, Header},
+    codec::{HEADER_BYTES, Header, Outpoint, Tx},
     consensus::{GENESIS_TIME, Network, scan},
     node::Engine,
     phone::{self, Gateway, Pairing, PhoneClient},
     phone_wallet::MobileWallet,
+    rpc::{Admin, Endpoint},
     store::{DEFAULT_DISK, Store},
     wallet,
 };
@@ -92,6 +93,72 @@ fn edit_invite(encoded: &str, edit: impl FnOnce(&mut Value)) -> RunResult<String
     let mut value = serde_json::from_slice(&raw)?;
     edit(&mut value);
     Ok("cairn-wallet:1:".to_owned() + &URL_SAFE_NO_PAD.encode(serde_json::to_vec(&value)?))
+}
+
+#[test]
+fn transfer_separates_the_input_limit_from_insufficient_funds() -> RunResult<()> {
+    use std::collections::BTreeSet;
+
+    const CRN: u64 = 100_000_000;
+    let temp = Area::new()?;
+    let fixture = Fixture::new(&temp.0.join("node"))?;
+    let net = fixture.engine.store.net;
+    let owner = [44; 32];
+    let source = wallet::address(net, owner)?;
+    let destination = wallet::address(net, [45; 32])?;
+    fixture.mine(&source, 134)?;
+    let admin = Admin::bind(&temp.0, net, 0)?;
+    let engine = fixture.engine.clone();
+    let server = thread::spawn(move || admin.serve(engine));
+    let checks = (|| {
+        let endpoint = Endpoint::for_profile(&temp.0, net)?;
+        let fee = wallet::MIN_FEE;
+        let max = 128 * 50 * CRN;
+        let eligible = endpoint.balance(&source)?["spendable"]
+            .as_str()
+            .ok_or("test-balance")?
+            .parse::<u64>()?;
+        assert!(eligible > max);
+        let error = endpoint
+            .prepare(owner, &destination, max, fee, &BTreeSet::new())
+            .unwrap_err();
+        let info = error
+            .downcast_ref::<wallet::FundingError>()
+            .expect("funding details");
+        assert_eq!(info.input_limit, Some(max));
+        assert_eq!(info.available, eligible);
+        assert_eq!(info.required, max + fee);
+        let error = endpoint
+            .prepare(owner, &destination, eligible, fee, &BTreeSet::new())
+            .unwrap_err();
+        let info = error
+            .downcast_ref::<wallet::FundingError>()
+            .expect("funding details");
+        assert_eq!(info.input_limit, None);
+        assert_eq!(info.available, eligible);
+        let first = endpoint.call("utxos", json!({"address":source,"page":0}))?;
+        let reserved = first["coins"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|coin| {
+                Ok(Outpoint {
+                    id: cairn_rust::hex_array(coin["txid"].as_str().unwrap())?,
+                    index: coin["index"].as_u64().unwrap().try_into()?,
+                })
+            })
+            .collect::<RunResult<BTreeSet<_>>>()?;
+        let (raw, paid_fee) = endpoint.prepare(owner, &destination, 25 * CRN, fee, &reserved)?;
+        let tx = Tx::decode(&raw)?;
+        assert_eq!(paid_fee, fee);
+        assert_eq!(tx.inputs.len(), 1);
+        assert!(!reserved.contains(&tx.inputs[0].point));
+        assert_eq!(tx.outputs[0].amount, 25 * CRN);
+        Ok(())
+    })();
+    fixture.engine.stop.store(true, Ordering::Release);
+    server.join().map_err(|_| "test-admin-thread")??;
+    checks
 }
 
 #[test]

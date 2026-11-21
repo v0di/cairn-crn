@@ -15,7 +15,7 @@ use zeroize::Zeroizing;
 
 use crate::{
     RunResult,
-    codec::{Id, MAX_BLOCK, MAX_TX, Outpoint, Tx},
+    codec::{Id, MAX_BLOCK, MAX_TX, MAX_TX_INPUTS, Outpoint, Tx},
     consensus::{Network, tx_id},
     hex_array,
     node::Engine,
@@ -115,7 +115,7 @@ impl Endpoint {
     }
 
     pub fn balance(&self, address: &str) -> RunResult<Value> {
-        let page = self.coins(address, false)?;
+        let page = self.coins(address, None)?;
         let mut confirmed = 0u64;
         let mut immature = 0u64;
         let mut reserved = 0u64;
@@ -190,12 +190,17 @@ impl Endpoint {
         }
     }
 
-    fn coins(&self, address: &str, spending: bool) -> RunResult<CoinPage> {
+    fn coins(
+        &self,
+        address: &str,
+        spend: Option<(u64, &BTreeSet<Outpoint>)>,
+    ) -> RunResult<CoinPage> {
         let mut output = CoinPage {
             tip: String::new(),
             unconfirmed: String::new(),
             rows: Vec::new(),
         };
+        let mut available = 0u64;
         for page in 0..512 {
             let value = self.call("utxos", json!({"address":address,"page":page}))?;
             let tip = wire::text(&value, "tip")?;
@@ -221,19 +226,41 @@ impl Endpoint {
                 }
                 let mature = item["mature"].as_bool().ok_or("coin-maturity")?;
                 let reserved = item["reserved"].as_bool().ok_or("coin-reserved")?;
-                if !spending || (mature && !reserved) {
-                    output.rows.push(WalletCoin {
-                        point,
-                        amount,
-                        mature,
-                        reserved,
-                    });
+                if let Some((_, excluded)) = spend {
+                    if !mature || reserved || excluded.contains(&point) {
+                        continue;
+                    }
+                    available = available
+                        .checked_add(amount)
+                        .filter(|total| *total <= crate::consensus::MAX_MONEY)
+                        .ok_or("balance-overflow")?;
                 }
+                output.rows.push(WalletCoin {
+                    point,
+                    amount,
+                    mature,
+                    reserved,
+                });
             }
-            if value["next"].as_bool() == Some(false) {
-                return Ok(output);
-            }
-            if spending && output.rows.len() >= 128 {
+            let last = !value["next"].as_bool().ok_or("wallet-coin-page")?;
+            if let Some((required, _)) = spend {
+                output.rows.sort_unstable_by(|a, b| {
+                    b.amount.cmp(&a.amount).then_with(|| a.point.cmp(&b.point))
+                });
+                output.rows.truncate(usize::from(MAX_TX_INPUTS));
+                let combined: u64 = output.rows.iter().map(|row| row.amount).sum();
+                if combined >= required {
+                    return Ok(output);
+                }
+                if last {
+                    return Err(wallet::FundingError {
+                        required,
+                        available,
+                        input_limit: (available >= required).then_some(combined),
+                    }
+                    .into());
+                }
+            } else if last {
                 return Ok(output);
             }
         }
@@ -250,17 +277,15 @@ impl Endpoint {
     ) -> RunResult<(Vec<u8>, u64)> {
         let source = wallet::address(self.net, public)?;
         let recipient = decode_address(self.net, to)?;
-        let page = self.coins(&source, true)?;
+        let required = wallet::payment_total(amount, fee)?;
+        let page = self.coins(&source, Some((required, reserved)))?;
         let (raw, actual) = wallet::construct(
             self.net,
             public,
             recipient,
             amount,
             fee,
-            page.rows
-                .iter()
-                .filter(|coin| !reserved.contains(&coin.point))
-                .map(|coin| (coin.point, coin.amount)),
+            page.rows.iter().map(|coin| (coin.point, coin.amount)),
         )?;
         self.check_input_proofs(&raw, actual)?;
         if self.call("status", json!({}))?["tip"] != page.tip {

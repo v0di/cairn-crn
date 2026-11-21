@@ -11,6 +11,8 @@ cargo build --release --locked --manifest-path desktop/Cargo.toml
 
 Use the Rust version in `rust-toolchain.toml`. On Windows open `cairn-wallet.exe` with `cairn-rust.exe` alongside it. The default Windows wallet directory is `%LOCALAPPDATA%\CairnRust`. Wallet files stay on the device. Node operations use a separate authenticated service bound to loopback. See the [native phone app guide](mobile/README.md) for setup and builds.
 
+The Windows wallet update is under `dist/cairn-wallet-windows-x64-finance`. Open `cairn-wallet.exe` with the companion node executable in the same folder. The Linux, Android and iOS packages are built separately.
+
 The wallet opens on Overview. Choose **Receive** to display the receiving QR or copy the address. Choose **Connect my phone** to show a time-limited pairing QR for the selected node with phone access enabled. The top bar switches networks, refreshes the wallet, hides balances, and switches between light and dark appearances.
 
 The wallet starts locked. In **Wallet & backup**, select a file from **Saved wallets** or choose **Browse wallets…**, then enter its password and select **Unlock wallet**. The app remembers successfully unlocked wallets on the selected network. **Remove shortcut** removes a location from the list and keeps the wallet file.
@@ -24,6 +26,8 @@ Choose **Create wallet…** to select Regtest, Testnet, or Mainnet, review or ch
 In **Node & mining**, use **Browse…** under **Node data folder** to select or create a folder. **Start node** enables phone access on the local network. Use **Connect my phone** to pair an Android or iOS wallet on the same Wi-Fi. **Check connection** checks the selected profile for a running node. Small notifications appear near the bottom and fade automatically. Errors stay visible longer than confirmations. [Phone pairing guide](mobile/README.md)
 
 Desktop wallet password fields include a show and hide button. In **Node & mining**, choose **CPU** or **GPU**, an unlocked wallet's reward address, and up to 100 blocks per job. **Stop mining** stops the job between batches. GPU mode requires graphics compute support. The app verifies every returned nonce on the CPU before ordinary node validation.
+
+**Activity** shows a card per transaction with its net amount, block, confirmations and a copyable ID. **Send** shows the total spendable balance and checks how much fits in one payment. If enough funds exist across the wallet and the 128-input limit prevents the payment, **Split this payment** shows the maximum for that transfer including the fee.
 
 See [Linux CLI setup](LINUX.md) for the x86-64 archive. The CLI package runs directly. The desktop build has separate system library requirements.
 
@@ -39,7 +43,7 @@ From PowerShell 7 in the project directory, run the two-node Regtest demo. It mi
 
 Use `./tools/demo.ps1 -Nodes 5 -TransferRounds 24` for a longer loopback run with five isolated nodes. It reports peer relay and convergence poll times, sampled process memory, database growth, and the final restored balance.
 
-Set `$exe = (Resolve-Path 'dist/cairn-windows-x64/cairn-rust.exe').Path` in two PowerShell terminals. For a local build use `target/release/cairn-rust.exe`. Start a fresh isolated node:
+Set `$exe = (Resolve-Path 'dist/cairn-windows-x64-m39/cairn-rust.exe').Path` in two PowerShell terminals. For a local build use `target/release/cairn-rust.exe`. Start a fresh isolated node:
 
 ```powershell
 & $exe node start --network regtest --dir var/rust-demo --bind 127.0.0.1 --port 39771 --rpc-port 39772 --allow-local
@@ -82,6 +86,8 @@ cargo test --release --locked
 cargo run --release --locked --example fuzz -- 30
 cargo run --release --locked --example measure -- var/measurement 5000
 ```
+
+Run the Windows loopback peer-churn check with `./tools/test-peer-churn.ps1 -Exe target/release/cairn-rust.exe -Connections 1500`.
 
 See [Windows GNU build and packaging instructions](BUILD.md), [validation results](VALIDATION_REPORT.md) and the [source review](REVIEW.md) for the tested scope and platform limitations. Use isolated Regtest profiles for demonstrations and migration rehearsals.
 

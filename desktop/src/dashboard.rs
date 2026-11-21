@@ -36,10 +36,10 @@ impl Cairn {
         t.apply(ui);
         ui.painter().rect_filled(ui.max_rect(), 0, t.canvas);
 
-        let narrow = ui.available_width() < 800.0;
+        let narrow = ui.available_width() < 925.0 || ui.available_height() < 550.0;
         if !narrow {
             egui::Panel::left("navigation")
-                .exact_size(220.0)
+                .exact_size(199.0)
                 .resizable(false)
                 .frame(
                     Frame::new()
@@ -75,7 +75,7 @@ impl Cairn {
                 .show(ui, |ui| {
                     ui.set_max_width(ui.available_width().min(1260.0));
                     Frame::new()
-                        .inner_margin(Margin::symmetric(if narrow { 14 } else { 30 }, 22))
+                        .inner_margin(Margin::symmetric(if narrow { 12 } else { 28 }, 22))
                         .show(ui, |ui| self.page(ui, t));
                 });
         });
@@ -120,7 +120,6 @@ impl Cairn {
                 Frame::new()
                     .fill(t.surface)
                     .stroke(Stroke::new(1.0, t.line))
-                    .corner_radius(9)
                     .inner_margin(Margin::symmetric(11, 7))
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
@@ -169,31 +168,21 @@ impl Cairn {
     }
 
     fn compact_navigation(&mut self, ui: &mut Ui, t: Theme) {
-        let cols = if ui.available_width() < 500.0 { 6 } else { 3 };
-        ui.columns(cols, |columns| {
-            for (index, (view, name, icon)) in NAVIGATION.into_iter().enumerate() {
-                let column = &mut columns[index % cols];
-                if cols == 6 {
-                    column.vertical_centered(|ui| {
-                        let selected = self.view == view;
-                        let short = match view {
-                            View::Wallet => "Wallet",
-                            View::Node => "Node",
-                            _ => name,
-                        };
-                        if theme::control(ui, t, icon, name).clicked() {
-                            self.view = view;
-                        }
-                        ui.label(theme::title(short, 12.0).color(if selected {
-                            t.purple
-                        } else {
-                            t.muted
-                        }));
-                    });
-                } else if theme::navigation(column, t, icon, name, self.view == view).clicked() {
-                    self.view = view;
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing.x = 3.0;
+            ui.columns(6, |columns| {
+                for ((view, name, icon), column) in NAVIGATION.into_iter().zip(columns) {
+                    let short = match view {
+                        View::Wallet => "Wallet",
+                        View::Node => "Node",
+                        _ => name,
+                    };
+                    if theme::compact_tab(column, t, icon, short, name, self.view == view).clicked()
+                    {
+                        self.view = view;
+                    }
                 }
-            }
+            });
         });
     }
 
@@ -239,9 +228,13 @@ impl Cairn {
                     let before = self.network;
                     egui::ComboBox::from_id_salt("account_network")
                         .width(77.0)
-                        .selected_text(
-                            theme::title(network_name(self.network), 14.0).color(t.purple),
-                        )
+                        .selected_text(theme::title(network_name(self.network), 14.0).color(
+                            match self.network {
+                                "mainnet" => t.green,
+                                "testnet" => t.blue,
+                                _ => t.purple,
+                            },
+                        ))
                         .show_ui(ui, |ui| {
                             for network in ["regtest", "testnet", "mainnet"] {
                                 ui.selectable_value(
@@ -476,15 +469,15 @@ impl Cairn {
                 "Confirmed balance",
                 "confirmed",
                 Icon::Wallet,
-                t.purple,
-                t.soft,
+                t.green,
+                t.green_soft,
             ),
             (
                 "Unconfirmed",
                 "unconfirmed",
                 Icon::Activity,
-                t.purple,
-                t.soft,
+                t.blue,
+                t.blue_soft,
             ),
             (
                 "Awaiting maturity",
@@ -497,8 +490,8 @@ impl Cairn {
                 "Reserved for sends",
                 "reserved",
                 Icon::Shield,
-                t.purple,
-                t.soft,
+                t.amber,
+                t.amber_soft,
             ),
         ];
         let columns = if ui.available_width() >= 800.0 { 4 } else { 2 };
@@ -519,19 +512,19 @@ impl Cairn {
             });
             ui.add_space(5.0);
         }
-        theme::card(ui, t, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.label(theme::title("Recent activity", 22.0));
-                if theme::action(ui, t, "View activity", false).clicked() {
-                    self.view = View::History;
-                }
-            });
-            if let Some(rows) = self.history["entries"]
-                .as_array()
-                .filter(|rows| !rows.is_empty())
-            {
-                self.activity_rows(ui, t, rows.iter().take(3), false);
-            } else {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(theme::title("Recent activity", 22.0));
+            if theme::action(ui, t, "View activity", false).clicked() {
+                self.view = View::History;
+            }
+        });
+        if let Some(rows) = self.history["entries"]
+            .as_array()
+            .filter(|rows| !rows.is_empty())
+        {
+            self.activity_rows(ui, t, &rows[..rows.len().min(3)], false);
+        } else {
+            theme::card(ui, t, |ui| {
                 theme::caption(
                     ui,
                     t,
@@ -545,14 +538,14 @@ impl Cairn {
                         "No confirmed activity for this wallet."
                     },
                 );
-            }
-        });
+            });
+        }
         ui.add_space(8.0);
         self.connection_cards(ui, t);
     }
 
     fn balance_card(&mut self, ui: &mut Ui, t: Theme) {
-        theme::card(ui, t, |ui| {
+        theme::accent_card(ui, t, t.green, t.surface, |ui| {
             if ui.available_width() >= 390.0 {
                 theme::balance_art(
                     ui,
@@ -574,7 +567,7 @@ impl Cairn {
                 } else if self.balance.is_null() {
                     "Connect your node to load your balance."
                 } else {
-                    "Available to send"
+                    "Total available across your wallet"
                 },
             );
             ui.add_space(9.0);
@@ -692,7 +685,6 @@ impl Cairn {
                     Frame::new()
                         .fill(t.inset)
                         .stroke(Stroke::new(1.0, t.line))
-                        .corner_radius(12)
                         .inner_margin(Margin::same(10))
                         .show(ui, |ui| {
                             draw_address_code(ui, &code, 230.0, "Receiving address QR code");

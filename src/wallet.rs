@@ -270,6 +270,36 @@ pub fn sign(unsigned: &[u8], net: Network, signing: &SigningKey) -> RunResult<Ve
     Ok(result)
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct FundingError {
+    pub required: u64,
+    pub available: u64,
+    pub input_limit: Option<u64>,
+}
+
+impl std::fmt::Display for FundingError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(if self.input_limit.is_some() {
+            "transaction-input-limit"
+        } else {
+            "insufficient-funds"
+        })
+    }
+}
+
+impl std::error::Error for FundingError {}
+
+pub(crate) fn payment_total(amount: u64, fee: u64) -> crate::Result<u64> {
+    let required = amount
+        .checked_add(fee)
+        .filter(|total| *total <= MAX_MONEY)
+        .ok_or("amount-range")?;
+    if amount < DUST || fee < MIN_FEE {
+        return Err("dust-or-fee");
+    }
+    Ok(required)
+}
+
 pub fn construct(
     net: Network,
     public: Id,
@@ -278,16 +308,13 @@ pub fn construct(
     fee: u64,
     available: impl IntoIterator<Item = (Outpoint, u64)>,
 ) -> RunResult<(Vec<u8>, u64)> {
-    let required = amount
-        .checked_add(fee)
-        .filter(|total| *total <= MAX_MONEY)
-        .ok_or("amount-range")?;
-    if amount < DUST || fee < MIN_FEE {
-        return Err("dust-or-fee".into());
-    }
+    let required = payment_total(amount, fee)?;
     let mut inputs = Vec::with_capacity(8);
     let mut total = 0u64;
-    for (point, value) in available.into_iter().take(128) {
+    for (point, value) in available
+        .into_iter()
+        .take(usize::from(crate::codec::MAX_TX_INPUTS))
+    {
         inputs.push(Input {
             point,
             owner: public,
