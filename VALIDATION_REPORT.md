@@ -1,5 +1,10 @@
 # Rust candidate validation
 
+## M36, Android desktop design
+
+- Gradle 8.14.8 ran `testDebugUnitTest`, `lintRelease`, `assembleDebug`, `assembleDebugAndroidTest`, and `bundleRelease`. All four JVM tests passed, covering QR decoding, text contrast in both themes, and exact amount formatting. The first lint run found a missing standard constructor on the custom illustration. The corrected build passed strict lint. [Build results](evidence/m36-android-result.log)
+- Both Android packages contain the same Source Sans 3 font files and licence as the desktop app, and their ARM64 and x86-64 wallet libraries match the verified 0.3.3 payload. APK signature, 16 KiB alignment, and Bundletool validation passed. The 0.3.4 APK uses the same package identity and debug signer as 0.3.3. Instrumentation was packaged for device testing. [Assets and tests](evidence/m36-android-fonts.json) [Artifacts](evidence/m36-android-artifacts.json) [Upgrade checks](evidence/m36-android-upgrade.json)
+
 ## M35, wallet refresh and distribution consolidation
 
 Windows x86-64 ran on an Intel Core i5-8265U using the pinned Rust 1.100 GNU toolchain and Java 21 with Android SDK 36 and NDK r30. Regtest, Testnet and Mainnet test nodes were bound only to loopback.

@@ -63,3 +63,4 @@ The 0.3 Rust candidate includes the node, miner, CLI, desktop wallet, and native
 
 - The Android wallet now uses the desktop palette, Source Sans 3, stone artwork, outlined cards, and a compact bottom navigation bar. Receive has an inline QR code and selectable receiving address.
 - Balance visibility applies to Overview, Send, and Activity. The design uses the existing wallet setup, pairing, transfer review, and recovery flows.
+- Android 0.3.4 passed four JVM tests, strict release lint, APK signature and alignment checks, and Bundletool validation. The APK uses the same Android identity and development signer as 0.3.3, and both packages include the desktop fonts and their licence. [Validation](VALIDATION_REPORT.md)

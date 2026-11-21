@@ -1,0 +1,15 @@
+{
+  "unitTestsPassed": 4,
+  "packages": [
+    {
+      "package": "Cairn-Wallet-rustdev.apk",
+      "sharedAssets": 3,
+      "nativeLibraryMatches": 2
+    },
+    {
+      "package": "Cairn-Wallet-unsigned.aab",
+      "sharedAssets": 3,
+      "nativeLibraryMatches": 2
+    }
+  ]
+}
