@@ -59,7 +59,8 @@ $publicEvidence = @(
     'm35-android-maven.json','m35-wallet-measure.json','m35-core-measure.json',
     'm35-ios-static.json','m35-fuzz.json','m35-fuzz-stateful.json','m35-disk-full.json',
     'm35-github-jobs.json','m35-github-qualify.json','m35-android-device.json',
-    'm36-android-artifacts.json','m36-android-upgrade.json','m36-android-fonts.json'
+    'm36-android-artifacts.json','m36-android-upgrade.json','m36-android-fonts.json',
+    'm37-desktop-process.json','m37-desktop-package.json'
 )
 foreach ($name in $publicEvidence) {
     $path = Join-Path $root "evidence/$name"
@@ -125,7 +126,8 @@ $logNames = @('m26-core-tests.log','m26-desktop-tests.log','m26-mobile-bridge-te
               'm34-desktop-build.log','m34-desktop-clippy.log','m35-core-tests.log',
               'm35-desktop-tests.log','m35-mobile-tests.log','m35-android-build.log',
               'm35-core-clippy.log','m35-desktop-clippy.log','m35-mobile-clippy.log',
-              'm35-final-desktop-build.log','m35-packaged-system.log','m35-linux-full-tests.log','m36-android-result.log')
+              'm35-final-desktop-build.log','m35-packaged-system.log','m35-linux-full-tests.log','m36-android-result.log',
+              'm37-desktop-result.log')
 foreach ($log in $logNames) {
     $inputLog = Join-Path $root "evidence/$log"
     if (!(Test-Path -LiteralPath $inputLog -PathType Leaf)) { continue }

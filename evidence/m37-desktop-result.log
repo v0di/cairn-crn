@@ -1,0 +1,26 @@
+m37-desktop-tests
+    Finished `release` profile [optimized] target(s) in 7m 13s
+running 14 tests
+test files::tests::picker_preserves_exact_paths_and_adds_a_default_wallet_extension ... ok
+test node_launch::tests::phone_access_selects_a_local_ipv4_address ... ok
+test tests::decimal_conversion_does_not_round ... ok
+test tests::notifications_expire_without_dismissal ... ok
+test tests::background_reads_cannot_restore_a_locked_wallet ... ok
+test tests::qr_keeps_a_white_quiet_zone_at_fractional_scaling ... ok
+test tests::private_values_stay_hidden_on_overview_send_and_activity ... ok
+test tests::compact_toast_stays_at_the_bottom_without_moving_the_page ... ok
+test tests::views_render_at_compact_and_desktop_widths ... ok
+test tests::wallet_header_opens_saved_create_and_restore_choices ... ok
+test tests::node_feedback_distinguishes_a_connection_from_a_selected_folder ... ok
+test tests::wallet_creation_uses_the_network_chosen_in_its_dialog ... ok
+test tests::selected_backup_paths_save_and_restore_an_encrypted_wallet ... ok
+test result: ok. 13 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.78s
+m37-desktop-phone-tests
+    Finished `release` profile [optimized] target(s) in 1.54s
+running 1 test
+test node_launch::tests::desktop_launch_enables_pairing_even_when_the_preferred_port_is_busy ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 13 filtered out; finished in 4.64s
+m37-desktop-clippy
+    Finished `release` profile [optimized] target(s) in 1m 29s
+m37-desktop-build
+    Finished `release` profile [optimized] target(s) in 1m 22s

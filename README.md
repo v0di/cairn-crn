@@ -21,7 +21,7 @@ Choose **Create wallet…** to select Regtest, Testnet, or Mainnet, review or ch
 
 **Save backup…** saves an encrypted copy of an unlocked wallet. To restore, choose **Set restore location…**, enter the backup password, and select your encrypted copy with **Restore backup…**.
 
-In **Node & mining**, use **Browse…** under **Node data folder** to select or create a folder. **Check connection** checks whether a running node is reachable at the selected profile. You can still type or paste a wallet path or node folder. Small notifications appear near the bottom and fade automatically. Errors stay visible longer than confirmations.
+In **Node & mining**, use **Browse…** under **Node data folder** to select or create a folder. **Start node** enables phone access on the local network. Use **Connect my phone** to pair an Android or iOS wallet on the same Wi-Fi. **Check connection** checks the selected profile for a running node. Small notifications appear near the bottom and fade automatically. Errors stay visible longer than confirmations. [Phone pairing guide](mobile/README.md)
 
 See [Linux CLI setup](LINUX.md) for the x86-64 archive. The CLI package runs directly. The desktop build has separate system library requirements.
 

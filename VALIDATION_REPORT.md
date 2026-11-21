@@ -1,5 +1,10 @@
 # Rust candidate validation
 
+## M37, phone access from the desktop
+
+- On Windows, `cargo test --manifest-path desktop/Cargo.toml --release --locked --offline` passed all 13 regular desktop tests, including the local IPv4 selection cases. With `CAIRN_TEST_BIN` set to the packaged CLI, the separate `desktop_launch_enables_pairing_even_when_the_preferred_port_is_busy` test passed. It occupied the preferred port, paired over TLS using the fallback port, read the isolated node's status, and checked rejection of a phone-issued shutdown. [Test results](evidence/m37-desktop-result.log)
+- Formatting, strict Clippy, and the Windows release build passed. The desktop executable started with isolated application data and the assembled package verified 694 payload files. [Startup evidence](evidence/m37-desktop-process.json) [Package evidence](evidence/m37-desktop-package.json)
+
 ## M36, Android desktop design
 
 - Gradle 8.14.8 ran `testDebugUnitTest`, `lintRelease`, `assembleDebug`, `assembleDebugAndroidTest`, and `bundleRelease`. All four JVM tests passed, covering QR decoding, text contrast in both themes, and exact amount formatting. The first lint run found a missing standard constructor on the custom illustration. The corrected build passed strict lint. [Build results](evidence/m36-android-result.log)

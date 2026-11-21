@@ -64,3 +64,9 @@ The 0.3 Rust candidate includes the node, miner, CLI, desktop wallet, and native
 - The Android wallet now uses the desktop palette, Source Sans 3, stone artwork, outlined cards, and a compact bottom navigation bar. Receive has an inline QR code and selectable receiving address.
 - Balance visibility applies to Overview, Send, and Activity. The design uses the existing wallet setup, pairing, transfer review, and recovery flows.
 - Android 0.3.4 passed four JVM tests, strict release lint, APK signature and alignment checks, and Bundletool validation. The APK uses the same Android identity and development signer as 0.3.3, and both packages include the desktop fonts and their licence. [Validation](VALIDATION_REPORT.md)
+
+## M37 Phone access from the desktop
+
+- **Start node** enables the authenticated wallet listener on a local IPv4 address. It tries port 39491, with an available-port fallback. The pairing invitation carries the actual endpoint.
+- Thirteen desktop tests passed. A separate integration test used the packaged CLI to start an isolated Regtest node with the preferred port occupied, pair over TLS, read node status, and verify that the phone token could not authorize shutdown.
+- The Windows release binary passed an isolated startup check. The assembled package passed its file and checksum checks.

@@ -688,7 +688,7 @@ impl Cairn {
             let endpoint = Endpoint::for_profile(&dir, net).map_err(|_| "Start or select your node before pairing a phone.")?;
             let invite = endpoint.call("phone-invite", json!({})).map_err(|error| {
                 if error.to_string() == "phone-listener-disabled" {
-                    "Phone pairing is off for this node. Start it with the phone access options in the setup guide.".into()
+                    "Phone access is off for this node. In Node & mining, stop it and start it again from Cairn.".into()
                 } else { error }
             })?;
             Ok(Update::Invitation(Zeroizing::new(cairn_rust::wire::text(&invite, "invitation")?.to_owned())))

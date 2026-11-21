@@ -59,3 +59,8 @@
 
 1. Bring the desktop palette, font, and wallet cards to a compact Android layout. Verify contrast and exact amount display. Keep pairing, signing, backup, and wallet storage on the existing Rust pathways.
 2. Run `testDebugUnitTest`, `lintRelease`, the Android package builds, and `tools/verify-android.ps1`. Check package identity and the debug signer against 0.3.3 before transferring 0.3.4 to the phone.
+
+## M37 Phone access from the desktop
+
+1. Enable the existing authenticated wallet listener for every desktop node launch. Select a local IPv4 address, try port 39491 first, and test the fallback when a second listener occupies that port.
+2. Run the desktop suite and strict Clippy. Set `CAIRN_TEST_BIN` to the packaged CLI and run the ignored `desktop_launch_enables_pairing_even_when_the_preferred_port_is_busy` case. Verify an authenticated phone session and confirm its token cannot shut down the node.

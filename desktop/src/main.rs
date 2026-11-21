@@ -4,6 +4,7 @@
 mod create_wallet;
 mod dashboard;
 mod files;
+mod node_launch;
 mod saved_wallets;
 mod theme;
 
@@ -1065,8 +1066,8 @@ impl Cairn {
             ui.horizontal_wrapped(|ui| {
                 if theme::action(ui, t, "Start node", true).clicked() {
                     let (net, dir, _) = self.paths();
+                    let bind = self.bind.clone();
                     let arguments = [
-                        ("bind", self.bind.clone()),
                         ("port", self.port.clone()),
                         ("rpc-port", self.rpc_port.clone()),
                         ("prune-keep", self.prune.clone()),
@@ -1084,54 +1085,33 @@ impl Cairn {
                                 Notice::Success("Connected to the running node.".into()),
                             ));
                         }
-                        let mut cmd = process()?;
-                        cmd.args(["node", "start", "--network", net.name(), "--dir"])
-                            .arg(&dir);
-                        for (key, value) in arguments {
-                            if !value.trim().is_empty() {
-                                cmd.arg(format!("--{key}")).arg(value.trim());
+                        let phone_ip = node_launch::phone_ip(&bind);
+                        node_launch::start(net, &dir, phone_ip, node_launch::PHONE_PORT, || {
+                            let mut cmd = process()?;
+                            cmd.args(["node", "start", "--network", net.name(), "--dir"])
+                                .arg(&dir);
+                            if !bind.trim().is_empty() {
+                                cmd.arg("--bind").arg(bind.trim());
                             }
-                        }
-                        for peer in peers
-                            .split(|c: char| c == ',' || c.is_ascii_whitespace())
-                            .filter(|p| !p.is_empty())
-                        {
-                            cmd.args(["--peer", peer]);
-                        }
-                        if local {
-                            cmd.arg("--allow-local");
-                        }
-                        if only {
-                            cmd.arg("--connect-only");
-                        }
-                        let mut child = cmd.stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
-                        for _ in 0..30 {
-                            thread::sleep(Duration::from_millis(100));
-                            if child.try_wait()?.is_some() {
-                                return Err(
-                            "Node could not start. Check the settings or use the CLI for details."
-                                .into(),
-                        );
+                            for (key, value) in &arguments {
+                                if !value.trim().is_empty() {
+                                    cmd.arg(format!("--{key}")).arg(value.trim());
+                                }
                             }
-                            if let Ok(endpoint) = Endpoint::for_profile(&dir, net)
-                                && let Ok(status) = endpoint.call("status", json!({}))
+                            for peer in peers
+                                .split(|c: char| c == ',' || c.is_ascii_whitespace())
+                                .filter(|p| !p.is_empty())
                             {
-                                thread::spawn(move || {
-                                    let _ = child.wait();
-                                });
-                                return Ok(Update::NodeStatus(
-                                    status,
-                                    Notice::Success("Node started and connected.".into()),
-                                ));
+                                cmd.args(["--peer", peer]);
                             }
-                        }
-                        thread::spawn(move || {
-                            let _ = child.wait();
-                        });
-                        Ok(Update::Notice(Notice::Info(
-                            "Node is starting. Use Check connection to see when it is ready."
-                                .into(),
-                        )))
+                            if local {
+                                cmd.arg("--allow-local");
+                            }
+                            if only {
+                                cmd.arg("--connect-only");
+                            }
+                            Ok(cmd)
+                        })
                     });
                 }
                 if theme::action(ui, t, "Check connection", false).clicked() {

@@ -4,7 +4,11 @@ The wallet uses the common Rust client for TLS pairing, wallet keys, balances, a
 
 ## Pair over Wi-Fi or mobile data
 
-Run the Rust node with an explicit wallet listener and an endpoint that the phone can reach. For a local Wi-Fi test bind the phone listener to the computer’s LAN IP. Substitute the computer’s actual LAN IP for `LAN_IP`.
+For Wi-Fi pairing, connect both devices to the same local network. In desktop Cairn, select the network and node data folder, then choose **Node & mining → Start node**. The app enables the wallet listener automatically and uses a configured local IPv4 address or the address selected by the system’s IPv4 route. It tries port 39491 first and can fall back to an available port. The pairing QR contains the actual port.
+
+If the computer has no usable local IPv4 address, the wallet listener uses loopback. Connect to a local network and restart the node to pair over Wi-Fi. If the selected profile already has a running node with phone access disabled, stop it cleanly and restart it from the app.
+
+To launch from the CLI with a specific address, substitute the computer’s actual LAN IP for `LAN_IP`.
 
 ```powershell
 .\cairn-rust.exe node start --network regtest --dir var/rust2-regtest --allow-local --wallet-bind LAN_IP:39491 --wallet-advertise LAN_IP:39491
@@ -18,7 +22,7 @@ Open the same node profile in the desktop app and select **Connect my phone**. I
 .\cairn-rust.exe phone revoke --network regtest --dir var/rust2-regtest --id DEVICE_ID
 ```
 
-With a public hostname, advertise that exact name and a reachable TLS port. Both the listening port at the node and the advertised port may be configured to suit local routing. P2P and wallet endpoints use separate ports. The local administrative endpoint remains loopback-only. No DNS name, firewall rule, certificate or port forwarding is created by the app. The client uses application-scoped TLS trust from the invitation.
+With a public hostname, advertise that exact name and a reachable TLS port. Both the listening port at the node and the advertised port may be configured to suit local routing. P2P and wallet endpoints use separate ports. The local administrative endpoint remains loopback-only. Operators manage DNS, firewall rules, and port forwarding separately. The wallet listener generates a certificate for the running node, and the phone trusts it through the invitation.
 
 Moving the node, changing the name or restarting the phone listener may require a fresh invitation. Keys stay in the wallet. The paired node sees queried addresses and signed transactions, and it can affect the balance or confirmation status it reports. The phone checks hash-committed input amounts before signing. It delegates chain selection to the paired node.
 
