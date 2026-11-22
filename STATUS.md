@@ -114,3 +114,5 @@ The Cairn Rust implementation includes the node, miner, CLI, desktop wallet, and
 # Wallet workspace 0.5.0
 
 Fresh native clients and a shared Rust wallet workspace are staged in [clients](clients/README.md). The existing encrypted wallet and pairing formats are used directly. The candidate uses separate launcher and package commands while desktop startup, Android device behavior, and iOS native compilation are qualified. See the current results in [VALIDATION_REPORT.md](VALIDATION_REPORT.md).
+
+Windows packaging and native startup passed. Android 0.5.0 installed in place with the matching development certificate and passed the isolated on-device wallet test. The iOS source package passed manifest and checksum checks. GitHub blocked the macOS job before assigning a runner. Coordinated default-client promotion is pending.

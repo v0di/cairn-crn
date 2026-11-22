@@ -37,6 +37,12 @@ public class WorkspaceWalletTest {
             assertTrue(bridge.call(request("workspace"), new byte[0]).getBoolean("locked"));
             try {
                 bridge.call(request("unlock"), new byte[] {1});
+                fail("Too-short credential was accepted");
+            } catch (IllegalArgumentException expected) {
+                assertEquals("password-length-12-to-1024", expected.getMessage());
+            }
+            try {
+                bridge.call(request("unlock"), "Incorrect device test password".getBytes(StandardCharsets.UTF_8));
                 fail("Invalid credential was accepted");
             } catch (IllegalArgumentException expected) {
                 assertEquals("wallet-authentication-failed", expected.getMessage());
