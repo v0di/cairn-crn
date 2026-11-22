@@ -90,3 +90,9 @@
 - Run desktop layout, wallet and localhost tests with cargo test --locked --release --manifest-path desktop/Cargo.toml.
 - Exercise the shared phone wallet state with cargo test --locked --release --test phone. Build, lint and package the native Android app through tools/build-android.ps1. Exercise lock, unlock, backup and restore on an isolated Android installation.
 - Build iOS with Xcode and the pinned Rust toolchain using mobile/README.md. Record archive and runtime validation separately.
+# Wallet workspace candidate
+
+1. Validate old wallet envelope discovery, backup recovery, node interoperability, and authorization. Run `cargo test --locked --release --test wallet_workspace --test phone`.
+2. Validate desktop formatting, strict lint, amount presentation, layout and PNG input. Run `cargo fmt --manifest-path clients/desktop/Cargo.toml --check` and `cargo test --locked --release --manifest-path clients/desktop/Cargo.toml`.
+3. Build Android and iOS using [the candidate commands](clients/README.md). Test Android with isolated app storage. Run the iOS simulator build on macOS.
+4. Package and verify the artifacts. Use the platform results in the validation report to decide when to activate the new entry points.

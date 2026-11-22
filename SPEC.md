@@ -32,3 +32,10 @@
 - Use semantic colors and textual labels. Preserve the previous local phone pairing if a replacement cannot be saved.
 - At the current protocol settings, independently mine and replay an isolated block on Regtest, Testnet, and Mainnet. Verify packaged bytes against their respective checksum and platform records.
 - Exercise a full disposable filesystem and demonstrate recovery of unchanged encrypted wallet and chain database files. Record the exact fault and recovery scope.
+
+## Wallet workspace acceptance
+
+- The desktop, Android, and iOS presentation trees are independent of the previous clients. Use the same wallet envelope and pinned node invitation format.
+- Start existing wallets locked. Verify both opening an existing envelope and restoring a backup without changing the original. Changing wallets or networks clears the session and payment review. Account for amount and fee in integer grains.
+- Cover desktop layout at its minimum width and a regular width in both themes. Verify payment and pairing QR paths, failure messages, and lock behavior. Run Android lint, native package checks, and an isolated device or simulator smoke. Run an Xcode simulator build.
+- Change the standard launcher for a platform after its native compatibility and startup checks pass. Keep open items and the paths to candidate packages in the validation report.

@@ -424,4 +424,27 @@ impl Intents {
         crate::store::write_new(&self.path(id), raw)?;
         Ok(id)
     }
+
+    pub(crate) fn pending_broadcast(&self) -> RunResult<Option<Id>> {
+        let marker = self.directory.join("broadcast-v1");
+        if !marker.try_exists()? {
+            return Ok(None);
+        }
+        let id = crate::rpc::bounded(&marker, 32)?
+            .try_into()
+            .map_err(|_| "corrupt-wallet-broadcast")?;
+        self.get(id)?;
+        Ok(Some(id))
+    }
+
+    pub(crate) fn mark_broadcast(&self, id: Id) -> RunResult<()> {
+        crate::store::write_new(&self.directory.join("broadcast-v1"), &id)
+    }
+
+    pub(crate) fn acknowledge_broadcast(&self, id: Id) -> RunResult<()> {
+        if self.pending_broadcast()? == Some(id) {
+            fs::remove_file(self.directory.join("broadcast-v1"))?;
+        }
+        Ok(())
+    }
 }

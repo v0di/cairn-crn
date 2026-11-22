@@ -956,10 +956,9 @@ impl Store {
         if expected.is_some_and(|previous| previous != tip) {
             return Err("tip-changed-retry".into());
         }
-        let height = entry(&read.open_table(HEADERS)?, &tip)?
-            .ok_or("corrupt-tip")?
-            .header
-            .height;
+        let headers = read.open_table(HEADERS)?;
+        let active = read.open_table(ACTIVE)?;
+        let height = entry(&headers, &tip)?.ok_or("corrupt-tip")?.header.height;
         let history = read.open_table(HISTORY)?;
         let mut lower = history_key(owner, u32::MAX, u16::MAX);
         let upper = history_key(owner, 0, 0);
@@ -974,6 +973,7 @@ impl Store {
         let mut messages = Vec::new();
         let mut resume = None;
         let mut last = None;
+        let mut last_block = None;
         for row in history.range((bound, Included(upper.as_slice())))?.take(51) {
             let (key, value) = row?;
             if messages.len() == 50 {
@@ -984,12 +984,29 @@ impl Store {
             let row_height = !u32::from_be_bytes(key[32..36].try_into()?);
             let position = !u16::from_be_bytes(key[36..].try_into()?);
             let (id, credit, debit) = read_history(value.value())?;
+            let timestamp = match last_block {
+                Some((block_height, time)) if block_height == row_height => time,
+                _ => {
+                    let hash = id_from(
+                        active
+                            .get(row_height)?
+                            .ok_or("corrupt-history-height")?
+                            .value(),
+                    )?;
+                    let time = entry(&headers, &hash)?
+                        .ok_or("corrupt-history-header")?
+                        .header
+                        .time;
+                    last_block = Some((row_height, time));
+                    time
+                }
+            };
             let confirmations = height
                 .checked_sub(row_height)
                 .and_then(|age| age.checked_add(1))
                 .ok_or("corrupt-history-height")?;
             messages.push(json!({
-                "txid": hex::encode(id), "height": row_height, "position": position, "confirmations": confirmations,
+                "txid": hex::encode(id), "height": row_height, "time": timestamp, "position": position, "confirmations": confirmations,
                 "coinbase": position == 0, "received": credit.to_string(), "spent": debit.to_string(),
                 "net": (i128::from(credit) - i128::from(debit)).to_string()
             }));

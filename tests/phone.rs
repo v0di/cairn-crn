@@ -16,6 +16,7 @@ use cairn_rust::{
     rpc::{Admin, Endpoint},
     store::{DEFAULT_DISK, Store},
     wallet,
+    wallet_client::Workspace,
 };
 use serde_json::{Value, json};
 
@@ -93,6 +94,78 @@ fn edit_invite(encoded: &str, edit: impl FnOnce(&mut Value)) -> RunResult<String
     let mut value = serde_json::from_slice(&raw)?;
     edit(&mut value);
     Ok("cairn-wallet:1:".to_owned() + &URL_SAFE_NO_PAD.encode(serde_json::to_vec(&value)?))
+}
+
+#[test]
+fn workspace_pairs_and_authorizes_an_exact_payment_through_the_existing_gateway() -> RunResult<()> {
+    let temp = Area::new()?;
+    let fixture = Fixture::new(&temp.0.join("node"))?;
+    let directory = temp.0.join("workspace");
+    let mut client = Workspace::open(&directory, "regtest", false)?;
+    let password = b"Isolated workspace node";
+    let created = client.execute(
+        json!({"op":"create-wallet","name":"Gateway test"}),
+        password,
+    )?;
+    assert_eq!(created["locked"], true);
+    let active = client.execute(json!({"op":"unlock"}), password)?;
+    let address = active["address"].as_str().ok_or("test-address")?;
+    fixture.mine(address, 8)?;
+    let invitation = fixture.phone.issue()?;
+    let details = client.execute(
+        json!({"op":"inspect-invitation","invitation":invitation}),
+        &[],
+    )?;
+    assert_eq!(details["network"], "regtest");
+    assert!(details["fingerprint"].is_string());
+    let paired = client.execute(
+        json!({"op":"pair-node","name":"Regtest node","invitation":invitation}),
+        &[],
+    )?;
+    let node = &paired["nodes"][0]["id"];
+    let tested = client.execute(json!({"op":"test-node","id":node}), &[])?;
+    assert_eq!(tested["network"], "regtest");
+    let view = client.execute(json!({"op":"wallet-view","history":true}), &[])?;
+    assert_eq!(view["history"]["entries"][0]["time"], GENESIS_TIME + 80);
+    let recipient = wallet::address(fixture.engine.store.net, [45; 32])?;
+    let draft = json!({"op":"prepare","address":recipient,"amount":"1.00000001"});
+    let reviewed = client.execute(draft.clone(), &[])?;
+    assert_eq!(reviewed["amount"], "100000001");
+    assert_eq!(
+        reviewed["total"],
+        (100_000_001 + wallet::MIN_FEE).to_string()
+    );
+    let rejected = client.execute(
+        json!({"op":"send","approval":reviewed["approval"]}),
+        b"incorrect",
+    );
+    assert!(rejected.is_err());
+    let reviewed = client.execute(draft, &[])?;
+    let result = client.execute(
+        json!({"op":"send","approval":reviewed["approval"]}),
+        password,
+    )?;
+    assert!(result["uncertain"].is_null());
+    let id = &result["txid"];
+    assert_eq!(
+        client.execute(json!({"op":"payment-status","txid":id}), &[])?["state"],
+        "mempool"
+    );
+    fixture.mine(address, 1)?;
+    assert_eq!(
+        client.execute(json!({"op":"payment-status","txid":id}), &[])?["state"],
+        "confirmed"
+    );
+    let mut restarted = Workspace::open(&directory, "regtest", false)?;
+    assert_eq!(
+        restarted.execute(json!({"op":"workspace"}), &[])?["locked"],
+        true
+    );
+    assert_eq!(
+        restarted.execute(json!({"op":"unlock"}), password)?["address"],
+        address
+    );
+    Ok(())
 }
 
 #[test]

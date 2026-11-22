@@ -9,6 +9,7 @@ pub mod phone_wallet;
 pub mod rpc;
 pub mod store;
 pub mod wallet;
+pub mod wallet_client;
 pub mod wire;
 
 pub type RunResult<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;

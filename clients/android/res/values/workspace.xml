@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="workspace_label">CAIRN Wallet</string>
+    <style name="WorkspaceTheme" parent="Theme.AppCompat.DayNight.NoActionBar">
+        <item name="android:windowActionModeOverlay">true</item>
+        <item name="colorAccent">#397860</item>
+    </style>
+</resources>

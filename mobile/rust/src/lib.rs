@@ -6,10 +6,15 @@ use std::{
     sync::{Arc, Mutex, OnceLock},
 };
 
-use cairn_rust::{phone_wallet::MobileWallet, wallet};
+use cairn_rust::{phone_wallet::MobileWallet, wallet, wallet_client::Workspace};
 use serde_json::{Value, json};
 
-type Clients = BTreeMap<i64, Arc<Mutex<MobileWallet>>>;
+enum Client {
+    Single(Box<MobileWallet>),
+    Workspace(Box<Workspace>),
+}
+
+type Clients = BTreeMap<i64, Arc<Mutex<Client>>>;
 static CLIENTS: OnceLock<Mutex<Clients>> = OnceLock::new();
 
 fn clients() -> &'static Mutex<Clients> {
@@ -24,7 +29,11 @@ fn open(path: &[u8], network: &[u8]) -> i64 {
         if clients.len() >= 8 {
             return Err("mobile-capacity".into());
         }
-        let wallet = MobileWallet::open(path, network)?;
+        let wallet = if let Some(network) = network.strip_prefix("work:") {
+            Client::Workspace(Box::new(Workspace::open(path, network, false)?))
+        } else {
+            Client::Single(Box::new(MobileWallet::open(path, network)?))
+        };
         let mut id = i64::from_be_bytes(wallet::random()?) & i64::MAX;
         while id == 0 || clients.contains_key(&id) {
             id = i64::from_be_bytes(wallet::random()?) & i64::MAX;
@@ -49,10 +58,11 @@ fn request(id: i64, command: &[u8], secret: &[u8]) -> String {
             .get(&id)
             .cloned()
             .ok_or("mobile-closed")?;
-        wallet
-            .lock()
-            .map_err(|_| "mobile-state")?
-            .dispatch(command, secret)
+        let mut wallet = wallet.lock().map_err(|_| "mobile-state")?;
+        match &mut *wallet {
+            Client::Single(wallet) => wallet.dispatch(command, secret),
+            Client::Workspace(wallet) => wallet.execute(serde_json::from_slice(command)?, secret),
+        }
     })();
     let response = match result {
         Ok(result) => json!({"result":result}),
@@ -241,6 +251,22 @@ mod tests {
         assert_eq!(value["result"]["network"], "regtest");
         close(id);
         assert!(request(id, br#"{"op":"wallet"}"#, &[]).contains("mobile-closed"));
+        let _ = std::fs::remove_dir_all(path);
+    }
+
+    #[test]
+    fn workspace_bridge_starts_with_the_requested_network() {
+        let path = std::env::temp_dir().join(format!(
+            "cairn-native-workspace-{}",
+            u64::from_be_bytes(wallet::random().unwrap())
+        ));
+        let handle = open(path.to_str().unwrap().as_bytes(), b"work:testnet");
+        assert_ne!(handle, 0);
+        let result: Value =
+            serde_json::from_str(&request(handle, br#"{"op":"workspace"}"#, &[])).unwrap();
+        assert_eq!(result["result"]["network"], "testnet");
+        assert_eq!(result["result"]["locked"], true);
+        close(handle);
         let _ = std::fs::remove_dir_all(path);
     }
 }

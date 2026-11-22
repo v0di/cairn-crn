@@ -37,6 +37,7 @@ pub struct MobileWallet {
     remote: Option<String>,
     pending: Option<Payment>,
     unlocked: bool,
+    track_broadcast: bool,
 }
 
 impl MobileWallet {
@@ -60,6 +61,7 @@ impl MobileWallet {
             remote,
             pending: None,
             unlocked: false,
+            track_broadcast: false,
         })
     }
 
@@ -74,6 +76,61 @@ impl MobileWallet {
         self.endpoint
             .as_ref()
             .ok_or_else(|| "phone-not-paired".into())
+    }
+
+    pub(crate) fn select_file(&mut self, file: PathBuf) {
+        self.file = file;
+        self.unlocked = false;
+        self.pending = None;
+    }
+
+    pub(crate) fn select_connection(
+        &mut self,
+        endpoint: Option<Endpoint>,
+        address: Option<String>,
+    ) {
+        self.endpoint = endpoint;
+        self.remote = address;
+        self.pending = None;
+    }
+
+    pub(crate) fn cancel_review(&mut self) {
+        self.pending = None;
+    }
+
+    pub(crate) fn unlocked(&self) -> bool {
+        self.unlocked
+    }
+
+    pub(crate) fn track_broadcast(&mut self) {
+        self.track_broadcast = true;
+    }
+
+    pub(crate) fn pending_broadcast(&self) -> RunResult<Option<String>> {
+        Ok(Intents::open(&self.file)?
+            .pending_broadcast()?
+            .map(hex::encode))
+    }
+
+    pub(crate) fn check_node(&self) -> RunResult<Value> {
+        self.endpoint()?.call("status", json!({}))
+    }
+
+    pub(crate) fn transaction_status(&self, id: &str) -> RunResult<Value> {
+        if !self.unlocked {
+            return Err("wallet-locked".into());
+        }
+        let id_bytes = crate::hex_array(id)?;
+        let intents = Intents::open(&self.file)?;
+        intents.get(id_bytes)?;
+        let result = self.endpoint()?.call("transaction", json!({"txid":id}))?;
+        if matches!(
+            result["state"].as_str(),
+            Some("mempool" | "confirmed" | "confirmed-pruned")
+        ) {
+            intents.acknowledge_broadcast(id_bytes)?;
+        }
+        Ok(json!({"txid": id, "state": result["state"], "confirmations": result["confirmations"]}))
     }
 
     fn wallet_state(&self) -> RunResult<Value> {
@@ -210,6 +267,9 @@ impl MobileWallet {
                 let public = wallet::public(&self.file, self.net)?;
                 let endpoint = self.endpoint()?;
                 let intents = Intents::open(&self.file)?;
+                if self.track_broadcast && intents.pending_broadcast()?.is_some() {
+                    return Err("check-previous-payment".into());
+                }
                 let mut unresolved = Vec::new();
                 for id in intents.ids()? {
                     let status = endpoint.call("transaction", json!({"txid":hex::encode(id)}))?;
@@ -261,9 +321,14 @@ impl MobileWallet {
                 let signed = wallet::sign(&saved.unsigned, self.net, &key)?;
                 drop(key);
                 let id = saved.intents.record(&signed)?;
+                if self.track_broadcast {
+                    saved.intents.mark_broadcast(id)?;
+                }
                 let expected = hex::encode(id);
                 let status = endpoint.call("submit-tx", json!({"raw":hex::encode(signed)}));
-                if status.is_ok_and(|value| value["txid"] == expected) {
+                if status.is_ok_and(|value| value["txid"] == expected)
+                    && (!self.track_broadcast || saved.intents.acknowledge_broadcast(id).is_ok())
+                {
                     Ok(json!({"txid":expected}))
                 } else {
                     Ok(json!({"txid":expected,"uncertain":true}))
@@ -290,11 +355,19 @@ impl MobileWallet {
                 wire::fields(&value, &["op", "txid"])?;
                 let endpoint = self.endpoint()?;
                 let id = crate::hex_array(wire::text(&value, "txid")?)?;
-                let raw = Intents::open(&self.file)?.get(id)?;
+                let intents = Intents::open(&self.file)?;
+                let raw = intents.get(id)?;
                 if tx_id(&raw) != id {
                     return Err("corrupt-wallet-intent".into());
                 }
-                endpoint.call("submit-tx", json!({"raw":hex::encode(raw)}))
+                let result = endpoint.call("submit-tx", json!({"raw":hex::encode(raw)}))?;
+                if result["txid"] != hex::encode(id) {
+                    return Err("payment-outcome-unknown".into());
+                }
+                if self.track_broadcast {
+                    intents.acknowledge_broadcast(id)?;
+                }
+                Ok(result)
             }
             _ => Err("phone-command".into()),
         }

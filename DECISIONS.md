@@ -44,3 +44,10 @@ The apps use a banking home with an account summary and large shortcuts. Each ac
 ## Navigation and appearance in version 0.4.1
 
 The desktop lists wallet sections in a left sidebar and keeps the account overview in the main area. Mobile presents a bottom Shortcuts button with Wallet overview and everyday wallet actions. The wallet card theme now follows the app appearance in each native UI. The light palette uses a pale-blue card with dark text, and the dark palette uses deep blue with light text. [Itaú app guide](https://www.itau.com.br/app-itau)
+# Wallet workspace decisions
+
+- Keep the presentation sources in new native packages. Reuse consensus, encrypted envelopes, input validation, signing, and node trust through the existing Rust interfaces.
+- Maintain a separate versioned per-network workspace index. Read the old encrypted file in place, register external desktop files without moving them, and allow users to choose when to export or restore a backup.
+- Keep payments and node selection outside the view layer. Require the password at signing, hold a single review, and store the transaction intent and a submission marker before contacting the node. Uncertain results can be checked and retried with the same transaction.
+- Date history using the active block header timestamp when supplied by the node. Older nodes show block height. Show real confirmation data from the current chain and use the transaction ID when the input and output addresses are unavailable.
+- Stage legacy and workspace binaries side by side during validation. The iOS archive is source, and the Android debug APK is only suitable for matching development signing.

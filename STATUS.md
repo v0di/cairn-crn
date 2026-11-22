@@ -111,3 +111,6 @@ The Cairn Rust implementation includes the node, miner, CLI, desktop wallet, and
 
 - The native views now use a blue palette and the new mountain. The desktop wallet has a right-hand workspace and split account summary. Mobile has three navigation tabs with a Payments hub. The lock and unlock animations use a rotating key and a hinged shackle.
 - Android and iOS release metadata agree on version 0.3.9, build 14. See the validation report for device, Windows, and iOS check results.
+# Wallet workspace 0.5.0
+
+Fresh native clients and a shared Rust wallet workspace are staged in [clients](clients/README.md). The existing encrypted wallet and pairing formats are used directly. The candidate uses separate launcher and package commands while desktop startup, Android device behavior, and iOS native compilation are qualified. See the current results in [VALIDATION_REPORT.md](VALIDATION_REPORT.md).

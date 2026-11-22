@@ -1,5 +1,7 @@
 /target/
 /desktop/target/
+/clients/desktop/target/
+/clients/ios/DerivedData/
 /mobile/rust/target/
 /mobile/android/.gradle/
 /mobile/android/**/build/

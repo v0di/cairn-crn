@@ -94,3 +94,6 @@ Run the Windows loopback peer-churn check with `./tools/test-peer-churn.ps1 -Exe
 See [Windows GNU build and packaging instructions](BUILD.md), [validation results](VALIDATION_REPORT.md) and the [source review](REVIEW.md) for the tested scope and platform limitations. Use isolated Regtest profiles for demonstrations and migration rehearsals.
 
 The [release checklist](RELEASE_CHECKLIST.md) tracks platform verification and public operation separately.
+## New wallet workspace preview
+
+The CAIRN 0.5.0 candidate has new desktop, Android, and iOS clients. See [candidate builds and compatibility](clients/README.md) for setup, wallet recovery, and node pairing.

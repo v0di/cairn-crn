@@ -1,5 +1,8 @@
 apply plugin: 'com.android.application'
 
+def workspacePresentation = providers.environmentVariable('CAIRN_WORKSPACE_CLIENT').orElse('0').get() == '1'
+def workspaceSources = new File(rootProject.projectDir, '../../clients/android')
+
 android {
     namespace 'org.cairn.wallet'
     compileSdk 36
@@ -10,6 +13,10 @@ android {
         targetSdk 36
         versionCode 16
         versionName '0.4.1'
+        if (workspacePresentation) {
+            versionCode = 17
+            versionName = '0.5.0'
+        }
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
         ndk { abiFilters 'arm64-v8a', 'x86_64' }
     }
@@ -23,7 +30,16 @@ android {
     }
     sourceSets {
         main.jniLibs.srcDirs = [providers.environmentVariable('CAIRN_ANDROID_LIBS').orElse('src/main/jniLibs').get()]
-        main.assets.srcDirs += [new File(rootProject.projectDir, '../../desktop/assets')]
+        if (workspacePresentation) {
+            main.java.srcDirs = [new File(workspaceSources, 'src')]
+            main.res.srcDirs = [new File(workspaceSources, 'res')]
+            main.assets.srcDirs = [new File(workspaceSources, 'assets')]
+            main.manifest.srcFile new File(workspaceSources, 'AndroidManifest.xml')
+            test.java.srcDirs = [new File(workspaceSources, 'test')]
+            androidTest.java.srcDirs = [new File(workspaceSources, 'instrumentation')]
+        } else {
+            main.assets.srcDirs += [new File(rootProject.projectDir, '../../desktop/assets')]
+        }
     }
     lint {
         abortOnError true

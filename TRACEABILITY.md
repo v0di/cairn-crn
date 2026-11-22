@@ -29,3 +29,12 @@
 | Duplicate block bodies after pruning | `src/store.rs` | `fork_pruning_corruption_and_format_guard` checks both storage modes, a genuine repeat and unchanged state after a mismatched body. |
 | Fragmented spendable balance and responsive activity cards | `src/rpc.rs`, `src/wallet.rs`, `desktop/src/main.rs`, `desktop/src/dashboard.rs`, `desktop/src/theme.rs` | The loopback payment test distinguishes a shortfall from the input limit and uses an eligible later page. Rendering tests verify card information and masked amounts at narrow and wide widths. |
 | Peer churn and idle connections | `tools/test-peer-churn.ps1`, `src/node.rs` | An isolated node maintains its tip and administrative availability through held connections and repeated opens and closes. The script samples memory and independently verifies replay after shutdown. |
+
+## Wallet workspace
+
+| Requirement | Implementation | Verification |
+| --- | --- | --- |
+| Original native applications | `clients/desktop`, `clients/android`, `clients/ios`, `clients/branding` | Desktop offscreen rendering and packaging, Android lint and build, iOS source and Xcode gate |
+| Open and recover existing wallets | `src/wallet_client.rs`, `mobile/rust/src/lib.rs` | `tests/wallet_workspace.rs`, mobile bridge host tests and Android instrumentation |
+| Node invitation, exact review, confirmation | `src/phone_wallet.rs`, `src/store.rs`, `src/wallet.rs` | `tests/phone.rs` and isolated interruption test |
+| QR image import and safe packaging | `clients/desktop/src/scan.rs`, `tools/package-wallet-workspace.ps1` | PNG decode test, bounds checks, archive checksums and privacy scan |
