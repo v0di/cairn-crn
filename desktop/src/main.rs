@@ -1481,8 +1481,11 @@ impl eframe::App for Cairn {
 }
 
 fn main() -> eframe::Result<()> {
+    let release: Value = serde_json::from_str(include_str!("../../wallet-release.json"))
+        .expect("wallet release metadata");
+    let version = release["version"].as_str().expect("wallet release version");
     eframe::run_native(
-        "Cairn Wallet 0.4.0",
+        &format!("Cairn Wallet {version}"),
         eframe::NativeOptions {
             viewport: egui::ViewportBuilder::default()
                 .with_icon(egui::IconData {
@@ -1810,6 +1813,10 @@ mod tests {
                     for shape in output.shapes {
                         visible_text(&shape.shape, &mut text);
                     }
+                    assert!(
+                        text.contains("Pair a phone") && text.contains("Wallet & backup"),
+                        "{text:?}"
+                    );
                     assert!(text.contains("Funds breakdown"), "{text:?}");
                     assert!(text.contains("Reserved"), "{text:?}");
                 }

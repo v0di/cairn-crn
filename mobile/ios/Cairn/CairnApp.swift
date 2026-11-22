@@ -417,6 +417,7 @@ private struct WalletView: View {
     @State private var showCreate = false
     @State private var showUnlock = false
     @State private var showNetworks = false
+    @State private var showShortcuts = false
     @State private var showReceive = false
     @State private var showEntry = false
     @State private var restore = false
@@ -510,7 +511,7 @@ private struct WalletView: View {
                 Text(wallet.hasWallet ? "Wallet locked" : "Set up your wallet").font(.title.bold())
                 Text(wallet.hasWallet ? "Unlock to view balances and make payments."
                      : "Create a wallet on this network or recover one from an encrypted backup.")
-                    .foregroundStyle(inkMuted)
+                    .foregroundStyle(portfolioMuted)
                 if wallet.hasWallet {
                     action("Unlock wallet", primary: true) { openUnlock() }
                 } else {
@@ -519,33 +520,33 @@ private struct WalletView: View {
                 }
             } else {
                 HStack {
-                    Text("Spendable balance").font(.subheadline.weight(.semibold)).foregroundStyle(inkMuted)
+                    Text("Spendable balance").font(.subheadline.weight(.semibold)).foregroundStyle(portfolioMuted)
                     Spacer()
                     Button { hide.toggle() } label: {
                         Image(systemName: hide ? "eye.slash" : "eye")
-                            .frame(width: 44, height: 44).foregroundStyle(inkMuted)
+                            .frame(width: 44, height: 44).foregroundStyle(portfolioMuted)
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel(hide ? "Show balances" : "Hide balances")
                 }
                 Text(hide ? "••••••" : units(wallet.balance["spendable"]))
                     .font(.system(size: 40, weight: .semibold)).monospacedDigit()
-                    .foregroundStyle(wallet.balance["spendable"] == nil || hide ? inkWhite : mint)
+                    .foregroundStyle(wallet.balance["spendable"] == nil || hide ? portfolioText : portfolioAmount)
                     .lineLimit(1).minimumScaleFactor(0.45)
                 Text(wallet.endpoint.isEmpty ? "Pair a node to load your balance." : "Available across this wallet")
-                    .font(.subheadline).foregroundStyle(inkMuted)
+                    .font(.subheadline).foregroundStyle(portfolioMuted)
             }
         }
-        .foregroundStyle(inkWhite)
+        .foregroundStyle(portfolioText)
         .padding(18)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(financeColor(0x103461, 0x103461))
-        .overlay(alignment: .leading) { Rectangle().fill(financeColor(0x74C8FF, 0x74C8FF)).frame(width: 3) }
+        .background(financeColor(0x103461, 0xE1F0FC))
+        .overlay(alignment: .leading) { Rectangle().fill(financeColor(0x74C8FF, 0x1C65A7)).frame(width: 3) }
     }
 
-    private var inkWhite: Color { financeColor(0xF4FAFF, 0xF4FAFF) }
-    private var inkMuted: Color { financeColor(0xBFDDFC, 0xBFDDFC) }
-    private var mint: Color { financeColor(0x9AF2D5, 0x9AF2D5) }
+    private var portfolioText: Color { financeColor(0xF4FAFF, 0x0C2942) }
+    private var portfolioMuted: Color { financeColor(0xBFDDFC, 0x345D83) }
+    private var portfolioAmount: Color { financeColor(0x9AF2D5, 0x126853) }
 
     private func action(_ title: String, primary: Bool = false, ink: Bool = false,
                         perform: @escaping () -> Void) -> some View {
@@ -555,9 +556,9 @@ private struct WalletView: View {
                 .multilineTextAlignment(.center)
                 .padding(.horizontal, 10).padding(.vertical, 7)
                 .frame(minHeight: 44).frame(maxWidth: .infinity)
-                .foregroundStyle(primary ? .white : ink ? inkWhite : accent)
-                .background(primary ? financeColor(0x245BBB, 0x194AA7) : ink ? financeColor(0x224A73, 0x224A73) : surface)
-                .overlay { Rectangle().strokeBorder(primary ? .clear : ink ? inkMuted.opacity(0.5) : line) }
+                .foregroundStyle(primary ? .white : ink ? portfolioText : accent)
+                .background(primary ? financeColor(0x245BBB, 0x194AA7) : ink ? financeColor(0x224A73, 0xF3F8FF) : surface)
+                .overlay { Rectangle().strokeBorder(primary ? .clear : ink ? portfolioMuted.opacity(0.5) : line) }
         }.buttonStyle(.plain)
     }
 
@@ -582,7 +583,7 @@ private struct WalletView: View {
             case 4: settingsScreen
             default: overviewScreen
             }
-
+            shortcutsFooter
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(canvas.ignoresSafeArea())
@@ -741,18 +742,9 @@ private struct WalletView: View {
     private var accountHeader: some View {
         VStack(spacing: 8) {
             HStack(spacing: 8) {
-                if tab == 0 {
-                    Image("CairnMark").resizable().scaledToFit().frame(width: 49, height: 29)
-                        .accessibilityHidden(true)
-                    Text("Cairn").font(.title2.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.7)
-                } else {
-                    Button { tab = 0 } label: {
-                        Label("Home", systemImage: "chevron.left")
-                            .font(.subheadline.weight(.semibold))
-                            .padding(.horizontal, 10).frame(minHeight: 44)
-                            .background(surface).overlay { Rectangle().strokeBorder(line) }
-                    }.buttonStyle(.plain).accessibilityLabel("Back to wallet home")
-                }
+                Image("CairnMark").resizable().scaledToFit().frame(width: 49, height: 29)
+                    .accessibilityHidden(true)
+                Text("Cairn").font(.title2.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.7)
                 Spacer(minLength: 4)
                 Button {
                     withAnimation(.easeInOut(duration: 0.16)) { showNetworks.toggle() }
@@ -799,6 +791,27 @@ private struct WalletView: View {
         .frame(maxWidth: 728).padding(.horizontal, 16).padding(.vertical, 8)
         .frame(maxWidth: .infinity).background(surface)
         .overlay(alignment: .bottom) { Rectangle().fill(line).frame(height: 1) }
+    }
+
+    private var shortcutsFooter: some View {
+        Button { showShortcuts = true } label: {
+            Label("Shortcuts", systemImage: "square.grid.2x2")
+                .font(.subheadline.weight(.semibold))
+                .frame(maxWidth: .infinity, minHeight: 46)
+                .background(surface)
+                .overlay { Rectangle().strokeBorder(line) }
+        }
+        .buttonStyle(.plain).foregroundStyle(accent)
+        .confirmationDialog("Shortcuts", isPresented: $showShortcuts, titleVisibility: .visible) {
+            Button("Wallet overview") { tab = 0 }
+            Button("Send CRN") { tab = 1 }
+            Button("Receive CRN") { tab = 2 }
+            Button("Activity") { tab = 3 }
+            Button("Wallet settings") { tab = 4 }
+        }
+        .frame(maxWidth: 728).padding(.horizontal, 16).padding(.vertical, 7)
+        .frame(maxWidth: .infinity).background(surface)
+        .overlay(alignment: .top) { Rectangle().fill(line).frame(height: 1) }
     }
 
     private var homeShortcuts: some View {

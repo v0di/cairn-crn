@@ -1,0 +1,20 @@
+{
+  "total": 5,
+  "failures": 0,
+  "lintIssues": 0,
+  "bothWalletCardPalettesPassContrast": true,
+  "suites": [
+    {
+      "name": "org.cairn.wallet.QRDecoderTest",
+      "tests": 2,
+      "failures": 0,
+      "errors": 0
+    },
+    {
+      "name": "org.cairn.wallet.WalletStyleTest",
+      "tests": 3,
+      "failures": 0,
+      "errors": 0
+    }
+  ]
+}

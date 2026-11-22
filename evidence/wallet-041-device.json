@@ -1,0 +1,8 @@
+{
+  "passes": 1,
+  "case": "nativeBridgeCreatesBacksUpAndRestoresIsolatedWallets",
+  "seconds": 1.335,
+  "isolatedFixture": true,
+  "testSignerMatchesApp": true,
+  "fixtureApkSha256": "3f9263baa735323166e7558272a63722388f2dfec761e04a6252da654cc56bcd"
+}

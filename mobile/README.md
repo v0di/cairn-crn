@@ -28,7 +28,7 @@ Moving the node, changing the name or restarting the phone listener may require 
 
 ## Android build
 
-Wallet release 0.4.0 opens to an account home with a spendable balance, action shortcuts and a funds breakdown. Select Send CRN, Receive CRN, Activity or Wallet settings directly from Home. Pair a node and manage backups in Wallet settings. A saved wallet starts locked on each app launch. Unlock on Overview with the wallet password. Choose Settings → Wallet security → Lock wallet to close the session and hide its address, balances and activity. Lock and unlock show a 560 ms animation with a turning key and hinged shackle. Android and iOS respect reduced-motion settings. The payment form shows the single-payment limit when a transfer needs more inputs than one transaction can use. Pairing credentials and encrypted wallets use atomic storage. Install the Android APK over the existing Cairn app to retain the wallet and pairing. Use a fresh desktop invitation when pairing again.
+Wallet release 0.4.1 opens to an account home with a spendable balance, action shortcuts and a funds breakdown. Select Send CRN, Receive CRN, Activity or Wallet settings directly from Home. The bottom Shortcuts button opens quick actions, including Wallet overview, from every screen. Pair a node and manage backups in Wallet settings. The account card has separate light and dark palettes. A saved wallet starts locked on each app launch. Unlock on Overview with the wallet password. Choose Settings → Wallet security → Lock wallet to close the session and hide its address, balances and activity. Lock and unlock show a 560 ms animation with a turning key and hinged shackle. Android and iOS respect reduced-motion settings. The payment form shows the single-payment limit when a transfer needs more inputs than one transaction can use. Pairing credentials and encrypted wallets use atomic storage. Install the Android APK over the existing Cairn app to retain the wallet and pairing. Use a fresh desktop invitation when pairing again.
 
 Use the pinned Rust toolchain, Java 21, Android SDK 36, Build Tools 36.0.0 and NDK r30 `30.0.16248370`. Set `JAVA_HOME`, `ANDROID_HOME` and `CARGO_HOME`, and run from the project:
 
@@ -44,7 +44,7 @@ The debug APK uses `org.cairn.wallet.rustdev`. For an in-place update, use the s
 On a test device or emulator, install the standalone APK and the instrumented test package, then run the test runner. Substitute a serial from `adb devices` for `TEST_SERIAL`.
 
 ```powershell
-adb -s TEST_SERIAL install -r dist/Cairn-Android-0.4.0/Cairn-Wallet-rustdev.apk
+adb -s TEST_SERIAL install -r dist/Cairn-Android-0.4.1/Cairn-Wallet-rustdev.apk
 adb -s TEST_SERIAL install -r mobile/android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 adb -s TEST_SERIAL shell am instrument -w org.cairn.wallet.rustdev.test/androidx.test.runner.AndroidJUnitRunner
 ```

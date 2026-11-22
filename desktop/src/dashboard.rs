@@ -50,6 +50,16 @@ impl Cairn {
                     theme::column(ui, width, |ui| self.account_bar(ui, t, narrow))
                 });
             });
+        egui::Panel::left("wallet-sections")
+            .exact_size(if narrow { 57.0 } else { 210.0 })
+            .resizable(false)
+            .frame(
+                Frame::new()
+                    .fill(t.surface)
+                    .stroke(Stroke::new(1.0, t.line))
+                    .inner_margin(Margin::symmetric(if narrow { 6 } else { 12 }, 17)),
+            )
+            .show(ui, |ui| self.sidebar(ui, t, narrow));
         let notification_bounds = ui.available_rect_before_wrap();
         egui::CentralPanel::no_frame().show(ui, |ui| {
             egui::ScrollArea::vertical()
@@ -127,6 +137,25 @@ impl Cairn {
                         });
                     });
             });
+    }
+
+    fn sidebar(&mut self, ui: &mut Ui, t: Theme, compact: bool) {
+        for (index, (view, label, icon)) in NAVIGATION.into_iter().enumerate() {
+            if index == 4 {
+                ui.add_space(5.0);
+                ui.separator();
+                ui.add_space(5.0);
+            }
+            if theme::sidebar_item(ui, t, icon, label, compact, self.view == view).clicked() {
+                self.view = view;
+            }
+        }
+        ui.add_space(7.0);
+        ui.add_enabled_ui(self.task.is_none(), |ui| {
+            if theme::sidebar_item(ui, t, Icon::Phone, "Pair a phone", compact, false).clicked() {
+                self.connect_phone(ui.ctx());
+            }
+        });
     }
 
     fn account_bar(&mut self, ui: &mut Ui, t: Theme, narrow: bool) {
@@ -309,11 +338,6 @@ impl Cairn {
             ui.add_enabled_ui(self.task.is_none(), |ui| self.overview_page(ui, t));
             return;
         }
-        if theme::action(ui, t, "‹  Home", false).clicked() {
-            self.view = View::Overview;
-            return;
-        }
-        ui.add_space(7.0);
         let heading = match self.view {
             View::Send => "Send CRN",
             View::Receive => "Receive CRN",
@@ -458,27 +482,14 @@ impl Cairn {
             (View::Send, Icon::Send, "Send CRN"),
             (View::Receive, Icon::Receive, "Receive CRN"),
             (View::History, Icon::Activity, "Activity"),
-            (View::Wallet, Icon::Shield, "Wallet & backup"),
-            (View::Node, Icon::Node, "Node & mining"),
-            (View::Overview, Icon::Phone, "Pair a phone"),
         ];
-        let columns = if ui.available_width() >= 760.0 {
-            6
-        } else if ui.available_width() >= 425.0 {
-            3
-        } else {
-            2
-        };
+        let columns = if ui.available_width() >= 440.0 { 3 } else { 2 };
         ui.spacing_mut().item_spacing.x = 9.0;
         for row in services.chunks(columns) {
-            ui.columns(columns, |tiles| {
+            ui.columns(row.len(), |tiles| {
                 for (&(view, icon, label), tile) in row.iter().zip(tiles) {
                     if theme::shortcut(tile, t, icon, label, view == View::Send).clicked() {
-                        if view == View::Overview {
-                            self.connect_phone(tile.ctx());
-                        } else {
-                            self.view = view;
-                        }
+                        self.view = view;
                     }
                 }
             });

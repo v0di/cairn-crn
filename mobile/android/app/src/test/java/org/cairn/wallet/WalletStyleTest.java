@@ -1,6 +1,7 @@
 package org.cairn.wallet;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertTrue;
 
 import org.junit.Test;
@@ -16,6 +17,18 @@ public final class WalletStyleTest {
       assertContrast(style.green(), style.positiveBg());
       assertContrast(style.amber(), style.warningBg());
       assertContrast(style.red(), style.errorBg());
+    }
+  }
+
+  @Test public void portfolioFollowsAppearanceAndKeepsAllTextReadable() {
+    var light = WalletStyle.portfolio(false);
+    var dark = WalletStyle.portfolio(true);
+    assertNotEquals(light.surface(), dark.surface());
+    assertNotEquals(light.text(), dark.text());
+    for (var colors : new WalletStyle.Portfolio[]{light, dark}) {
+      assertContrast(colors.text(), colors.surface());
+      assertContrast(colors.muted(), colors.surface());
+      assertContrast(colors.amount(), colors.surface());
     }
   }
 

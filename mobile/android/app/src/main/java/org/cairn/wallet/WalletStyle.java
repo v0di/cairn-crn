@@ -13,6 +13,15 @@ final class WalletStyle {
                  int purple, int primary, int soft, int green, int amber, int red,
                  int positiveBg, int warningBg, int errorBg) {}
 
+  record Portfolio(int surface, int border, int text, int muted, int amount) {}
+
+  private static final Portfolio PORTFOLIO_LIGHT =
+      new Portfolio(0xFFE1F0FC, 0xFFAACCE8, 0xFF0C2942, 0xFF345D83, 0xFF126853);
+  private static final Portfolio PORTFOLIO_DARK =
+      new Portfolio(0xFF103461, 0xFF476F97, 0xFFF4FAFF, 0xFFBFDDFC, 0xFF9AF2D5);
+
+  static Portfolio portfolio(boolean dark) { return dark ? PORTFOLIO_DARK : PORTFOLIO_LIGHT; }
+
   private static final Palette LIGHT = new Palette(
       0xFFEAF2FA, 0xFFFBFDFF, 0xFFF3F8FE, 0xFFC7D9EB, 0xFF0C2942, 0xFF455E77,
       0xFF154989, 0xFF194AA7, 0xFFDFEDFD, 0xFF126853, 0xFF805014, 0xFFA12D4B,

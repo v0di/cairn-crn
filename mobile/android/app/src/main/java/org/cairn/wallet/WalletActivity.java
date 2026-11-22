@@ -22,6 +22,7 @@ import android.text.style.ForegroundColorSpan;
 import android.text.style.RelativeSizeSpan;
 import android.view.Gravity;
 import android.view.View;
+import android.view.Window;
 import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.EditText;
@@ -394,7 +395,7 @@ public final class WalletActivity extends AppCompatActivity {
     notice.setMargins(dp(16), dp(4), dp(16), dp(6));
     shell.addView(messageView, notice);
     updateMessage();
-
+    shell.addView(shortcutsFooter());
     ViewCompat.setOnApplyWindowInsetsListener(shell, (view, insets) -> {
       var safe = insets.getInsets(WindowInsetsCompat.Type.systemBars()
           | WindowInsetsCompat.Type.displayCutout());
@@ -431,23 +432,15 @@ public final class WalletActivity extends AppCompatActivity {
     frame.setBackgroundColor(palette.surface());
     LinearLayout row = row();
     row.setPadding(dp(14), dp(6), dp(12), dp(6));
-    if (!"Wallet".equals(page)) {
-      Button back = action("‹ Home", false, () -> select("Wallet"));
-      back.setContentDescription("Back to wallet home");
-      LinearLayout.LayoutParams backPlacement = new LinearLayout.LayoutParams(
-          LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-      backPlacement.rightMargin = dp(6);
-      row.addView(back, backPlacement);
-    }
+
     ImageView mountain = new ImageView(this);
     mountain.setImageResource(dark() ? R.drawable.cairn_mark_night : R.drawable.cairn_mark);
     mountain.setScaleType(ImageView.ScaleType.FIT_CENTER);
     mountain.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-    if ("Wallet".equals(page)) row.addView(mountain, new LinearLayout.LayoutParams(dp(49), dp(34)));
+    row.addView(mountain, new LinearLayout.LayoutParams(dp(49), dp(34)));
     TextView brand = text("Cairn", 25, palette.text(), true);
     brand.setPadding(dp(5), 0, 0, 0);
     brand.setMaxLines(1);
-    if (!"Wallet".equals(page)) brand.setText("");
     row.addView(brand, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
     Button networks = action(network.substring(0, 1).toUpperCase(Locale.ROOT) + network.substring(1),
         false, this::chooseNetwork);
@@ -465,6 +458,34 @@ public final class WalletActivity extends AppCompatActivity {
     separator.setBackgroundColor(palette.line());
     frame.addView(separator, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, dp(1), Gravity.BOTTOM));
     return frame;
+  }
+
+  private FrameLayout shortcutsFooter() {
+    FrameLayout bar = new FrameLayout(this);
+    bar.setBackgroundColor(palette.surface());
+    View rule = new View(this);
+    rule.setBackgroundColor(palette.line());
+    bar.addView(rule, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, dp(1)));
+    Button menu = action("Shortcuts", false, this::showShortcuts);
+    FrameLayout.LayoutParams placement = new FrameLayout.LayoutParams(
+        FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER);
+    placement.setMargins(dp(18), dp(7), dp(18), dp(7));
+    bar.addView(menu, placement);
+    return bar;
+  }
+
+  private void showShortcuts() {
+    String[] labels = {"Wallet overview", "Send CRN", "Receive CRN", "Activity", "Wallet settings"};
+    AlertDialog sheet = new AlertDialog.Builder(this).setTitle("Shortcuts")
+        .setItems(labels, (dialog, selected) -> select(PAGES[selected]))
+        .setNegativeButton("Close", null).show();
+    Window window = sheet.getWindow();
+    if (window != null) {
+      window.setGravity(Gravity.BOTTOM);
+      int width = Math.min(getResources().getDisplayMetrics().widthPixels - dp(24), dp(616));
+      window.setLayout(width, WindowManager.LayoutParams.WRAP_CONTENT);
+      window.setBackgroundDrawable(WalletStyle.surface(palette.surface(), palette.line(), dp(12), dp(1)));
+    }
   }
 
   private void select(String target) {
@@ -499,18 +520,15 @@ public final class WalletActivity extends AppCompatActivity {
 
   private void overview() {
     boolean hasWallet = !walletAddress().isEmpty();
-    final int ice = 0xFFF4FAFF;
-    final int mutedIce = 0xFFBFDDFC;
-    final int mint = 0xFF9AF2D5;
-    final int ink = 0xFF103461;
+    WalletStyle.Portfolio colors = WalletStyle.portfolio(dark());
     LinearLayout portfolio = stack();
-    portfolio.setBackground(WalletStyle.surface(ink, 0xFF476F97, 0, dp(1)));
+    portfolio.setBackground(WalletStyle.surface(colors.surface(), colors.border(), 0, dp(1)));
     portfolio.setPadding(dp(20), dp(17), dp(20), dp(21));
-    TextView account = text("Your wallet", 28, ice, true);
+    TextView account = text("Your wallet", 28, colors.text(), true);
     account.setAccessibilityHeading(true);
     portfolio.addView(account, matchWidth());
     LinearLayout heading = row();
-    TextView caption = text(hasWallet ? "Spendable balance" : "Wallet access", 16, mutedIce, true);
+    TextView caption = text(hasWallet ? "Spendable balance" : "Wallet access", 16, colors.muted(), true);
     caption.setMinimumHeight(dp(40));
     caption.setGravity(Gravity.CENTER_VERTICAL);
     heading.addView(caption, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
@@ -522,15 +540,15 @@ public final class WalletActivity extends AppCompatActivity {
     }
     portfolio.addView(heading);
     if (hasWallet) {
-      balanceAmount(portfolio, balance.optString("spendable"), mint, ice, mutedIce, true);
+      balanceAmount(portfolio, balance.optString("spendable"), colors.amount(), colors.text(), colors.muted(), true);
       portfolio.addView(text(wallet.isNull("endpoint") ? "Pair a node to load your balance" : "Available to send",
-          15, mutedIce, false));
+          15, colors.muted(), false));
 
     } else {
       boolean saved = wallet.optBoolean("hasWallet");
-      portfolio.addView(text(saved ? "Wallet locked" : "Set up your wallet", 29, ice, true));
+      portfolio.addView(text(saved ? "Wallet locked" : "Set up your wallet", 29, colors.text(), true));
       portfolio.addView(text(saved ? "Unlock to view balances, receive CRN or send a payment."
-          : "Open a wallet on this network or restore your encrypted backup.", 15, mutedIce, false));
+          : "Open a wallet on this network or restore your encrypted backup.", 15, colors.muted(), false));
       if (saved) {
         addBlock(portfolio, action("Unlock wallet", true, this::unlockWallet), 12);
       } else {

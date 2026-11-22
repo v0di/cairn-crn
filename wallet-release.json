@@ -1,5 +1,5 @@
 {
-  "version": "0.4.0",
-  "build": 15,
-  "desktop": "cairn-wallet-windows-x64-banking"
+  "version": "0.4.1",
+  "build": 16,
+  "desktop": "cairn-wallet-windows-x64-banking-041"
 }

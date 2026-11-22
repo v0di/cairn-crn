@@ -40,3 +40,7 @@ The lock feedback stages key insertion, rotation, and withdrawal over 560 ms wit
 ## Wallet home in version 0.4.0
 
 The apps use a banking home with an account summary and large shortcuts. Each action opens a detail screen with a Home control. Desktop widens the shortcut grid when space permits, and mobile keeps two columns. Cairn branding uses blue with a peach highlight on the Send shortcut. The network picker stays square. Itaú's app guide describes the one-touch access pattern that informed the navigation. [Itaú app guide](https://www.itau.com.br/app-itau)
+
+## Navigation and appearance in version 0.4.1
+
+The desktop lists wallet sections in a left sidebar and keeps the account overview in the main area. Mobile presents a bottom Shortcuts button with Wallet overview and everyday wallet actions. The wallet card theme now follows the app appearance in each native UI. The light palette uses a pale-blue card with dark text, and the dark palette uses deep blue with light text. [Itaú app guide](https://www.itau.com.br/app-itau)

@@ -81,7 +81,14 @@ $publicEvidence = @(
     'wallet-039-desktop-process.json','wallet-039-desktop-layout.json','wallet-039-device.json','wallet-039-phone-layout.json',
     'wallet-039-ios-repeat.json','wallet-039-logo-alignment.json','wallet-039-android-jvm.json'
 )
-foreach ($name in $publicEvidence) {
+$walletEvidence = "wallet-$($releaseInfo.version.Replace('.',''))"
+$publicEvidence += @(
+    "$walletEvidence-android-artifacts.json", "$walletEvidence-android-install.json",
+    "$walletEvidence-android-jvm.json", "$walletEvidence-device.json", "$walletEvidence-phone-layout.json",
+    "$walletEvidence-ios-source.json", "$walletEvidence-ios-repeat.json", "$walletEvidence-desktop-process.json",
+    "$walletEvidence-desktop-layout.json", "$walletEvidence-desktop-package.json"
+)
+foreach ($name in ($publicEvidence | Select-Object -Unique)) {
     $path = Join-Path $root "evidence/$name"
     if (Test-Path -LiteralPath $path -PathType Leaf) { Add-File (Get-Item -LiteralPath $path) }
 }

@@ -608,6 +608,52 @@ pub fn shortcut(ui: &mut Ui, t: Theme, icon: Icon, label: &str, featured: bool) 
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
+pub fn sidebar_item(
+    ui: &mut Ui,
+    t: Theme,
+    icon: Icon,
+    label: &str,
+    compact: bool,
+    selected: bool,
+) -> Response {
+    let (rect, response) =
+        ui.allocate_exact_size(vec2(ui.available_width(), 42.0), egui::Sense::click());
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(
+            egui::accesskit::Role::Button,
+            ui.is_enabled(),
+            selected,
+            label,
+        )
+    });
+    let painter = ui.painter();
+    if selected || response.hovered() {
+        painter.rect_filled(rect, 8, t.soft);
+    }
+    if response.has_focus() {
+        painter.rect_stroke(rect, 8, Stroke::new(1.0, t.purple), StrokeKind::Inside);
+    }
+    let ink = if selected { t.purple } else { t.muted };
+    let x = if compact {
+        rect.center().x
+    } else {
+        rect.left() + 20.0
+    };
+    draw_icon(painter, pos2(x, rect.center().y), 20.0, icon, ink);
+    if !compact {
+        painter.text(
+            pos2(rect.left() + 41.0, rect.center().y),
+            Align2::LEFT_CENTER,
+            label,
+            semibold(15.0),
+            ink,
+        );
+    }
+    response
+        .on_hover_text(label)
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
 pub fn brand(ui: &mut Ui, t: Theme) {
     ui.horizontal_centered(|ui| {
         let (rect, _) = ui.allocate_exact_size(vec2(51.0, 29.0), egui::Sense::hover());
@@ -632,14 +678,40 @@ pub fn brand(ui: &mut Ui, t: Theme) {
 }
 
 pub fn portfolio_theme(mut t: Theme) -> Theme {
-    t.dark = true;
-    t.surface = rgb(0x103461);
+    if t.dark {
+        t.surface = rgb(0x103461);
+        t.line = rgb(0x476f97);
+        t.text = rgb(0xf4faff);
+        t.muted = rgb(0xbfddfc);
+        t.purple = rgb(0x74c8ff);
+        t.soft = rgb(0x224a73);
+        t.green = rgb(0x9af2d5);
+    } else {
+        t.surface = rgb(0xe1f0fc);
+        t.line = rgb(0xaacce8);
+        t.text = rgb(0x0c2942);
+        t.muted = rgb(0x345d83);
+        t.purple = rgb(0x1c65a7);
+        t.soft = rgb(0xcfebff);
+        t.green = rgb(0x126853);
+    }
     t.inset = t.surface;
-    t.line = rgb(0x476f97);
-    t.text = rgb(0xf4faff);
-    t.muted = rgb(0xbfddfc);
-    t.purple = rgb(0x74c8ff);
-    t.soft = rgb(0x224a73);
-    t.green = rgb(0x9af2d5);
     t
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn portfolio_palette_tracks_the_selected_theme() {
+        let light = portfolio_theme(Theme::new(false));
+        let dark = portfolio_theme(Theme::new(true));
+        assert!(!light.dark);
+        assert!(dark.dark);
+        assert_ne!(light.surface, dark.surface);
+        assert_ne!(light.line, dark.line);
+        assert_ne!(light.text, dark.text);
+        assert_ne!(light.green, dark.green);
+    }
 }
