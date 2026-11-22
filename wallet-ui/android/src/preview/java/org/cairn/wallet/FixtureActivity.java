@@ -1,0 +1,32 @@
+package org.cairn.wallet;
+
+import android.app.Activity;
+import android.os.Bundle;
+import android.widget.EditText;
+import java.util.List;
+
+/** Visual data is compiled only into the isolated preview application ID. */
+public final class FixtureActivity extends Activity {
+    @Override protected void onCreate(Bundle state) {
+        super.onCreate(state);
+        String screen=getIntent().getStringExtra("screen");
+        boolean dark="dark".equals(getIntent().getStringExtra("theme"));
+        int width=getIntent().getIntExtra("width",0);
+        String name="Harbor Reserve and Long-term Savings";
+        WalletPane.Account example=new WalletPane.Account(name,"Testnet","Harbor Test Node","Height 1,248,460","Contact 3 min ago","Node is behind",
+            "42507318649275","42791818649275","286501000000","75000000000","Cached balance · 3 min ago",List.of(
+                new WalletPane.Entry("Received CRN","tcrn1…f083","Nov 22","185000000000","Pending",true),
+                new WalletPane.Entry("Sent CRN","tcrn1…c189","Nov 22","-64725100365","Confirmed",false),
+                new WalletPane.Entry("Received CRN","tcrn1…a285","Nov 21","1500000000000","Confirmed",true)),
+            "64725100365","1000","64725101365",
+            "tcrn1qq4zaz5e6cvt780vv4ea6deu3x9t63c0s739gtaphy8ykqvm25g49n3h2zghfhsw8s","");
+        WalletPane pane=new WalletPane(this,dark,example,new WalletPane.Input(){
+            @Override public void action(String operation){}
+            @Override public void unlock(EditText entry){entry.setText("");}
+        },false,false,width);
+        boolean showUnlocked="unlocking".equals(screen);
+        var page="locked".equals(screen)||showUnlocked?WalletPane.Screen.LOCKED:"review".equals(screen)?WalletPane.Screen.REVIEW:WalletPane.Screen.HOME;
+        setContentView(pane.build(page));
+        if(showUnlocked)pane.progress(.83f);
+    }
+}

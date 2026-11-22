@@ -2,6 +2,10 @@
 /desktop/target/
 /clients/desktop/target/
 /clients/ios/DerivedData/
+/wallet-ui/desktop/target/
+/wallet-ui/android/.gradle/
+/wallet-ui/android/build/
+/wallet-ui/android/local.properties
 /mobile/rust/target/
 /mobile/android/.gradle/
 /mobile/android/**/build/

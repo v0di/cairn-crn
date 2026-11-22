@@ -1,0 +1,201 @@
+use cairn_rust::{
+    RunResult, now,
+    wallet_client::{self, Workspace},
+};
+use serde_json::{Value, json};
+use std::{
+    path::PathBuf,
+    sync::mpsc::{self, Receiver, SyncSender},
+    thread,
+};
+use zeroize::Zeroizing;
+
+pub enum Command {
+    Open(String),
+    Call(Value, Zeroizing<Vec<u8>>),
+    Existing(String, PathBuf, Zeroizing<Vec<u8>>),
+    Restore(String, PathBuf, Zeroizing<Vec<u8>>),
+    Backup(PathBuf, Zeroizing<Vec<u8>>),
+    LocalNode(String, PathBuf),
+    ScanImage(PathBuf),
+}
+
+pub struct Reply {
+    pub kind: &'static str,
+    pub context: u64,
+    pub value: Result<Value, String>,
+}
+
+pub struct Service {
+    jobs: SyncSender<(&'static str, u64, Command)>,
+    pub replies: Receiver<Reply>,
+}
+
+impl Service {
+    pub fn start(path: PathBuf) -> Self {
+        let (jobs, requests) = mpsc::sync_channel(3);
+        let (responses, replies) = mpsc::channel();
+        thread::spawn(move || {
+            let mut workspace = None;
+            while let Ok((kind, context, job)) = requests.recv() {
+                let value = perform(&path, &mut workspace, job)
+                    .map_err(|e| wallet_client::public_error(&e.to_string()).to_owned());
+                if responses
+                    .send(Reply {
+                        kind,
+                        context,
+                        value,
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+        Self { jobs, replies }
+    }
+    pub fn post(&self, kind: &'static str, context: u64, job: Command) -> bool {
+        self.jobs.try_send((kind, context, job)).is_ok()
+    }
+}
+
+fn perform(
+    path: &std::path::Path,
+    active: &mut Option<Workspace>,
+    job: Command,
+) -> RunResult<Value> {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use cairn_rust::{rpc, store};
+    if let Command::Open(network) = job {
+        let mut next = Workspace::open(path, &network, true)?;
+        let profile = next.execute(json!({"op":"workspace"}), &[])?;
+        *active = Some(next);
+        return Ok(profile);
+    }
+    if let Command::ScanImage(image) = job {
+        return Ok(json!({"payload":crate::qr::read(&image)?}));
+    }
+    let core = active.as_mut().ok_or("workspace-unavailable")?;
+    match job {
+        Command::Call(input, secret) => core.execute(input, &secret),
+        Command::LocalNode(name, path) => core.attach_local(&name, &path),
+        Command::Existing(name, path, secret) => core.open_file(&name, &path, &secret),
+        Command::Restore(name, path, secret) => {
+            let envelope = STANDARD.encode(rpc::bounded(&path, 4096)?);
+            core.execute(
+                json!({"op":"restore-wallet","name":name,"envelope":envelope}),
+                &secret,
+            )
+        }
+        Command::Backup(path, secret) => {
+            let result = core.execute(json!({"op":"backup"}), &secret)?;
+            let envelope = result["envelope"].as_str().ok_or("wallet-backup-format")?;
+            store::write_new(&path, &STANDARD.decode(envelope)?)?;
+            Ok(json!({"saved":true}))
+        }
+        Command::Open(_) | Command::ScanImage(_) => unreachable!(),
+    }
+}
+
+pub fn str_field<'a>(data: &'a Value, key: &str) -> &'a str {
+    data[key].as_str().unwrap_or_default()
+}
+
+pub fn format_amount(value: Option<&str>) -> String {
+    let Some(raw) = value.and_then(|text| text.parse::<i128>().ok()) else {
+        return "—".into();
+    };
+    let units = raw.unsigned_abs();
+    let total = (units / 100_000_000).to_string();
+    let mut grouped = String::new();
+    for (i, ch) in total.chars().enumerate() {
+        if i != 0 && (total.len() - i).is_multiple_of(3) {
+            grouped.push(',');
+        }
+        grouped.push(ch);
+    }
+    let fraction = units % 100_000_000;
+    let prefix = if raw < 0 { "−" } else { "" };
+    if fraction == 0 {
+        return format!("{prefix}{grouped}.00");
+    }
+    let padded = format!("{fraction:08}");
+    let end = padded.trim_end_matches('0').len().max(2);
+    format!("{prefix}{grouped}.{}", &padded[..end])
+}
+
+pub fn date(value: Option<u64>, with_time: bool) -> Option<String> {
+    let utc = time::OffsetDateTime::from_unix_timestamp(value?.try_into().ok()?).ok()?;
+    let month = &utc.month().to_string()[..3];
+    let day = utc.day();
+    Some(if with_time {
+        format!("{month} {day} · {:02}:{:02}", utc.hour(), utc.minute())
+    } else {
+        format!("{month} {day}")
+    })
+}
+
+pub fn network_name(network: &str) -> &'static str {
+    match network {
+        "mainnet" => "Mainnet",
+        "regtest" => "Regtest",
+        _ => "Testnet",
+    }
+}
+
+pub fn last_contact(value: Option<u64>) -> String {
+    let Some(value) = value else {
+        return "No successful contact".into();
+    };
+    let elapsed = now().saturating_sub(value);
+    if elapsed < 45 {
+        "Just now".into()
+    } else if elapsed < 3600 {
+        format!("{} min ago", elapsed / 60)
+    } else {
+        date(Some(value), true).unwrap_or_default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cairn_rust::{consensus::Network, wallet};
+
+    #[test]
+    fn figures_keep_exact_grains_and_missing_amounts_are_visible() {
+        assert_eq!(format_amount(Some("42507318649275")), "425,073.18649275");
+        assert_eq!(format_amount(Some("-64725100365")), "−647.25100365");
+        assert_eq!(format_amount(Some("1000")), "0.00001");
+        assert_eq!(format_amount(Some("0")), "0.00");
+        assert_eq!(format_amount(None), "—");
+    }
+
+    #[test]
+    fn live_service_reopens_a_previous_wallet_and_clears_it_on_network_switch() -> RunResult<()> {
+        let random = u64::from_be_bytes(wallet::random()?);
+        let base = std::env::temp_dir().join(format!("cairn-client-compat-{random}"));
+        let owner = base.join("regtest");
+        std::fs::create_dir_all(&owner)?;
+        let previous = owner.join("local.wallet");
+        let secret = b"Isolated encrypted client test";
+        let address = wallet::create(&previous, Network::named("regtest")?, secret)?;
+        let original = std::fs::read(&previous)?;
+        let mut state = None;
+        let first = perform(&base, &mut state, Command::Open("regtest".into()))?;
+        assert_eq!(first["locked"], true);
+        assert!(first["address"].is_null());
+        let authorized = perform(
+            &base,
+            &mut state,
+            Command::Call(json!({"op":"unlock"}), Zeroizing::new(secret.to_vec())),
+        )?;
+        assert_eq!(authorized["address"], address);
+        let switched = perform(&base, &mut state, Command::Open("testnet".into()))?;
+        assert_eq!(switched["network"], "testnet");
+        assert_eq!(switched["hasWallet"], false);
+        assert!(switched["address"].is_null());
+        assert_eq!(std::fs::read(previous)?, original);
+        Ok(())
+    }
+}

@@ -1,0 +1,263 @@
+package org.cairn.wallet;
+
+import static org.cairn.wallet.Ink.Glyph.*;
+import android.graphics.Bitmap;
+import android.graphics.Color;
+import android.text.InputType;
+import android.text.TextWatcher;
+import android.text.Editable;
+import android.view.Gravity;
+import android.view.View;
+import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import androidx.camera.view.PreviewView;
+import java.util.function.Consumer;
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+final class Controls {
+    private final WalletActivity owner;
+    Controls(WalletActivity activity){owner=activity;}
+
+    void mount(WalletPane.Screen page,WalletPane pane,LinearLayout body){
+        Ink ui=pane.ui;
+        switch(page){
+            case SETUP->setup(ui,pane,body);
+            case WALLETS->wallets(ui,pane,body);
+            case NETWORK->network(ui,pane,body);
+            case SEND->send(ui,pane,body);
+            case AUTHORIZE->authorize(ui,pane,body);
+            case RESULT->result(ui,body);
+            case RECEIVE->receive(ui,body);
+            case SCANNER->scan(ui,body);
+            case SETTINGS->settings(ui,body);
+            case ACTIVITY->activity(ui,body);
+            case TRANSACTION->detail(ui,pane,body);
+            case NOTIFICATIONS->inbox(ui,body);
+            default->throw new IllegalStateException("UI route");
+        }
+        if(!owner.problem.isEmpty())ui.add(body,ui.signal(owner.problem,ui.p.red(),13),10);
+    }
+
+    private LinearLayout box(Ink ui,LinearLayout body,String title){
+        var panel=ui.card(15);ui.add(panel,ui.label(title,17,ui.p.text(),true),0);ui.add(body,panel,11);return panel;
+    }
+    private void button(Ink ui,LinearLayout parent,String title,Ink.Glyph icon,boolean primary,Runnable handler){
+        ui.add(parent,ui.button(title,icon,primary,handler),8);
+    }
+    private void description(Ink ui,LinearLayout target,String text){ui.add(target,ui.label(text,13,ui.p.quiet(),false),8);}
+    private EditText field(Ink ui,LinearLayout parent,String label,String initial,int inputType,Consumer<String> changed){
+        ui.add(parent,ui.label(label,13,ui.p.text(),true),10);
+        var field=new EditText(owner);
+        field.setTextSize(15);field.setInputType(inputType);field.setTextColor(ui.p.text());
+        field.setSaveEnabled(false);field.setPadding(ui.dp(11),ui.dp(9),ui.dp(11),ui.dp(9));field.setMinimumHeight(ui.dp(46));
+        field.setBackground(ui.surface(ui.p.paper(),8,ui.p.line()));field.setText(initial);
+        field.addTextChangedListener(new TextWatcher(){
+            @Override public void beforeTextChanged(CharSequence s,int start,int count,int after){}
+            @Override public void onTextChanged(CharSequence s,int start,int before,int count){changed.accept(s.toString());}
+            @Override public void afterTextChanged(Editable value){}
+        });
+        ui.add(parent,field,6);return field;
+    }
+
+    private void setup(Ink ui,WalletPane pane,LinearLayout body) {
+        var info=box(ui,body,owner.loadingProfile?"Loading wallet":"Set up your wallet");
+        if(owner.loadingProfile){ui.add(info,new android.widget.ProgressBar(owner),8);return;}
+        if(owner.storageFailed){
+            description(ui,info,"Cairn couldn’t read the selected network’s wallet storage.");
+            button(ui,info,"Retry",ARROW,true,()->owner.openNetwork(owner.network));return;
+        }
+        description(ui,info,owner.networkTitle());
+        if(owner.setupMode.isEmpty()){
+            button(ui,info,"Create wallet",WALLET,true,()->owner.setup("create-wallet"));
+            description(ui,info,"Start a new encrypted CRN wallet.");
+            button(ui,info,"Restore wallet",WALLET,false,()->owner.setup("restore-wallet"));
+            description(ui,info,"Import an encrypted Cairn wallet file. The original stays in place.");
+            button(ui,info,"Configure a node",NETWORK,false,()->owner.navigate(WalletPane.Screen.NETWORK));
+            return;
+        }
+        field(ui,info,"Wallet name",owner.walletName,InputType.TYPE_CLASS_TEXT,value->owner.walletName=value);
+        if(owner.setupMode.equals("restore-wallet")){
+            button(ui,info,"Choose encrypted wallet",WALLET,false,owner::chooseBackup);
+            if(!owner.imported.isEmpty())description(ui,info,"Encrypted file selected");
+        }
+        var input=pane.password(info,"Wallet password");
+        input.setOnEditorActionListener((a,b,c)->false);
+        description(ui,info,"Use 12–1,024 bytes. Keep the password with your backup.");
+        button(ui,info,owner.busy?"Working…":"Continue",ARROW,true,()->owner.finishSetup(input));
+        button(ui,info,"Cancel",BACK,false,()->{owner.setupMode="";owner.render();});
+    }
+
+    private void wallets(Ink ui,WalletPane pane,LinearLayout body){
+        var list=owner.profile.optJSONArray("wallets");
+        if(list!=null)for(int i=0;i<list.length();i++){
+            JSONObject row=list.optJSONObject(i);if(row==null)continue;
+            var panel=box(ui,body,row.optString("name"));
+            boolean active=row.optBoolean("active");
+            description(ui,panel,active?(owner.isLocked()?"Encrypted · Active · Locked":"Encrypted · Active"):"Encrypted · Locked");
+            button(ui,panel,"Use wallet",WALLET,false,()->owner.selectWallet(row.optString("id")));
+            button(ui,panel,"Rename",null,false,()->owner.rename(row,true));
+            if(active && !owner.isLocked()) {
+                button(ui,panel,"Lock wallet",LOCK,false,()->owner.lock(true));
+                button(ui,panel,"Back up",null,false,owner::backup);
+            }
+            button(ui,panel,"Remove from list",null,false,()->owner.removeWallet(row));
+        }
+        var actions=box(ui,body,"Add wallet");
+        button(ui,actions,"Create wallet",WALLET,true,()->owner.setup("create-wallet"));
+        button(ui,actions,"Restore wallet",RECEIVE,false,()->owner.setup("restore-wallet"));
+    }
+
+    private void network(Ink ui,WalletPane pane,LinearLayout body){
+        var summary=box(ui,body,owner.networkTitle()+" nodes");
+        button(ui,summary,"Reconnect",NETWORK,false,()->owner.requestStatus(true));
+        var nodes=owner.profile.optJSONArray("nodes");
+        if(nodes!=null)for(int i=0;i<nodes.length();i++){
+            JSONObject row=nodes.optJSONObject(i);if(row==null)continue;
+            var panel=box(ui,body,row.optString("name"));
+            ui.add(panel,ui.identifier(row.optString("endpoint")),6);
+            if(row.optBoolean("active"))description(ui,panel,"Active node");
+            button(ui,panel,"Test connection",NETWORK,false,()->owner.nodeAction("test-node",row));
+            button(ui,panel,"Use this node",null,false,()->owner.nodeAction("use-node",row));
+            button(ui,panel,"Edit name",null,false,()->owner.rename(row,false));
+            button(ui,panel,"Remove node",null,false,()->owner.nodeAction("remove-node",row));
+        }
+        var panel=box(ui,body,"Pair a node");
+        button(ui,panel,"Pair by QR",SCAN,true,()->owner.startScan(true));
+        field(ui,panel,"Node name",owner.nodeName,InputType.TYPE_CLASS_TEXT,value->owner.nodeName=value);
+        field(ui,panel,"Pairing invitation",owner.invitation,InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_MULTI_LINE,value->owner.invitation=value);
+        button(ui,panel,"Review node",ARROW,false,owner::reviewNode);
+        if(owner.inspectedCode.equals(owner.invitation.trim()) && owner.inspected.has("fingerprint")){
+            ui.rule(panel,10);ui.add(panel,ui.label("Review node",16,ui.p.text(),true),8);
+            pane.pair(panel,"Network",owner.inspected.optString("network"),false);
+            description(ui,panel,"Endpoint");ui.add(panel,ui.identifier(owner.inspected.optString("address")),6);
+            description(ui,panel,"Identity fingerprint");ui.add(panel,ui.identifier(owner.inspected.optString("fingerprint")),6);
+            button(ui,panel,"Pair node",NETWORK,true,owner::pairNode);
+        }
+    }
+
+    private void send(Ink ui,WalletPane pane,LinearLayout body){
+        var details=box(ui,body,"Enter payment details");
+        description(ui,details,owner.profile.optString("name")+" · "+owner.networkTitle());
+        String balance=owner.funds();
+        pane.pair(details,"Available balance",owner.hidden?"•••••":WalletPane.money(balance),true);
+        field(ui,details,"Recipient address",owner.recipient,InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_MULTI_LINE,value->owner.recipient=value);
+        button(ui,details,"Scan address",SCAN,false,()->owner.startScan(false));
+        field(ui,details,"Amount in CRN",owner.amount,InputType.TYPE_CLASS_NUMBER|InputType.TYPE_NUMBER_FLAG_DECIMAL,value->owner.amount=value);
+        if(owner.profile.isNull("endpoint")){
+            description(ui,details,"Connect a node to review the network fee and submit a payment.");
+            button(ui,details,"Open Network",NETWORK,false,()->owner.navigate(WalletPane.Screen.NETWORK));
+        }else button(ui,details,"Review payment",ARROW,true,owner::prepare);
+    }
+
+    private void authorize(Ink ui,WalletPane pane,LinearLayout body){
+        var panel=box(ui,body,"Authorize payment");
+        pane.pair(panel,"Total debit",owner.hidden?"•••••":WalletPane.money(owner.review.optString("total"))+" CRN",true);
+        description(ui,panel,"Use your wallet password to sign and submit the transaction you reviewed.");
+        var password=pane.password(panel,"Wallet password");
+        password.setOnEditorActionListener((a,b,c)->false);
+        button(ui,panel,owner.busy?"Submitting…":"Sign and submit",LOCK,true,()->owner.submitPayment(password));
+        button(ui,panel,"Back to review",BACK,false,()->owner.navigate(WalletPane.Screen.REVIEW));
+        if(!owner.problem.isEmpty())button(ui,panel,"Review again",ARROW,false,()->owner.navigate(WalletPane.Screen.SEND));
+    }
+
+    private void result(Ink ui,LinearLayout body){
+        boolean uncertain=owner.outcome.optBoolean("uncertain");
+        String state=owner.outcome.optString("state");
+        var panel=box(ui,body,uncertain?"Submission status unknown":state.startsWith("confirmed")?"Transaction confirmed":"Awaiting confirmation");
+        description(ui,panel,"Transaction ID");
+        String id=owner.outcome.optString("txid");ui.add(panel,ui.identifier(id),6);
+        if(state.equals("unknown"))description(ui,panel,"The current node has no record of this transaction yet.");
+        button(ui,panel,"Copy ID",COPY,false,()->owner.copy(id,"Transaction ID copied"));
+        button(ui,panel,"Check status",NETWORK,true,()->owner.paymentStatus(false));
+        if(uncertain&&state.equals("unknown"))button(ui,panel,"Retry same transaction",SEND,false,()->owner.paymentStatus(true));
+        if(!uncertain)button(ui,panel,"View activity",LIST,false,()->owner.navigate(WalletPane.Screen.ACTIVITY));
+    }
+
+    private void receive(Ink ui,LinearLayout body){
+        var panel=box(ui,body,"Receiving address");
+        description(ui,panel,owner.profile.optString("name")+" · "+owner.networkTitle());
+        String address=owner.profile.optString("address");
+        if(address.isEmpty()){description(ui,panel,"Unlock your wallet to view its receiving address.");return;}
+        try{
+            var code=new com.google.zxing.qrcode.QRCodeWriter().encode(address,com.google.zxing.BarcodeFormat.QR_CODE,432,432);
+            int side=code.getWidth();int[] dots=new int[side*side];
+            for(int y=0;y<side;y++)for(int x=0;x<side;x++)dots[y*side+x]=code.get(x,y)?Color.BLACK:Color.WHITE;
+            var qr=new ImageView(owner);qr.setImageBitmap(Bitmap.createBitmap(dots,side,side,Bitmap.Config.ARGB_8888));
+            qr.setContentDescription("Receiving address QR code");qr.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            var size=new LinearLayout.LayoutParams(-1,ui.dp(246));size.topMargin=ui.dp(14);qr.setLayoutParams(size);panel.addView(qr);
+        }catch(com.google.zxing.WriterException error){description(ui,panel,"QR code could not be generated.");}
+        ui.add(panel,ui.identifier(address),11);
+        button(ui,panel,"Copy address",COPY,true,()->owner.copy(address,"Address copied"));
+        button(ui,panel,"Share address",null,false,()->owner.share(address));
+    }
+
+    private void scan(Ink ui,LinearLayout body){
+        var panel=box(ui,body,owner.pairingScan?"Pair a node":"Scan payment QR");
+        var viewport=new FrameLayout(owner);viewport.setBackground(ui.surface(ui.p.layer(),12,ui.p.line()));
+        var camera=new PreviewView(owner);viewport.addView(camera,new FrameLayout.LayoutParams(-1,-1));
+        var outline=ui.icon(SCAN,0xffe4f1fa);
+        viewport.addView(outline,new FrameLayout.LayoutParams(ui.dp(116),ui.dp(116),Gravity.CENTER));
+        var cameraSize=new LinearLayout.LayoutParams(-1,ui.dp(246));cameraSize.topMargin=ui.dp(11);panel.addView(viewport,cameraSize);
+        var torch=ui.button("Toggle torch",null,false,owner::torch);torch.setVisibility(View.GONE);ui.add(panel,torch,8);
+        button(ui,panel,"Enable camera",SCAN,false,owner::askCamera);
+        button(ui,panel,"Open QR image",SCAN,false,owner::chooseImage);
+        field(ui,panel,"Decoded value",owner.scanned,InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_MULTI_LINE,value->owner.scanned=value);
+        button(ui,panel,owner.pairingScan?"Review node":"Use recipient",ARROW,true,()->owner.acceptCode(owner.scanned.trim()));
+        owner.camera(camera,torch);
+    }
+
+    private void settings(Ink ui,LinearLayout body){
+        var appearance=box(ui,body,"Appearance");
+        for(String value:new String[]{"system","light","dark"}){
+            String label=value.substring(0,1).toUpperCase(java.util.Locale.ROOT)+value.substring(1);
+            button(ui,appearance,label,null,owner.theme().equals(value),()->owner.theme(value));
+        }
+        var privacy=box(ui,body,"Privacy and security");
+        button(ui,privacy,owner.hidden?"Show balances":"Hide balances",EYE,false,()->owner.action("visibility"));
+        description(ui,privacy,"The wallet locks when the app goes to the background.");
+        button(ui,privacy,"Manage wallets",WALLET,false,()->owner.navigate(WalletPane.Screen.WALLETS));
+        var connection=box(ui,body,"Network and notifications");
+        button(ui,connection,"Network settings",NETWORK,false,()->owner.navigate(WalletPane.Screen.NETWORK));
+        button(ui,connection,"Notifications",BELL,false,owner::notifications);
+        var about=box(ui,body,"About CAIRN");
+        description(ui,about,"Wallet 0.6.0 · Rust core 0.3.0");
+    }
+
+    private void activity(Ink ui,LinearLayout body){
+        var bar=ui.row();
+        String[] titles={"All","Sent","Received"};
+        for(int i=0;i<titles.length;i++){int index=i;ui.expand(bar,ui.button(titles[i],null,owner.historyMode==i,()->{owner.historyMode=index;owner.render();}));}
+        ui.add(body,bar,3);
+        var find=field(ui,body,"Search transaction ID",owner.query,InputType.TYPE_CLASS_TEXT,value->owner.query=value);
+        find.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH);
+        find.setOnEditorActionListener((view,id,event)->{if(id==android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH){owner.render();return true;}return false;});
+        if(owner.view.optJSONObject("history")!=null && !owner.view.optJSONObject("history").isNull("cursor"))
+            button(ui,body,"Older transactions",null,false,owner::older);
+    }
+
+    private void detail(Ink ui,WalletPane pane,LinearLayout body){
+        JSONObject row=owner.selected;
+        var panel=box(ui,body,row.optLong("confirmations")>0?"Confirmed":"Awaiting confirmation");
+        ui.add(panel,ui.figures(owner.hidden?"•••••":WalletPane.money(row.optString("net"))+" CRN",27,ui.p.text(),true),10);
+        pane.pair(panel,"Wallet",owner.profile.optString("name"),false);
+        pane.pair(panel,"Network",owner.networkTitle(),false);
+        pane.pair(panel,"Confirmations",Long.toString(row.optLong("confirmations")),true);
+        description(ui,panel,"Transaction ID");
+        String id=row.optString("txid");ui.add(panel,ui.identifier(id),6);
+        button(ui,panel,"Copy ID",COPY,true,()->owner.copy(id,"Transaction ID copied"));
+        button(ui,panel,"Back to activity",BACK,false,()->owner.navigate(WalletPane.Screen.ACTIVITY));
+    }
+
+    private void inbox(Ink ui,LinearLayout body){
+        JSONArray notices=owner.notices.optJSONArray("entries");
+        if(notices==null || notices.length()==0){description(ui,body,"No notifications yet.");return;}
+        for(int i=0;i<notices.length();i++){
+            JSONObject notice=notices.optJSONObject(i);if(notice==null)continue;
+            var item=box(ui,body,notice.optString("title"));description(ui,item,notice.optBoolean("read")?"Read":"Unread");
+        }
+        button(ui,body,"Mark all as read",CHECK,false,()->owner.readNotices(true));
+    }
+}

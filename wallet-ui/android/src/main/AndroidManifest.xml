@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <application android:allowBackup="false" android:dataExtractionRules="@xml/wallet_data"
+        android:fullBackupContent="false" android:label="@string/wallet_title" android:icon="@drawable/cairn_launcher"
+        android:theme="@style/CairnWallet" android:usesCleartextTraffic="false">
+        <activity android:name=".WalletActivity" android:exported="true" android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

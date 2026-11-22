@@ -1,0 +1,26 @@
+[package]
+name = "cairn-wallet-desktop"
+version = "0.6.0"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT"
+publish = false
+
+[features]
+visual-fixtures = []
+
+[dependencies]
+cairn-rust = { path = "../.." }
+eframe = { version = "=0.37.0", default-features = false, features = ["default_fonts", "glow", "wayland", "x11", "accesskit", "clipboard"] }
+image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg"] }
+serde_json = "=1.0.149"
+zeroize = "=1.8.2"
+time = { version = "=0.3.55", default-features = false, features = ["std"] }
+base64 = "=0.22.1"
+rfd = { version = "=0.18.0", default-features = false, features = ["xdg-portal"] }
+qrcode = { version = "=0.14.1", default-features = false }
+rqrr = { version = "=0.11.0", default-features = false }
+
+[profile.release]
+codegen-units = 1
+lto = "thin"
