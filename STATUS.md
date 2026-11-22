@@ -116,3 +116,9 @@ The Cairn Rust implementation includes the node, miner, CLI, desktop wallet, and
 Fresh native clients and a shared Rust wallet workspace are staged in [clients](clients/README.md). The existing encrypted wallet and pairing formats are used directly. The candidate uses separate launcher and package commands while desktop startup, Android device behavior, and iOS native compilation are qualified. See the current results in [VALIDATION_REPORT.md](VALIDATION_REPORT.md).
 
 Windows packaging and native startup passed. Android 0.5.0 installed in place with the matching development certificate and passed the isolated on-device wallet test. The iOS source package passed manifest and checksum checks. GitHub blocked the macOS job before assigning a runner. Coordinated default-client promotion is pending.
+
+## Wallet interface 0.6.0
+
+- The Windows and Android interfaces in [wallet-ui](wallet-ui/README.md) use a centered credential form and switch screens when the wallet session changes. The project mountain remains the lock screen mark.
+- The shared workspace refreshes a local node's authenticated endpoint after startup or restart. Connection errors distinguish a stopped local node, network mismatch, and an expired phone pairing.
+- `mine status` reports the next target and next block's work. [ECONOMICS.md](ECONOMICS.md) records the initial targets and the easiest targets on each network.

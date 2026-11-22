@@ -85,11 +85,8 @@ struct Wallet {
     reveal: bool,
     password: String,
     error: String,
-    motion: Option<(Instant, bool, Value)>,
-    reduce_motion: bool,
     contact: Option<u64>,
     mark: egui::TextureHandle,
-    lock_sprites: [egui::TextureHandle; 3],
     #[cfg(feature = "visual-fixtures")]
     fixture: Option<Fixture>,
 }
@@ -98,7 +95,6 @@ struct Wallet {
 struct Fixture {
     path: PathBuf,
     requested: bool,
-    lock_phase: Option<(f32, bool)>,
 }
 
 impl Wallet {
@@ -121,17 +117,6 @@ impl Wallet {
             "official Cairn mountain",
             include_bytes!("../../assets/cairn-mark.png"),
         );
-        let lock_sprites = [
-            load(
-                "locked emoji",
-                include_bytes!("../../assets/lock-closed.png"),
-            ),
-            load(
-                "unlocked emoji",
-                include_bytes!("../../assets/lock-open.png"),
-            ),
-            load("key emoji", include_bytes!("../../assets/lock-key.png")),
-        ];
         Self {
             root,
             service: None,
@@ -154,11 +139,8 @@ impl Wallet {
             reveal: false,
             password: String::new(),
             error: String::new(),
-            motion: None,
-            reduce_motion: false,
             contact: None,
             mark,
-            lock_sprites,
             #[cfg(feature = "visual-fixtures")]
             fixture: None,
         }
@@ -213,13 +195,11 @@ impl Wallet {
     }
 
     fn lock_wallet(&mut self) {
-        let animate = !self.locked() && !self.reduce_motion;
         self.generation = self.generation.wrapping_add(1);
         self.busy = None;
         self.clear_private();
         self.page = Page::Overview;
         self.call("lock", json!({"op":"lock"}));
-        self.motion = animate.then(|| (Instant::now(), false, Value::Null));
     }
 
     fn process(&mut self, ctx: &egui::Context) {
@@ -244,11 +224,7 @@ impl Wallet {
                         self.refresh_node = true;
                     }
                     "unlock" => {
-                        if self.reduce_motion {
-                            self.profile = value
-                        } else {
-                            self.motion = Some((Instant::now(), true, value));
-                        }
+                        self.profile = value;
                         self.next_refresh = Instant::now();
                     }
                     "node-status" | "reconnect" => self.node = value,
@@ -272,29 +248,18 @@ impl Wallet {
                 }
             }
         }
-        if ctx.input(|i| i.viewport().minimized == Some(true))
-            && (self.profile["locked"] == false || self.motion.as_ref().is_some_and(|m| m.1))
-        {
+        if ctx.input(|i| i.viewport().minimized == Some(true)) && self.profile["locked"] == false {
             self.lock_wallet();
-            self.motion = None;
-        }
-        if self
-            .motion
-            .as_ref()
-            .is_some_and(|m| m.0.elapsed() >= Duration::from_millis(780))
-            && let Some((_, true, profile)) = self.motion.take()
-        {
-            self.profile = profile;
         }
         if self.service.is_some()
             && self.busy.is_none()
-            && self.motion.is_none()
             && Instant::now() >= self.next_refresh
             && !self.profile.is_null()
         {
             self.next_refresh = Instant::now() + Duration::from_secs(6);
             let refresh_wallet = self.profile["locked"] == false
                 && self.profile["endpoint"].is_string()
+                && self.node["state"] == "connected"
                 && !self.refresh_node;
             self.refresh_node = !self.refresh_node;
             if refresh_wallet {
@@ -303,7 +268,7 @@ impl Wallet {
                 self.call("node-status", json!({"op":"node-status"}));
             }
         }
-        if self.motion.is_some() || self.busy.is_some() {
+        if self.busy.is_some() {
             ctx.request_repaint_after(Duration::from_millis(16));
         } else {
             ctx.request_repaint_after(Duration::from_secs(1));
@@ -695,6 +660,9 @@ impl Wallet {
             let (label, tone) = match state {
                 "behind" => ("Node is behind", theme.amber),
                 "connected" => ("Connected", theme.green),
+                "disconnected" if self.node["problem"] == "rpc-profile-not-running" => {
+                    ("Local node is stopped", theme.amber)
+                }
                 "disconnected" => ("Connection lost", theme.red),
                 _ => ("Node not configured", theme.quiet),
             };
@@ -728,6 +696,15 @@ impl Wallet {
                 &model::last_contact(self.node["lastContact"].as_u64()),
                 false,
             );
+            if state == "disconnected"
+                && let Some(code) = self.node["problem"].as_str()
+            {
+                ui.label(
+                    RichText::new(public_error(code))
+                        .color(theme.quiet)
+                        .size(13.),
+                );
+            }
             ui.add_space(12.);
             if action(ui, theme, "Network details", None, false, vec2(126., 36.)).clicked() {
                 self.page = Page::Network;
@@ -1158,7 +1135,7 @@ impl Wallet {
 
     fn lock_view(&mut self, ui: &mut Ui, theme: Theme) {
         ui.vertical_centered(|ui| {
-            ui.add_space(((ui.ctx().content_rect().height() - 558.) * 0.5).clamp(8., 148.));
+            ui.add_space(((ui.ctx().content_rect().height() - 376.) * 0.5).clamp(8., 210.));
             let width = ui.available_width().clamp(244., 418.);
             ui.allocate_ui_with_layout(vec2(width, 0.), Layout::top_down(Align::Min), |ui| {
                 ui.set_min_width(width);
@@ -1181,16 +1158,7 @@ impl Wallet {
                                 self.brand(ui, theme, false);
                             },
                         );
-                        let animation = self.motion.as_ref().map(|(started, opening, _)| {
-                            ((started.elapsed().as_secs_f32() / 0.78).min(1.), *opening)
-                        });
-                        #[cfg(feature = "visual-fixtures")]
-                        let animation = self
-                            .fixture
-                            .as_ref()
-                            .and_then(|fixture| fixture.lock_phase)
-                            .or(animation);
-                        style::lock_emoji(ui, theme, &self.lock_sprites, animation);
+                        ui.add_space(20.);
                         ui.label(heading("Unlock wallet", 26., theme.ink));
                         ui.label(
                             RichText::new(str_field(&self.profile, "name"))
@@ -1214,11 +1182,9 @@ impl Wallet {
                             style::signal(ui, theme, public_error(&self.error), theme.red, 13.);
                         }
                         ui.add_space(3.);
-                        let verifying = self.busy == Some("unlock") || animation.is_some();
-                        let label = if animation.is_some_and(|(_, opening)| !opening) {
-                            "Locking…"
-                        } else if verifying {
-                            "Unlocking…"
+                        let verifying = self.busy == Some("unlock");
+                        let label = if verifying {
+                            "Verifying password…"
                         } else {
                             "Unlock"
                         };
@@ -1461,8 +1427,12 @@ fn public_error(code: &str) -> &str {
         "wallet-authentication-failed" => "That password didn’t unlock this wallet.",
         "password-length-12-to-1024" => "Use a password between 12 and 1,024 bytes.",
         "wallet-file-missing" => "Select the wallet’s encrypted file or restore a backup.",
-        "phone-connect" | "rpc-timeout" => {
+        "phone-connect" | "rpc-connect" | "rpc-timeout" => {
             "The node didn’t answer. Check the address and try again."
+        }
+        "rpc-profile-not-running" => "Start this local node, then select Reconnect.",
+        "phone-authentication" | "phone-session-expired" | "phone-session-expired-or-network" => {
+            "Pair again with a fresh invitation from this node."
         }
         "wallet-input-limit" => {
             "This payment needs more inputs than one transaction permits. Try a smaller amount."
@@ -1471,9 +1441,11 @@ fn public_error(code: &str) -> &str {
         "amount-precision" | "amount-range" => {
             "Enter a positive amount with at most eight decimal places."
         }
-        "address-network" | "phone-invitation-network" | "node-network" => {
-            "Choose the network that matches the address or node."
-        }
+        "address-network"
+        | "phone-invitation-network"
+        | "phone-network"
+        | "node-network"
+        | "rpc-network-version" => "Choose the network that matches the address or node.",
         "phone-invitation-expired-or-clock" => "Request a fresh invitation from your node.",
         "image-format" | "image-dimensions" | "image-invalid" => {
             "Choose a valid PNG or JPEG under 2,048 pixels on either side."
@@ -1498,13 +1470,7 @@ impl Wallet {
         let network = Network::named("testnet").unwrap();
         let address = wallet::address(network, [21; 32]).unwrap();
         let name = "Harbor Reserve and Long-term Savings";
-        let lock_phase = match view {
-            "key-rising" => Some((0.19, true)),
-            "unlocking" => Some((0.68, true)),
-            "locking" => Some((0.68, false)),
-            _ => None,
-        };
-        app.profile = json!({"hasWallet":true,"locked":view=="locked"||lock_phase.is_some(),"name":name,"address":address,"nodes":[{"active":true,"name":"Harbor Test Node"}]});
+        app.profile = json!({"hasWallet":true,"locked":view=="locked","name":name,"address":address,"nodes":[{"active":true,"name":"Harbor Test Node"}]});
         app.balance = json!({"spendable":"42507318649275","confirmed":"42791818649275","unconfirmed":"286501000000","reserved":"75000000000"});
         app.node = json!({"state":"behind","chain":{"height":1248460},"lastContact":cairn_rust::now()-180});
         app.contact = Some(cairn_rust::now() - 180);
@@ -1522,7 +1488,6 @@ impl Wallet {
         app.fixture = Some(Fixture {
             path: output,
             requested: false,
-            lock_phase,
         });
         app
     }

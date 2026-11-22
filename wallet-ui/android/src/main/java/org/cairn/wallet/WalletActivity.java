@@ -2,7 +2,6 @@ package org.cairn.wallet;
 
 import static org.cairn.wallet.WalletPane.Screen.*;
 import android.Manifest;
-import android.animation.ValueAnimator;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Intent;
@@ -44,7 +43,6 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
     private RustBridge core;
     private WalletPane pane;
     private QrReader camera;
-    private ValueAnimator animation;
     private long version;
     private boolean foreground, refreshed, requestingRefresh, nativeUnlocked;
     private ActivityResultLauncher<String[]> chooseWallet, imageFile;
@@ -93,11 +91,11 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
 
     @Override protected void onStop(){
         super.onStop();foreground=false;cycle.removeCallbacks(refreshTimer);stopCamera();
-        if(profile.optBoolean("hasWallet")&&(nativeUnlocked || !isLocked() || animation!=null))lock(false);
+        if(profile.optBoolean("hasWallet")&&(nativeUnlocked || !isLocked()))lock();
     }
 
     @Override protected void onDestroy(){
-        stopAnimation();stopCamera();cycle.removeCallbacksAndMessages(null);
+        stopCamera();cycle.removeCallbacksAndMessages(null);
         if(pendingBackup!=null)Arrays.fill(pendingBackup,(byte)0);
         super.onDestroy();
         worker.execute(()->{if(core!=null)core.close();});worker.shutdown();
@@ -122,7 +120,7 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
 
     void openNetwork(String next) {
         long scope=++version;
-        stopAnimation();stopCamera();wipePrivate();
+        stopCamera();wipePrivate();
         profile=new JSONObject();node=new JSONObject();network=next;screen=SETUP;
         nativeUnlocked=false;storageFailed=false;loadingProfile=true;busy=true;problem="";
         render();
@@ -161,12 +159,11 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
     private void call(Consumer<JSONObject> response,String operation,Object...fields){work(command(operation,fields),new byte[0],response);}
 
     @Override public void unlock(EditText entry){
-        if(busy || animation!=null)return;
+        if(busy)return;
         nativeUnlocked=true;
         work(command("unlock"),takeSecret(entry),state->{
-            if(!foreground){lock(false);return;}
-            if(ValueAnimator.areAnimatorsEnabled())animate(true,()->present(state));
-            else present(state);
+            if(!foreground){lock();return;}
+            present(state);
         });
     }
 
@@ -214,26 +211,13 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
         setupMode="";imported="";walletName="";feedback="";refreshed=false;requestingRefresh=false;
     }
 
-    void lock(boolean moving){
+    void lock(){
         if(!profile.optBoolean("hasWallet"))return;
-        stopAnimation();stopCamera();++version;
+        stopCamera();++version;
         profile.remove("address");profile.remove("uncertain");put(profile,"locked",true);
         wipePrivate();busy=false;nativeUnlocked=false;problem="";
         screen=LOCKED;render();
         worker.execute(()->{try{if(core!=null)core.request(command("lock"),new byte[0]);}catch(Exception ignored){}});
-        if(moving&&ValueAnimator.areAnimatorsEnabled())animate(false,()->{});
-    }
-
-    private void stopAnimation(){if(animation!=null){animation.removeAllListeners();animation.cancel();animation=null;}}
-    private void animate(boolean opening,Runnable end){
-        var animator=ValueAnimator.ofFloat(0,1);
-        animation=animator;animator.setDuration(780);
-        animator.setInterpolator(new android.view.animation.LinearInterpolator());
-        animator.addUpdateListener(frame->{if(pane!=null)pane.progress((float)frame.getAnimatedValue(),opening);});
-        animator.addListener(new android.animation.AnimatorListenerAdapter(){
-            @Override public void onAnimationEnd(android.animation.Animator value){if(animation==animator){animation=null;end.run();}}
-        });
-        animator.start();
     }
 
     void navigate(WalletPane.Screen next){
@@ -273,7 +257,7 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
     void chooseBackup(){
         if(nativeUnlocked){
             String savedName=walletName;
-            lock(false);
+            lock();
             setupMode="restore-wallet";walletName=savedName;screen=SETUP;render();
         }
         fileContext=version;chooseWallet.launch(new String[]{"application/octet-stream","*/*"});
@@ -301,7 +285,7 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
 
     void selectWallet(String id){
         if(busy)return;
-        ++version;stopAnimation();wipePrivate();profile.remove("address");put(profile,"locked",true);
+        ++version;wipePrivate();profile.remove("address");put(profile,"locked",true);
         call(this::adopt,"select-wallet","id",id);
     }
 
@@ -449,21 +433,26 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
 
     private void failure(Exception error){
         busy=false;nativeUnlocked=profile.optBoolean("hasWallet")&&!isLocked();
-        String reason=error.getMessage();
-        problem=switch(reason==null?"":reason){
+        problem=message(error.getMessage());
+        render();
+    }
+
+    static String message(String reason){
+        return switch(reason==null?"":reason){
             case "password-length-12-to-1024"->"Use a password between 12 and 1,024 bytes.";
             case "wallet-authentication-failed"->"That password didn’t unlock this wallet.";
             case "wallet-file-missing"->"Choose the wallet’s encrypted file or restore a backup.";
             case "wallet-size"->"Choose an encrypted Cairn wallet file smaller than 4 KiB.";
-            case "phone-connect","rpc-timeout"->"The node didn’t answer. Check its endpoint and try again.";
+            case "phone-connect","rpc-connect","rpc-timeout"->"The node didn’t answer. Check its endpoint and try again.";
+            case "rpc-profile-not-running"->"Start the node, then select Reconnect.";
             case "phone-invitation-expired-or-clock"->"The invitation expired. Request a fresh code from the node.";
-            case "phone-invitation-network","address-network","node-network"->"Choose the network that matches this address or node.";
+            case "phone-authentication","phone-session-expired","phone-session-expired-or-network"->"Pair again with a fresh invitation from this node.";
+            case "phone-invitation-network","phone-network","address-network","node-network","rpc-network-version"->"Choose the network that matches this address or node.";
             case "amount-precision","amount-range"->"Enter a positive amount with no more than eight decimal places.";
             case "payment-review-expired","payment-review-changed"->"Return to your payment and review it again.";
             case "qr-empty","qr-image","qr-payload","qr-size"->"Choose a readable QR image under 2,048 pixels on both sides.";
             default->"Cairn couldn’t finish this action. Check the wallet and network, then retry.";
         };
-        render();
     }
 
     private static void put(JSONObject object,String key,Object value){
@@ -543,7 +532,7 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
         new AlertDialog.Builder(this).setTitle("Choose wallet").setItems(names.toArray(new String[0]),(dialog,index)->{
             if(index<ids.size())selectWallet(ids.get(index));
             else switch(index-ids.size()){
-                case 0->navigate(WALLETS);case 1->setup("create-wallet");case 2->setup("restore-wallet");case 3->lock(true);default->{}
+                case 0->navigate(WALLETS);case 1->setup("create-wallet");case 2->setup("restore-wallet");case 3->lock();default->{}
             }
         }).show();
     }

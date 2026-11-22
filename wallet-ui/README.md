@@ -27,12 +27,15 @@ The preview flavor has a separate app ID. Its launcher shows synthetic data with
 ## Visual fixtures
 
 The desktop fixture uses the app's own renderer. Normal builds omit the fixture screens and balances.
-Use the `locked`, `key-rising`, `unlocking`, or `locking` scene to inspect the lock at fixed animation points.
 
 ```powershell
 cargo run --release --locked --features visual-fixtures --manifest-path wallet-ui/desktop/Cargo.toml -- --fixture overview light 1440 900 overview-light.png
 ```
 
-Use `overview`, `review`, `locked`, or `unlocking` as the desktop screen. Choose `light` or `dark`. The Android preview uses `home`, `review`, `locked`, or `unlocking` as the `screen` extra. Set the `theme` extra to `light` or `dark`. Its optional integer `width` extra limits the layout width in dp.
+Use `overview`, `review`, or `locked` as the desktop screen. Choose `light` or `dark`. The Android preview uses `home`, `review`, or `locked` as the `screen` extra. Set the `theme` extra to `light` or `dark`. Its optional integer `width` extra limits the layout width in dp.
 
-See [DESIGN.md](DESIGN.md) for the visual system and [asset notices](assets/NOTICES.md) for the official mountain, fonts, and emoji artwork.
+See [DESIGN.md](DESIGN.md) for the visual system and [asset notices](assets/NOTICES.md) for the official mountain and fonts.
+
+## Connecting to Testnet
+
+Selecting Testnet opens its own wallet and saved nodes. Desktop users can select the data folder of an existing Testnet node. Start that node if it is stopped, then select **Reconnect** to refresh immediately. Android uses a Testnet wallet pairing invitation. A Testnet P2P address can connect full nodes, while wallet access uses the authenticated pairing service.

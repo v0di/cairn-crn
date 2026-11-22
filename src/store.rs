@@ -15,7 +15,7 @@ use sha2::{Digest, Sha256};
 use crate::{
     RunResult,
     codec::{Block, HEADER_BYTES, Header, Id, MAX_BLOCK, Outpoint, Output, Tx, encode_block},
-    consensus::{Network, block_id, check_header, hash, tx_id, work},
+    consensus::{Network, asert, block_id, check_header, hash, tx_id, work},
     ledger::{Activity, Change, Coin, Delta, Snapshot, validate_body, validate_transaction},
 };
 
@@ -772,9 +772,11 @@ impl Store {
         let id = tip_id(&read.open_table(META)?)?;
         let headers = read.open_table(HEADERS)?;
         let data = entry(&headers, &id)?.ok_or("corrupt-tip")?;
+        let next_target = asert(self.net, data.header.height, data.header.time);
         Ok(json!({
             "network": self.net.name(), "height": data.header.height, "tip": hex::encode(id),
             "work": data.cumulative.to_string(), "blocks": headers.len()?,
+            "nextTarget": hex::encode(next_target), "nextBlockWork": work(&next_target)?.to_string(),
             "utxos": read.open_table(COINS)?.len()?, "transactions": read.open_table(IDS)?.len()?,
             "bytes": self.path.metadata()?.len(), "pruneKeep": self.keep,
             "bodyCount": read.open_table(BODIES)?.len()?

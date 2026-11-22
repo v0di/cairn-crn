@@ -98,6 +98,16 @@ impl MobileWallet {
         self.pending = None;
     }
 
+    pub(crate) fn refresh_local_connection(&mut self, endpoint: Option<Endpoint>) {
+        match (&self.endpoint, &endpoint) {
+            (Some(current), Some(next)) if current.same_local_connection(next) => return,
+            (None, None) => return,
+            _ => {}
+        }
+        self.endpoint = endpoint;
+        self.pending = None;
+    }
+
     pub(crate) fn unlocked(&self) -> bool {
         self.unlocked
     }

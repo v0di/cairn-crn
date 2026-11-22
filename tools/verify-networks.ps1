@@ -6,6 +6,7 @@ $root = Join-Path (Get-Location).Path ('var/networks-' + [Guid]::NewGuid().ToStr
 New-Item -ItemType Directory -Path $root -Force | Out-Null
 $password = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(24))
 $results = @()
+$initialWork = @{regtest='16';testnet='256';mainnet='65536'}
 
 foreach ($network in @('regtest','testnet','mainnet')) {
     $profile = Join-Path $root $network
@@ -28,9 +29,14 @@ foreach ($network in @('regtest','testnet','mainnet')) {
         if ($LASTEXITCODE -or $genesis.network -cne $network -or $genesis.height -ne 0) {
             throw "$network did not report its genesis"
         }
+        if ($genesis.nextBlockWork -cne $initialWork[$network]) {
+            throw "$network reported unexpected work for its first block"
+        }
         $created = $password | & $binary wallet create --wallet $wallet --password-stdin @common | ConvertFrom-Json
         if ($LASTEXITCODE -or !$created.address) { throw "$network could not create a wallet" }
+        $miningClock = [Diagnostics.Stopwatch]::StartNew()
         $null = & $binary mine work --address $created.address --count 1 @common
+        $miningClock.Stop()
         if ($LASTEXITCODE) { throw "$network mining did not finish" }
         $balance = & $binary wallet balance --wallet $wallet @common | ConvertFrom-Json
         if ($LASTEXITCODE -or $balance.confirmed -cne '5000000000' -or $balance.spendable -cne '0') {
@@ -48,6 +54,7 @@ foreach ($network in @('regtest','testnet','mainnet')) {
         $verified = & $binary chain verify @common | ConvertFrom-Json
         if ($LASTEXITCODE -or !$verified.verified) { throw "$network failed history replay" }
         $results += [ordered]@{network=$network;genesis=$genesis.tip;height=$status.height;
+            firstBlockTarget=$genesis.nextTarget;firstBlockWork=$genesis.nextBlockWork;mineCommandMs=$miningClock.ElapsedMilliseconds;
             subsidyGrains=$balance.confirmed;crossNetworkRejected=$true;replayed=$verified.verified}
     } finally {
         if (!$node.HasExited) {

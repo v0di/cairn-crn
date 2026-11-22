@@ -67,7 +67,7 @@ $bob = (& $exe wallet create --network regtest --wallet var/rust-demo/bob.wallet
 & $exe chain verify --network regtest --dir var/rust-demo
 ```
 
-One hundred million grains equal 1 CRN. To add a second independent local node, use another profile and ports, and add `--peer 127.0.0.1:39771 --allow-local`. No public seed addresses are bundled. For non-Regtest mining use `mine work`, which runs real PoW with the corresponding network difficulty.
+One hundred million grains equal 1 CRN. To add a second independent local node, use another profile and ports, and add `--peer 127.0.0.1:39771 --allow-local`. No public seed addresses are bundled. For non-Regtest mining use `mine work`, which runs PoW at that network's current difficulty. Run `mine status` with the same network and profile to see the next block's target and work.
 
 ## Chain and wallet migration
 

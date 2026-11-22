@@ -49,7 +49,6 @@ final class WalletPane {
     private final int widthCap;
     private LinearLayout root, content;
     private FrameLayout surface;
-    private LockEmoji lockEmoji;
     private final boolean busy;
 
     WalletPane(Activity activity,boolean dark,Account account,Input input,boolean hidden,boolean busy,int widthCap){
@@ -103,7 +102,6 @@ final class WalletPane {
         surface.addView(panel,placement);
     }
 
-    void progress(float value,boolean opening){if(lockEmoji!=null)lockEmoji.setProgress(value,opening);}
 
     private void header() {
         var bar=ui.row();bar.setPadding(ui.dp(16),ui.dp(5),ui.dp(14),ui.dp(6));
@@ -316,8 +314,7 @@ final class WalletPane {
         brand.addView(ui.mark(),new LinearLayout.LayoutParams(ui.dp(42),ui.dp(36)));
         var mark=ui.label("CAIRN",18,ui.p.text(),true);mark.setPadding(ui.dp(8),0,0,0);brand.addView(mark);
         ui.add(frame,brand,0);
-        lockEmoji=new LockEmoji(ui);frame.addView(lockEmoji.view(),new LinearLayout.LayoutParams(-1,ui.dp(178)));
-        ui.add(frame,centered("Unlock wallet",26,ui.p.text(),true),0);
+        ui.add(frame,centered("Unlock wallet",26,ui.p.text(),true),20);
         ui.add(frame,centered(a.name,14,ui.p.quiet(),false),7);
         var network=ui.signal(a.network,a.network.equals("Mainnet")?ui.p.quiet():ui.p.amber(),12);
         network.setGravity(Gravity.CENTER);

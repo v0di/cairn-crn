@@ -108,7 +108,6 @@ impl Wallet {
         self.clear_private();
         self.profile = Value::Null;
         self.node = Value::Null;
-        self.motion = None;
         self.forms.wallet_mode = None;
         self.forms.wallet_file = None;
         self.network = network;
@@ -1098,7 +1097,6 @@ impl Wallet {
                         }
                     }
                 });
-                ui.checkbox(&mut self.reduce_motion, "Reduce motion");
             });
             card(ui, t, 20, |ui| {
                 ui.label(heading("Privacy and security", 18., t.ink));

@@ -1,8 +1,16 @@
-use std::{fs, path::PathBuf};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    sync::{Arc, atomic::Ordering},
+    thread::{self, JoinHandle},
+};
 
 use cairn_rust::{
     RunResult,
     consensus::Network,
+    node::Engine,
+    rpc::Admin,
+    store::{DEFAULT_DISK, Store},
     wallet,
     wallet_client::{Workspace, appearance, save_appearance},
 };
@@ -25,6 +33,73 @@ impl Drop for Directory {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
+}
+
+struct LocalNode {
+    engine: Arc<Engine>,
+    task: Option<JoinHandle<RunResult<()>>>,
+}
+
+impl LocalNode {
+    fn start(profile: &Path, net: Network) -> RunResult<Self> {
+        let engine = Arc::new(Engine::new(Store::open(profile, net, None, DEFAULT_DISK)?));
+        let admin = Admin::bind(profile, net, 0)?;
+        let service = engine.clone();
+        let task = thread::spawn(move || admin.serve(service));
+        Ok(Self {
+            engine,
+            task: Some(task),
+        })
+    }
+}
+
+impl Drop for LocalNode {
+    fn drop(&mut self) {
+        self.engine.stop.store(true, Ordering::Release);
+        if let Some(task) = self.task.take() {
+            let _ = task.join();
+        }
+    }
+}
+
+#[test]
+fn testnet_workspace_detects_a_late_start_shutdown_and_restart() -> RunResult<()> {
+    let root = Directory::new()?;
+    let net = Network::named("testnet")?;
+    let mut ui = Workspace::open(&root.0, "testnet", true)?;
+    let profile = root.0.join("testnet/node-v2");
+    assert_eq!(
+        ui.execute(json!({"op":"node-status"}), &[])?["problem"],
+        "rpc-profile-not-running"
+    );
+    let first = LocalNode::start(&profile, net)?;
+    let status = ui.execute(json!({"op":"node-status"}), &[])?;
+    assert_eq!(status["state"], "connected");
+    assert_eq!(status["chain"]["network"], "testnet");
+    assert_eq!(status["chain"]["nextBlockWork"], "256");
+    assert_eq!(
+        status["chain"]["nextTarget"],
+        hex::encode(net.genesis().target)
+    );
+    drop(first);
+    assert_eq!(
+        ui.execute(json!({"op":"reconnect"}), &[])?["state"],
+        "disconnected"
+    );
+    let _restarted = LocalNode::start(&profile, net)?;
+    assert_eq!(
+        ui.execute(json!({"op":"node-status"}), &[])?["state"],
+        "connected"
+    );
+    let mut wrong = Workspace::open(&root.0, "mainnet", true)?;
+    assert_eq!(
+        wrong
+            .attach_local("Wrong network", &profile)
+            .unwrap_err()
+            .to_string(),
+        "rpc-network-version"
+    );
+    Ok(())
 }
 
 #[test]

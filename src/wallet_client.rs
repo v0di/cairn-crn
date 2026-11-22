@@ -176,6 +176,20 @@ impl Workspace {
         }
     }
 
+    fn check_local_node(&mut self, node: &NodeRow) -> RunResult<Value> {
+        // A saved profile can start after the wallet opens or rotate credentials on restart.
+        match self.endpoint_for(node) {
+            Ok(endpoint) => {
+                self.wallet.refresh_local_connection(Some(endpoint));
+                self.wallet.check_node()
+            }
+            Err(error) => {
+                self.wallet.refresh_local_connection(None);
+                Err(error)
+            }
+        }
+    }
+
     fn wallet_info(&mut self) -> RunResult<Value> {
         let state = self.wallet.dispatch(br#"{"op":"wallet"}"#, &[])?;
         let current = self.active_wallet();
@@ -409,25 +423,29 @@ impl Workspace {
             }
             "node-status" | "reconnect" => {
                 wire::fields(&request, &["op"])?;
-                if operation == "reconnect" {
-                    self.connect_current()?;
-                }
-                let endpoint = self.active_node().map(|n| n.endpoint.clone());
-                let response = if endpoint.is_none() {
-                    json!({"state":"unconfigured","network":self.net.name()})
-                } else {
-                    match self.wallet.check_node() {
+                let response = if let Some(node) = self.active_node().cloned() {
+                    let status = if node.local.is_some() {
+                        self.check_local_node(&node)
+                    } else if operation == "reconnect" {
+                        self.connect_current()
+                            .and_then(|()| self.wallet.check_node())
+                    } else {
+                        self.wallet.check_node()
+                    };
+                    match status {
                         Ok(status) => {
                             if self.latest_contact.is_none() {
                                 self.note("success", "Node connection verified");
                             }
                             self.latest_contact = Some(now());
-                            json!({"state":"connected","endpoint":endpoint,"lastContact":self.latest_contact,"chain":status})
+                            json!({"state":"connected","endpoint":node.endpoint,"lastContact":self.latest_contact,"chain":status})
                         }
                         Err(error) => {
-                            json!({"state":"disconnected","endpoint":endpoint,"lastContact":self.latest_contact,"problem":public_error(&error.to_string())})
+                            json!({"state":"disconnected","endpoint":node.endpoint,"lastContact":self.latest_contact,"problem":public_error(&error.to_string())})
                         }
                     }
+                } else {
+                    json!({"state":"unconfigured","network":self.net.name()})
                 };
                 Ok(response)
             }

@@ -100,7 +100,7 @@ final class Controls {
             button(ui,panel,"Use wallet",WALLET,false,()->owner.selectWallet(row.optString("id")));
             button(ui,panel,"Rename",null,false,()->owner.rename(row,true));
             if(active && !owner.isLocked()) {
-                button(ui,panel,"Lock wallet",LOCK,false,()->owner.lock(true));
+                button(ui,panel,"Lock wallet",LOCK,false,owner::lock);
                 button(ui,panel,"Back up",null,false,owner::backup);
             }
             button(ui,panel,"Remove from list",null,false,()->owner.removeWallet(row));
@@ -112,6 +112,10 @@ final class Controls {
 
     private void network(Ink ui,WalletPane pane,LinearLayout body){
         var summary=box(ui,body,owner.networkTitle()+" nodes");
+        String state=owner.node.optString("state");
+        String issue=owner.node.optString("problem");
+        if(state.equals("unconfigured"))description(ui,summary,"Pair with a node on "+owner.networkTitle()+" using its wallet invitation.");
+        if(state.equals("disconnected")&&!issue.isEmpty())description(ui,summary,WalletActivity.message(issue));
         button(ui,summary,"Reconnect",NETWORK,false,()->owner.requestStatus(true));
         var nodes=owner.profile.optJSONArray("nodes");
         if(nodes!=null)for(int i=0;i<nodes.length();i++){

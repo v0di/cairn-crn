@@ -3,6 +3,7 @@ use cairn_rust::{
     consensus::{Network, asert, block_id, scan, subsidy, verify_signature, work},
     ledger::Ledger,
 };
+use num_bigint::BigUint;
 
 #[test]
 fn published_genesis_commitments_and_canonical_bytes() {
@@ -55,6 +56,25 @@ fn genesis_mining_and_bounded_nonce_preimages() {
     header.target[31] = 1;
     assert!(scan(&header, 1).unwrap().exhausted_nonce);
     assert!(matches!(scan(&header, 5_000_001), Err("hash-budget")));
+}
+
+#[test]
+fn network_start_and_maximum_targets_imply_distinct_hash_budgets() {
+    for (name, initial, easiest) in [
+        ("mainnet", 65_536u64, 4_096u64),
+        ("testnet", 256, 16),
+        ("regtest", 16, 2),
+    ] {
+        let net = Network::named(name).unwrap();
+        assert_eq!(
+            work(&asert(net, 0, net.genesis().time)).unwrap(),
+            BigUint::from(initial)
+        );
+        assert_eq!(
+            work(&asert(net, 1, u64::MAX)).unwrap(),
+            BigUint::from(easiest)
+        );
+    }
 }
 
 #[test]

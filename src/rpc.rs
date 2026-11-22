@@ -1,7 +1,7 @@
 use std::{
     collections::BTreeSet,
     fs,
-    io::Read,
+    io::{self, Read},
     net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream},
     path::{Path, PathBuf},
     sync::{Arc, atomic::Ordering},
@@ -38,7 +38,17 @@ enum Connection {
 
 impl Endpoint {
     pub fn for_profile(profile: &Path, net: Network) -> RunResult<Self> {
-        let value = wire::decode(&bounded(&profile.join(RPC_FILE), 1024)?)?;
+        let raw = bounded(&profile.join(RPC_FILE), 1024).map_err(|error| {
+            if error
+                .downcast_ref::<io::Error>()
+                .is_some_and(|source| source.kind() == io::ErrorKind::NotFound)
+            {
+                "rpc-profile-not-running".into()
+            } else {
+                error
+            }
+        })?;
+        let value = wire::decode(&raw)?;
         wire::fields(&value, &["address", "network", "token", "version"])?;
         if value["version"] != 1 || value["network"] != net.id {
             return Err("rpc-network-version".into());
@@ -67,12 +77,23 @@ impl Endpoint {
         self.net
     }
 
+    pub(crate) fn same_local_connection(&self, other: &Self) -> bool {
+        match (&self.connection, &other.connection) {
+            (Connection::Local(addr, token), Connection::Local(other_addr, other_token)) => {
+                self.net.id == other.net.id
+                    && addr == other_addr
+                    && bool::from(token[..].ct_eq(&other_token[..]))
+            }
+            _ => false,
+        }
+    }
+
     pub fn call(&self, method: &str, params: Value) -> RunResult<Value> {
         let (address, secret) = match &self.connection {
             Connection::Local(address, secret) => (*address, secret),
             Connection::Phone(client) => return client.call(method, params),
         };
-        let mut stream = wire::connect(address)?;
+        let mut stream = wire::connect(address).map_err(|_| "rpc-connect")?;
         wire::write(
             &mut stream,
             ADMIN_MAGIC,

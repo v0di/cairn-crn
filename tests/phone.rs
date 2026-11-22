@@ -44,7 +44,9 @@ struct Fixture {
 }
 impl Fixture {
     fn new(path: &Path) -> RunResult<Self> {
-        let net = Network::named("regtest")?;
+        Self::on_network(path, Network::named("regtest")?)
+    }
+    fn on_network(path: &Path, net: Network) -> RunResult<Self> {
         let listener = Gateway::bind("127.0.0.1:0".parse()?, "localhost:0", net)?;
         let phone = listener.pairing();
         let engine = Arc::new(Engine::new(Store::open(path, net, None, DEFAULT_DISK)?));
@@ -94,6 +96,36 @@ fn edit_invite(encoded: &str, edit: impl FnOnce(&mut Value)) -> RunResult<String
     let mut value = serde_json::from_slice(&raw)?;
     edit(&mut value);
     Ok("cairn-wallet:1:".to_owned() + &URL_SAFE_NO_PAD.encode(serde_json::to_vec(&value)?))
+}
+
+#[test]
+fn testnet_wallet_pairs_and_reconnects_with_an_explicit_testnet_invitation() -> RunResult<()> {
+    let temp = Area::new()?;
+    let net = Network::named("testnet")?;
+    let fixture = Fixture::on_network(&temp.0.join("node"), net)?;
+    let directory = temp.0.join("workspace");
+    let mut client = Workspace::open(&directory, "testnet", false)?;
+    assert_eq!(
+        client.execute(json!({"op":"reconnect"}), &[])?["state"],
+        "unconfigured"
+    );
+    let invitation = fixture.phone.issue()?;
+    let mut mainnet = Workspace::open(&directory, "mainnet", false)?;
+    let request = json!({"op":"pair-node","name":"Testnet node","invitation":invitation});
+    assert_eq!(
+        mainnet
+            .execute(request.clone(), &[])
+            .unwrap_err()
+            .to_string(),
+        "phone-invitation-network"
+    );
+    client.execute(request, &[])?;
+    drop(client);
+    let mut reopened = Workspace::open(&directory, "testnet", false)?;
+    let status = reopened.execute(json!({"op":"reconnect"}), &[])?;
+    assert_eq!(status["state"], "connected");
+    assert_eq!(status["chain"]["network"], "testnet");
+    Ok(())
 }
 
 #[test]
