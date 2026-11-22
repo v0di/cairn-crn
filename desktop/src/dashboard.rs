@@ -50,26 +50,6 @@ impl Cairn {
                     theme::column(ui, width, |ui| self.account_bar(ui, t, narrow))
                 });
             });
-        let tabs_frame = Frame::new()
-            .fill(t.surface)
-            .stroke(Stroke::new(1.0, t.line))
-            .inner_margin(Margin::symmetric(if narrow { 8 } else { 28 }, 8));
-        if narrow {
-            egui::Panel::bottom("compact_navigation")
-                .frame(tabs_frame)
-                .show(ui, |ui| self.compact_navigation(ui, t));
-        } else {
-            egui::Panel::right("workspace_tools")
-                .exact_size(222.0)
-                .resizable(false)
-                .frame(
-                    Frame::new()
-                        .fill(t.surface)
-                        .stroke(Stroke::new(1.0, t.line))
-                        .inner_margin(Margin::symmetric(13, 22)),
-                )
-                .show(ui, |ui| self.workspace_tools(ui, t));
-        }
         let notification_bounds = ui.available_rect_before_wrap();
         egui::CentralPanel::no_frame().show(ui, |ui| {
             egui::ScrollArea::vertical()
@@ -147,48 +127,6 @@ impl Cairn {
                         });
                     });
             });
-    }
-
-    fn workspace_tools(&mut self, ui: &mut Ui, t: Theme) {
-        ui.label(theme::title("Wallet workspace", 18.0));
-        ui.add_space(8.0);
-        for ((view, name, icon), index) in NAVIGATION.into_iter().zip(0..) {
-            if index == 2 || index == 4 {
-                ui.add_space(4.0);
-                ui.separator();
-                ui.add_space(4.0);
-            }
-            if theme::navigation(ui, t, icon, name, self.view == view).clicked() {
-                self.view = view;
-            }
-        }
-        ui.add_space(9.0);
-        ui.separator();
-        ui.add_space(7.0);
-        if theme::navigation(ui, t, Icon::Phone, "Connect my phone", false).clicked() {
-            self.connect_phone(ui.ctx());
-        }
-        ui.add_space(10.0);
-        self.connection_status(ui, t);
-    }
-
-    fn compact_navigation(&mut self, ui: &mut Ui, t: Theme) {
-        ui.scope(|ui| {
-            ui.spacing_mut().item_spacing.x = 3.0;
-            ui.columns(6, |columns| {
-                for ((view, name, icon), column) in NAVIGATION.into_iter().zip(columns) {
-                    let short = match view {
-                        View::Wallet => "Wallet",
-                        View::Node => "Node",
-                        _ => name,
-                    };
-                    if theme::compact_tab(column, t, icon, short, name, self.view == view).clicked()
-                    {
-                        self.view = view;
-                    }
-                }
-            });
-        });
     }
 
     fn account_bar(&mut self, ui: &mut Ui, t: Theme, narrow: bool) {
@@ -367,6 +305,15 @@ impl Cairn {
         if self.view != View::Send || self.wallet_picker || self.creation.is_some() {
             self.send_password_visible = false;
         }
+        if self.view == View::Overview {
+            ui.add_enabled_ui(self.task.is_none(), |ui| self.overview_page(ui, t));
+            return;
+        }
+        if theme::action(ui, t, "‹  Home", false).clicked() {
+            self.view = View::Overview;
+            return;
+        }
+        ui.add_space(7.0);
         let heading = match self.view {
             View::Send => "Send CRN",
             View::Receive => "Receive CRN",
@@ -469,18 +416,11 @@ impl Cairn {
     }
 
     fn overview_page(&mut self, ui: &mut Ui, t: Theme) {
-        if ui.available_width() >= 677.0 {
-            let width = ui.available_width() - ui.spacing().item_spacing.x;
-            let account_width = (width * 0.56).floor();
-            ui.horizontal_top(|ui| {
-                theme::column(ui, account_width, |ui| self.balance_card(ui, t));
-                theme::column(ui, width - account_width, |ui| self.funds_card(ui, t));
-            });
-        } else {
-            self.balance_card(ui, t);
-            ui.add_space(3.0);
-            self.funds_card(ui, t);
-        }
+        self.balance_card(ui, t);
+        ui.add_space(13.0);
+        self.home_shortcuts(ui, t);
+        ui.add_space(12.0);
+        self.funds_card(ui, t);
         ui.add_space(12.0);
         ui.horizontal_wrapped(|ui| {
             ui.label(theme::title("Recent activity", 22.0));
@@ -511,8 +451,39 @@ impl Cairn {
             });
         }
         ui.add_space(8.0);
-        self.connection_cards(ui, t);
-        self.recovery_card(ui, t);
+    }
+
+    fn home_shortcuts(&mut self, ui: &mut Ui, t: Theme) {
+        let services = [
+            (View::Send, Icon::Send, "Send CRN"),
+            (View::Receive, Icon::Receive, "Receive CRN"),
+            (View::History, Icon::Activity, "Activity"),
+            (View::Wallet, Icon::Shield, "Wallet & backup"),
+            (View::Node, Icon::Node, "Node & mining"),
+            (View::Overview, Icon::Phone, "Pair a phone"),
+        ];
+        let columns = if ui.available_width() >= 760.0 {
+            6
+        } else if ui.available_width() >= 425.0 {
+            3
+        } else {
+            2
+        };
+        ui.spacing_mut().item_spacing.x = 9.0;
+        for row in services.chunks(columns) {
+            ui.columns(columns, |tiles| {
+                for (&(view, icon, label), tile) in row.iter().zip(tiles) {
+                    if theme::shortcut(tile, t, icon, label, view == View::Send).clicked() {
+                        if view == View::Overview {
+                            self.connect_phone(tile.ctx());
+                        } else {
+                            self.view = view;
+                        }
+                    }
+                }
+            });
+            ui.add_space(3.0);
+        }
     }
 
     fn funds_card(&self, ui: &mut Ui, t: Theme) {
@@ -545,13 +516,14 @@ impl Cairn {
         let t = theme::portfolio_theme(t);
         theme::accent_card(ui, t, t.purple, t.surface, |ui| {
             t.apply(ui);
-            ui.add_space(4.0);
+            ui.add_space(8.0);
+            ui.label(theme::title("Your wallet", 28.0).color(t.text));
             ui.horizontal(|ui| {
                 ui.label(theme::title("Spendable balance", 16.0).color(t.muted));
                 self.visibility_control(ui, t);
             });
             ui.add_space(8.0);
-            self.balance_number(ui, t, "spendable", 48.0);
+            self.balance_number(ui, t, "spendable", 52.0);
             theme::caption(
                 ui,
                 t,
@@ -563,95 +535,21 @@ impl Cairn {
                     "Total available across your wallet"
                 },
             );
-            ui.add_space(9.0);
-            ui.horizontal_wrapped(|ui| {
-                if self.address.is_empty() {
-                    let saved = self.wallet.path().is_file();
-                    if theme::action(
-                        ui,
-                        t,
-                        if saved {
-                            "Unlock wallet"
-                        } else {
-                            "Choose a wallet"
-                        },
-                        true,
-                    )
-                    .clicked()
-                    {
-                        if saved {
-                            self.open_wallet_page();
-                        } else {
-                            self.wallet_picker = true;
-                        }
-                    }
+            if self.address.is_empty() {
+                ui.add_space(7.0);
+                let saved = self.wallet.path().is_file();
+                let label = if saved {
+                    "Unlock wallet"
                 } else {
-                    if theme::action(ui, t, "Send", true).clicked() {
-                        self.view = View::Send;
-                    }
-                    if theme::action(ui, t, "Receive", false).clicked() {
-                        self.view = View::Receive;
+                    "Choose a wallet"
+                };
+                if theme::action(ui, t, label, true).clicked() {
+                    if saved {
+                        self.open_wallet_page();
+                    } else {
+                        self.wallet_picker = true;
                     }
                 }
-            });
-        });
-    }
-
-    fn recovery_card(&mut self, ui: &mut Ui, t: Theme) {
-        theme::card(ui, t, |ui| {
-            theme::badge(ui, Icon::Shield, t.soft, t.purple);
-            ui.label(theme::title("Backup & recovery", 21.0));
-            theme::caption(
-                ui,
-                t,
-                "Keep a copy of your encrypted wallet and its password so you can recover your coins.",
-            );
-            ui.add_space(4.0);
-            if theme::action(ui, t, "Manage backup", false).clicked() {
-                self.view = View::Wallet;
-            }
-        });
-    }
-
-    fn connection_cards(&mut self, ui: &mut Ui, t: Theme) {
-        let width = ui.available_width();
-        if width >= 630.0 {
-            ui.columns(2, |columns| {
-                self.node_card(&mut columns[0], t);
-                self.phone_card(&mut columns[1], t);
-            });
-        } else {
-            self.node_card(ui, t);
-            self.phone_card(ui, t);
-        }
-    }
-
-    fn node_card(&mut self, ui: &mut Ui, t: Theme) {
-        theme::card(ui, t, |ui| {
-            ui.horizontal(|ui| {
-                theme::badge(ui, Icon::Node, t.soft, t.purple);
-                ui.vertical(|ui| {
-                    ui.label(theme::title("Your node", 18.0));
-                    self.connection_status(ui, t);
-                });
-            });
-            if theme::action(ui, t, "Node & mining", false).clicked() {
-                self.view = View::Node;
-            }
-        });
-    }
-
-    fn phone_card(&mut self, ui: &mut Ui, t: Theme) {
-        theme::card(ui, t, |ui| {
-            ui.horizontal(|ui| {
-                theme::badge(ui, Icon::Phone, t.soft, t.purple);
-                ui.vertical(|ui| {
-                    ui.label(theme::title("Connect my phone", 18.0));
-                    theme::caption(ui, t, "Show a one-time pairing QR code.");
-                });
-            });
-            if theme::action(ui, t, "Pair a phone", false).clicked() {
-                self.connect_phone(ui.ctx());
             }
         });
     }

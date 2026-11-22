@@ -1,5 +1,12 @@
 # Cairn validation
 
+## Blue wallet interface 0.3.9
+
+- Windows release tests passed at seven viewport widths between 340 and 1710 pixels. All 18 default desktop tests and both separately run hardware GPU and local phone-pairing tests passed. Strict desktop Clippy passed after removing an unused theme field. [Windows layout](evidence/wallet-039-desktop-layout.json)
+- The launcher raster shows the same baseline at row 676 in all nine sampled columns of the 1024-by-1024 mark. The source uses one horizontal segment and an inset trail. [Logo measurement](evidence/wallet-039-logo-alignment.json)
+- Android compilation passed for ARM64 and x86-64, including 4 JVM tests and strict release lint. APK signature, 16 KiB alignment and bundle validation passed. The APK uses the same development signing identity as the previous version. [Android release verification](evidence/wallet-039-android-artifacts.json)
+- The iOS source archive includes the new SwiftUI layout, lock animation, artwork, pinned Rust dependencies, and Xcode project. The local source privacy scan found zero matches in 37 files. Two copies built from separate staging directories matched byte for byte. The hosted iOS workflow did not yield a compiled iOS build. [iOS source archive verification](evidence/wallet-039-ios-source.json) [Archive reproduction](evidence/wallet-039-ios-repeat.json)
+
 ## Wallet interface and mountain brand 0.3.8
 
 - Windows GNU x86-64, Rust 1.100.0. Cargo test with locked offline dependencies, release profile, and the x86_64-pc-windows-gnu target passed 15 tests. Cargo clippy with the same target, locked offline dependencies, all targets, and warnings as errors passed. Coverage includes the mobile session on restart, wrong-password rejection, locked wallet commands, restoring pairing and backup, signed transfer, six-process discovery, fork recovery, and pruning/corruption.

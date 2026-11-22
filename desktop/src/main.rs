@@ -361,7 +361,7 @@ impl Cairn {
             picker: None,
             notice: None,
             lock_motion: None,
-            dark: true,
+            dark: false,
             hide: false,
             history: Value::Null,
             invite: None,
@@ -1482,7 +1482,7 @@ impl eframe::App for Cairn {
 
 fn main() -> eframe::Result<()> {
     eframe::run_native(
-        "Cairn Wallet",
+        "Cairn Wallet 0.4.0",
         eframe::NativeOptions {
             viewport: egui::ViewportBuilder::default()
                 .with_icon(egui::IconData {
@@ -2178,7 +2178,7 @@ mod tests {
         for (view, heading) in [
             (View::Wallet, "Wallet & backup"),
             (View::Node, "Node & mining"),
-            (View::Overview, "Overview"),
+            (View::Overview, "Spendable balance"),
         ] {
             app.view = view;
             app.notice = None;

@@ -36,3 +36,7 @@ The mobile Rust bridge starts locked. It verifies the encrypted wallet password 
 Blue identifies navigation and primary actions. Green, yellow and red keep their status meanings. Wide Windows layouts have a separate right-hand navigation panel and place the balance and funds statement together. Phone navigation uses Overview, Payments and Settings, with Send, Receive and Activity grouped in Payments. The mark uses one horizontal base with the blue trail inset above it.
 
 The lock feedback stages key insertion, rotation, and withdrawal over 560 ms with a separate hinged motion for the shackle. The status text stays fixed and reflects the wallet session immediately.
+
+## Wallet home in version 0.4.0
+
+The apps use a banking home with an account summary and large shortcuts. Each action opens a detail screen with a Home control. Desktop widens the shortcut grid when space permits, and mobile keeps two columns. Cairn branding uses blue with a peach highlight on the Send shortcut. The network picker stays square. Itaú's app guide describes the one-touch access pattern that informed the navigation. [Itaú app guide](https://www.itau.com.br/app-itau)

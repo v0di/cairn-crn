@@ -78,7 +78,8 @@ $publicEvidence = @(
     'wallet-038-brand-reproduction.json','wallet-038-android-jvm.json','wallet-038-android-install.json',
     'wallet-038-phone-layout.json','wallet-038-core-summary.json','wallet-038-desktop-layout.json','wallet-038-ci-macos.json',
     'wallet-039-ios-source.json','wallet-039-android-artifacts.json','wallet-039-android-install.json',
-    'wallet-039-desktop-process.json','wallet-039-desktop-layout.json','wallet-039-device.json','wallet-039-phone-layout.json'
+    'wallet-039-desktop-process.json','wallet-039-desktop-layout.json','wallet-039-device.json','wallet-039-phone-layout.json',
+    'wallet-039-ios-repeat.json','wallet-039-logo-alignment.json','wallet-039-android-jvm.json'
 )
 foreach ($name in $publicEvidence) {
     $path = Join-Path $root "evidence/$name"

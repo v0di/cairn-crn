@@ -555,99 +555,57 @@ pub fn wallet_control(ui: &mut Ui, t: Theme, detail: Option<&str>) -> Response {
         .on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
-pub fn navigation(ui: &mut Ui, t: Theme, icon: Icon, label: &str, active: bool) -> Response {
-    let (r, response) =
-        ui.allocate_exact_size(vec2(ui.available_width(), 40.0), egui::Sense::click());
+pub fn shortcut(ui: &mut Ui, t: Theme, icon: Icon, label: &str, featured: bool) -> Response {
+    let width = ui.available_width();
+    let (rect, response) = ui.allocate_exact_size(vec2(width, 99.0), egui::Sense::click());
     response.widget_info(|| {
-        egui::WidgetInfo::selected(
-            egui::accesskit::Role::Button,
-            ui.is_enabled(),
-            active,
-            label,
-        )
+        egui::WidgetInfo::labeled(egui::accesskit::Role::Button, ui.is_enabled(), label)
     });
-    if response.hovered() || active {
-        ui.painter().rect_filled(r, 0, t.soft);
-    }
-    if response.has_focus() {
-        ui.painter()
-            .rect_stroke(r, 0, Stroke::new(1.0, t.purple), StrokeKind::Inside);
-    }
-    let color = if active { t.purple } else { t.muted };
-    draw_icon(
-        ui.painter(),
-        pos2(r.left() + 21.0, r.center().y),
-        18.0,
-        icon,
-        color,
+    let palette = if featured {
+        if t.dark {
+            (rgb(0x3a2b27), rgb(0xffc494))
+        } else {
+            (rgb(0xffe9d8), rgb(0x813d10))
+        }
+    } else if response.hovered() {
+        (t.soft, t.purple)
+    } else {
+        (t.surface, t.purple)
+    };
+    let painter = ui.painter();
+    painter.rect(
+        rect,
+        12,
+        palette.0,
+        Stroke::new(
+            1.0,
+            if response.has_focus() || response.hovered() {
+                palette.1
+            } else {
+                t.line
+            },
+        ),
+        StrokeKind::Inside,
     );
-    ui.painter().text(
-        pos2(r.left() + 40.0, r.center().y),
-        Align2::LEFT_CENTER,
+    let center = pos2(rect.center().x, rect.top() + 35.0);
+    painter.circle_filled(
+        center,
+        20.0,
+        if featured {
+            palette.1.gamma_multiply(0.14)
+        } else {
+            t.soft
+        },
+    );
+    draw_icon(painter, center, 21.0, icon, palette.1);
+    painter.text(
+        pos2(rect.center().x, rect.top() + 72.0),
+        Align2::CENTER_CENTER,
         label,
         semibold(15.0),
-        color,
+        palette.1,
     );
-    if active {
-        ui.painter().rect_filled(
-            Rect::from_min_size(r.left_top(), vec2(3.0, r.height())),
-            0,
-            t.purple,
-        );
-    }
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
-}
-
-pub fn compact_tab(
-    ui: &mut Ui,
-    t: Theme,
-    icon: Icon,
-    short: &str,
-    label: &str,
-    active: bool,
-) -> Response {
-    let (rect, response) =
-        ui.allocate_exact_size(vec2(ui.available_width(), 49.0), egui::Sense::click());
-    response.widget_info(|| {
-        egui::WidgetInfo::selected(
-            egui::accesskit::Role::Button,
-            ui.is_enabled(),
-            active,
-            label,
-        )
-    });
-    let painter = ui.painter();
-    if active || response.hovered() {
-        painter.rect_filled(rect, 0, t.soft);
-    }
-    if active {
-        painter.rect_filled(
-            Rect::from_min_size(rect.left_top(), vec2(rect.width(), 2.0)),
-            0,
-            t.purple,
-        );
-    }
-    if response.has_focus() {
-        painter.rect_stroke(rect, 0, Stroke::new(1.0, t.purple), StrokeKind::Inside);
-    }
-    let ink = if active { t.purple } else { t.muted };
-    draw_icon(
-        painter,
-        pos2(rect.center().x, rect.top() + 17.0),
-        17.0,
-        icon,
-        ink,
-    );
-    painter.text(
-        pos2(rect.center().x, rect.bottom() - 13.0),
-        Align2::CENTER_CENTER,
-        short,
-        semibold(11.0),
-        ink,
-    );
-    response
-        .on_hover_text(label)
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 pub fn brand(ui: &mut Ui, t: Theme) {

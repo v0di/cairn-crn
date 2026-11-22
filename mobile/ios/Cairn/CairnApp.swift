@@ -298,7 +298,7 @@ private struct WalletPasswordField: View {
 
 private struct WalletLockFeedback: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var progress = 1.0
+    @State private var progress = 0.0
     @State private var opacity = 1.0
     let transition: WalletTransition
     let color: Color
@@ -505,6 +505,7 @@ private struct WalletView: View {
 
     private var portfolio: some View {
         VStack(alignment: .leading, spacing: 10) {
+            Text("Your wallet").font(.title.weight(.semibold)).accessibilityAddTraits(.isHeader)
             if wallet.address.isEmpty {
                 Text(wallet.hasWallet ? "Wallet locked" : "Set up your wallet").font(.title.bold())
                 Text(wallet.hasWallet ? "Unlock to view balances and make payments."
@@ -533,10 +534,6 @@ private struct WalletView: View {
                     .lineLimit(1).minimumScaleFactor(0.45)
                 Text(wallet.endpoint.isEmpty ? "Pair a node to load your balance." : "Available across this wallet")
                     .font(.subheadline).foregroundStyle(inkMuted)
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 8) { transferButton; receiveButton }
-                    VStack(spacing: 8) { transferButton; receiveButton }
-                }
             }
         }
         .foregroundStyle(inkWhite)
@@ -549,8 +546,6 @@ private struct WalletView: View {
     private var inkWhite: Color { financeColor(0xF4FAFF, 0xF4FAFF) }
     private var inkMuted: Color { financeColor(0xBFDDFC, 0xBFDDFC) }
     private var mint: Color { financeColor(0x9AF2D5, 0x9AF2D5) }
-    private var transferButton: some View { action("Send", primary: true) { tab = 1 } }
-    private var receiveButton: some View { action("Receive", ink: true) { tab = 2 } }
 
     private func action(_ title: String, primary: Bool = false, ink: Bool = false,
                         perform: @escaping () -> Void) -> some View {
@@ -578,17 +573,16 @@ private struct WalletView: View {
                 WalletLockFeedback(transition: transition, color: (transition.locked ? WalletTone.warning : .good).color(colorScheme),
                                    surface: surface, line: line) {
                     if wallet.transition == transition { wallet.transition = nil }
-                }.padding(.horizontal, 16).padding(.top, 8)
+                }.id(transition.id).padding(.horizontal, 16).padding(.top, 8)
             }
             switch tab {
             case 1: sendScreen
             case 2: receiveScreen
             case 3: activityScreen
             case 4: settingsScreen
-            case 5: paymentsScreen
             default: overviewScreen
             }
-            ledgerTabs
+
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(canvas.ignoresSafeArea())
@@ -747,9 +741,18 @@ private struct WalletView: View {
     private var accountHeader: some View {
         VStack(spacing: 8) {
             HStack(spacing: 8) {
-                Image("CairnMark").resizable().scaledToFit().frame(width: 49, height: 29)
-                    .accessibilityHidden(true)
-                Text("Cairn").font(.title2.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.7)
+                if tab == 0 {
+                    Image("CairnMark").resizable().scaledToFit().frame(width: 49, height: 29)
+                        .accessibilityHidden(true)
+                    Text("Cairn").font(.title2.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.7)
+                } else {
+                    Button { tab = 0 } label: {
+                        Label("Home", systemImage: "chevron.left")
+                            .font(.subheadline.weight(.semibold))
+                            .padding(.horizontal, 10).frame(minHeight: 44)
+                            .background(surface).overlay { Rectangle().strokeBorder(line) }
+                    }.buttonStyle(.plain).accessibilityLabel("Back to wallet home")
+                }
                 Spacer(minLength: 4)
                 Button {
                     withAnimation(.easeInOut(duration: 0.16)) { showNetworks.toggle() }
@@ -798,38 +801,38 @@ private struct WalletView: View {
         .overlay(alignment: .bottom) { Rectangle().fill(line).frame(height: 1) }
     }
 
-    private var ledgerTabs: some View {
-        let titles = ["Overview", "Payments", "Settings"]
-        let symbols = ["square.grid.2x2", "arrow.up.right", "slider.horizontal.3"]
-        let destinations = [0, 5, 4]
-        let selected = tab == 0 || tab == 4 ? tab : 5
-        return HStack(spacing: 4) {
-            ForEach(titles.indices, id: \.self) { index in
-                Button { tab = destinations[index] } label: {
-                    VStack(spacing: 3) {
-                        Image(systemName: symbols[index]).font(.subheadline.weight(.semibold))
-                        Text(titles[index]).font(.footnote.weight(.semibold))
-                            .lineLimit(1).minimumScaleFactor(0.65)
-                    }
-                    .frame(maxWidth: .infinity, minHeight: 49)
-                    .foregroundStyle(selected == destinations[index] ? accent : .secondary)
-                    .background(selected == destinations[index] ? financeColor(0x1B3656, 0xDFEDFD) : surface)
-                    .overlay(alignment: .top) { Rectangle().fill(selected == destinations[index] ? accent : .clear).frame(height: 2) }
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(titles[index])
-                .accessibilityAddTraits(selected == destinations[index] ? .isSelected : [])
-            }
+    private var homeShortcuts: some View {
+        LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
+            shortcut("Send CRN", systemImage: "arrow.up.right", destination: 1, featured: true)
+            shortcut("Receive CRN", systemImage: "arrow.down.left", destination: 2)
+            shortcut("Activity", systemImage: "list.bullet", destination: 3)
+            shortcut("Wallet settings", systemImage: "slider.horizontal.3", destination: 4)
         }
-        .frame(maxWidth: 728).padding(.horizontal, 12).padding(.vertical, 5)
-        .frame(maxWidth: .infinity).background(surface)
-        .overlay(alignment: .top) { Rectangle().fill(line).frame(height: 1) }
     }
 
-    private func screen<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
+    private func shortcut(_ title: String, systemImage: String, destination: Int, featured: Bool = false) -> some View {
+        let ink = featured ? financeColor(0xFFC494, 0x813D10) : accent
+        let background = featured ? financeColor(0x3A2B27, 0xFFE9D8) : surface
+        return Button { tab = destination } label: {
+            VStack(spacing: 6) {
+                Image(systemName: systemImage).font(.title3.weight(.semibold))
+                    .frame(width: 43, height: 43)
+                    .background(ink.opacity(0.13), in: Circle())
+                Text(title).font(.subheadline.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.65)
+            }
+            .padding(6).frame(maxWidth: .infinity, minHeight: 94)
+            .foregroundStyle(ink)
+            .background(background, in: RoundedRectangle(cornerRadius: 12))
+            .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(line) }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(title)
+    }
+
+    private func screen<Content: View>(_ title: String?, @ViewBuilder content: () -> Content) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
-                Text(title).font(.largeTitle.weight(.semibold)).accessibilityAddTraits(.isHeader)
+                if let title { Text(title).font(.largeTitle.weight(.semibold)).accessibilityAddTraits(.isHeader) }
                 content()
             }.frame(maxWidth: 728).padding(16).frame(maxWidth: .infinity)
         }.frame(maxHeight: .infinity)
@@ -846,8 +849,9 @@ private struct WalletView: View {
     }
 
     private var overviewScreen: some View {
-        screen("Overview") {
+        screen(nil) {
             portfolio
+            homeShortcuts
             if !wallet.address.isEmpty {
                 financeCard(stripe: accent) {
                     Text("Funds breakdown").font(.headline)
@@ -856,10 +860,7 @@ private struct WalletView: View {
                     fundsRow("Awaiting maturity", "immature")
                     fundsRow("Reserved", "reserved")
                 }
-                financeCard(stripe: accent) {
-                    Text("Transaction activity").font(.headline)
-                    action("View activity") { tab = 3 }
-                }
+
             }
             financeCard(stripe: (wallet.stale || wallet.endpoint.isEmpty ? WalletTone.warning : .good).color(colorScheme)) {
                 Text("Node connection").font(.headline)
@@ -886,26 +887,6 @@ private struct WalletView: View {
                     .lineLimit(1).minimumScaleFactor(0.52)
                     .layoutPriority(1)
             }
-        }
-    }
-
-    private var paymentsScreen: some View {
-        screen("Payments") {
-            paymentOption("Send CRN", symbol: "arrow.up.right", details: "Review and authorize a payment from your wallet.",
-                          button: "New payment", primary: true, destination: 1)
-            paymentOption("Receive CRN", symbol: "arrow.down.left", details: "Share your receiving address or QR code.",
-                          button: "Get address", destination: 2)
-            paymentOption("Transaction activity", symbol: "list.bullet", details: "Review payment status and confirm deposits.",
-                          button: "View activity", destination: 3)
-        }
-    }
-
-    private func paymentOption(_ title: String, symbol: String, details: String, button: String,
-                               primary: Bool = false, destination: Int) -> some View {
-        financeCard(stripe: accent) {
-            Label(title, systemImage: symbol).font(.headline).foregroundStyle(accent)
-            Text(details).foregroundStyle(.secondary)
-            action(button, primary: primary) { tab = destination }
         }
     }
 
