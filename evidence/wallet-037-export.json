@@ -1,0 +1,13 @@
+{
+  "release": "0.3.7",
+  "wholeExportFiles": 1317,
+  "sourceFiles": 118,
+  "included": [
+    "cairn-windows-x64-m39",
+    "cairn-wallet-windows-x64-finance",
+    "Cairn-Android-0.3.7",
+    "Cairn-iOS-0.3.7-source.zip",
+    "cairn-linux-x64-m39.tar.gz"
+  ],
+  "desktopWalletPreserved": true
+}

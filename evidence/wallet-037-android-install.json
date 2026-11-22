@@ -1,0 +1,12 @@
+{
+  "old": {
+    "name": "0.3.6",
+    "code": 11
+  },
+  "new": {
+    "name": "0.3.7",
+    "code": 12
+  },
+  "inPlace": true,
+  "sha256": "f7f9dda6243be311fa2f43c02afcae3a261eeb7fd7f18b4ed84a6c3feb354b94"
+}

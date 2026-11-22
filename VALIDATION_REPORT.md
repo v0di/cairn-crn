@@ -1,5 +1,15 @@
 # Cairn validation
 
+## Coordinated wallet release 0.3.7
+
+- `tools/check-wallet-release.ps1` accepted version 0.3.7 and build 12 on Android and iOS. A deliberately mismatched build number in an isolated source copy was rejected. [Version check](evidence/wallet-037-release-metadata.json)
+- Android ARM64 and x86-64 builds, four JVM tests, strict release lint, the APK signature and 16 KiB checks, and Bundletool validation passed. The Samsung reported 0.3.7 build 12 after the in-place update from 0.3.6. The signed instrumentation APK passed isolated creation, encrypted backup and recovery in 1.263 seconds. [Artifacts](evidence/wallet-android-artifacts.json) [Upgrade](evidence/wallet-037-android-install.json) [Device run](evidence/wallet-037-device.json)
+- All 15 Windows core cases and the Rust phone bridge's host test passed. Strict Clippy passed for both crates.
+- The live TLS wallet regression passed with 134 Regtest rewards. A split-payment case reports the single-payment cap. A true shortfall reports available funds and neither result supplies an approval token.
+- The combined local export verified 1,317 files and included the current Windows wallet, Android APK and unsigned bundle, checksummed iOS source archive, and Windows and Linux CLI packages. [Export evidence](evidence/wallet-037-export.json)
+- The iOS source ZIP contains the Swift app, Rust sources and pinned locks. The package privacy check found zero matches in 35 files. Checked the archived Swift view, shared phone wallet, Xcode project and release metadata against the current files. [Archive evidence](evidence/wallet-037-ios-source.json)
+- GitHub blocked all hosted jobs before allocating runners. The Android and iOS job annotations cite account payments or the spending limit. No Xcode or Swift toolchain was available on the Windows host. The iOS simulator build and device signing need an Apple build environment. [Hosted run](https://github.com/v0di/cairn-crn/actions/runs/44971524265)
+
 ## Desktop wallet and fragmented balances
 
 - The Windows desktop release suite passed 17 regular tests. The redesigned Activity cards and inline split-payment guidance rendered at 340 and 1,180 logical pixels. Hidden mode masked the amount in the guidance. The suite exercised every desktop tab at four widths.

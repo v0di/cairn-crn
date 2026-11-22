@@ -1,0 +1,59 @@
+{
+  "revision": "deceb12473cdfcda8affd5c6bc6279533ee8a830",
+  "runUrl": "https://github.com/v0di/cairn-crn/actions/runs/44971524265",
+  "runId": 44971524265,
+  "state": "completed",
+  "conclusion": "failure",
+  "jobs": [
+    {
+      "name": "core (ubuntu-latest)",
+      "status": "completed",
+      "conclusion": "failure"
+    },
+    {
+      "name": "desktop (windows-latest)",
+      "status": "completed",
+      "conclusion": "failure"
+    },
+    {
+      "name": "core (windows-latest)",
+      "status": "completed",
+      "conclusion": "failure"
+    },
+    {
+      "name": "desktop (macos-latest)",
+      "status": "completed",
+      "conclusion": "failure"
+    },
+    {
+      "name": "android",
+      "status": "completed",
+      "conclusion": "failure"
+    },
+    {
+      "name": "linux-package",
+      "status": "completed",
+      "conclusion": "failure"
+    },
+    {
+      "name": "ios",
+      "status": "completed",
+      "conclusion": "failure"
+    },
+    {
+      "name": "core (macos-latest)",
+      "status": "completed",
+      "conclusion": "failure"
+    },
+    {
+      "name": "desktop (ubuntu-latest)",
+      "status": "completed",
+      "conclusion": "failure"
+    },
+    {
+      "name": "wallet-release",
+      "status": "completed",
+      "conclusion": "skipped"
+    }
+  ]
+}
