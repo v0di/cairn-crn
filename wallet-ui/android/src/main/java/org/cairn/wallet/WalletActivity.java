@@ -226,10 +226,10 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
 
     private void stopAnimation(){if(animation!=null){animation.removeAllListeners();animation.cancel();animation=null;}}
     private void animate(boolean opening,Runnable end){
-        var animator=ValueAnimator.ofFloat(opening?0:1,opening?1:0);
+        var animator=ValueAnimator.ofFloat(0,1);
         animation=animator;animator.setDuration(780);
         animator.setInterpolator(new android.view.animation.LinearInterpolator());
-        animator.addUpdateListener(frame->{if(pane!=null)pane.progress((float)frame.getAnimatedValue());});
+        animator.addUpdateListener(frame->{if(pane!=null)pane.progress((float)frame.getAnimatedValue(),opening);});
         animator.addListener(new android.animation.AnimatorListenerAdapter(){
             @Override public void onAnimationEnd(android.animation.Animator value){if(animation==animator){animation=null;end.run();}}
         });

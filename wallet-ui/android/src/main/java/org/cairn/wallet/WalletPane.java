@@ -103,7 +103,7 @@ final class WalletPane {
         surface.addView(panel,placement);
     }
 
-    void progress(float value){if(lockEmoji!=null)lockEmoji.setProgress(value);}
+    void progress(float value,boolean opening){if(lockEmoji!=null)lockEmoji.setProgress(value,opening);}
 
     private void header() {
         var bar=ui.row();bar.setPadding(ui.dp(16),ui.dp(5),ui.dp(14),ui.dp(6));
@@ -312,37 +312,70 @@ final class WalletPane {
         content.setGravity(Gravity.CENTER_HORIZONTAL);
         var frame=ui.card(20);
         var brand=ui.row();
+        brand.setGravity(Gravity.CENTER);
         brand.addView(ui.mark(),new LinearLayout.LayoutParams(ui.dp(42),ui.dp(36)));
-        var mark=ui.label("CAIRN",18,ui.p.text(),true);mark.setPadding(ui.dp(8),0,0,0);ui.expand(brand,mark);
-        brand.addView(ui.label(a.network,12,ui.p.teal(),true));ui.add(frame,brand,0);
-        lockEmoji=new LockEmoji(ui);frame.addView(lockEmoji.view(),new LinearLayout.LayoutParams(-1,ui.dp(138)));
-        ui.add(frame,ui.label("Unlock wallet",26,ui.p.text(),true),0);
-        ui.add(frame,ui.label(a.name,14,ui.p.quiet(),false),7);
-        var entry=password(frame,"Wallet password");
-        if(!a.issue.isEmpty())ui.add(frame,ui.signal(a.issue,ui.p.red(),13),8);
-        ui.add(frame,ui.button(busy?"Verifying password…":"Unlock",LOCK,true,()->{if(!busy)input.unlock(entry);}),12);
-        ui.add(frame,ui.button("Switch wallet",WALLET,false,()->input.action("wallet-picker")),8);
+        var mark=ui.label("CAIRN",18,ui.p.text(),true);mark.setPadding(ui.dp(8),0,0,0);brand.addView(mark);
+        ui.add(frame,brand,0);
+        lockEmoji=new LockEmoji(ui);frame.addView(lockEmoji.view(),new LinearLayout.LayoutParams(-1,ui.dp(178)));
+        ui.add(frame,centered("Unlock wallet",26,ui.p.text(),true),0);
+        ui.add(frame,centered(a.name,14,ui.p.quiet(),false),7);
+        var network=ui.signal(a.network,a.network.equals("Mainnet")?ui.p.quiet():ui.p.amber(),12);
+        network.setGravity(Gravity.CENTER);
+        ui.add(frame,network,7);
+        var entry=password(frame,"Wallet password",true);
+        if(!a.issue.isEmpty()){
+            var error=ui.signal(a.issue,ui.p.red(),13);
+            error.setGravity(Gravity.CENTER);
+            ui.add(frame,error,8);
+        }
+        ui.add(frame,ui.button(busy?"Verifying password…":"Unlock",null,true,()->{if(!busy)input.unlock(entry);}),12);
+        var choice=ui.row();
+        choice.setGravity(Gravity.CENTER);
+        choice.addView(ui.button("Switch wallet",null,false,()->input.action("wallet-picker")));
+        ui.add(frame,choice,8);
         ui.add(content,frame,20);
     }
 
-    EditText password(LinearLayout parent,String name){
-        ui.add(parent,ui.label(name,13,ui.p.text(),true),13);
-        var row=ui.row();
+    private TextView centered(String text,float size,int color,boolean strong){
+        var label=ui.label(text,size,color,strong);
+        label.setGravity(Gravity.CENTER);
+        return label;
+    }
+
+    EditText password(LinearLayout parent,String name){return password(parent,name,false);}
+
+    private EditText password(LinearLayout parent,String name,boolean center) {
+        ui.add(parent,center?centered(name,13,ui.p.text(),true):ui.label(name,13,ui.p.text(),true),13);
         var field=new EditText(activity);
         field.setSingleLine(true);field.setTextSize(15);field.setTextColor(ui.p.text());field.setHintTextColor(ui.p.quiet());
         field.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
         field.setHint("Enter your password");field.setImeOptions(EditorInfo.IME_ACTION_GO);
         field.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
         field.setSaveEnabled(false);field.setMinimumHeight(ui.dp(46));field.setPadding(ui.dp(10),0,ui.dp(10),0);
-        field.setBackground(ui.surface(ui.p.paper(),8,ui.p.line()));ui.expand(row,field);
         var eye=ui.iconButton(EYE,"Show or hide password",()->{
             int type=field.getInputType() & InputType.TYPE_MASK_VARIATION;
             field.setInputType(InputType.TYPE_CLASS_TEXT|(type==InputType.TYPE_TEXT_VARIATION_PASSWORD?InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD:InputType.TYPE_TEXT_VARIATION_PASSWORD));
             field.setSelection(field.length());
         });
-        var place=new LinearLayout.LayoutParams(ui.dp(44),ui.dp(44));place.setMarginStart(ui.dp(6));row.addView(eye,place);
         field.setOnEditorActionListener((text,id,event)->{if(id==EditorInfo.IME_ACTION_GO && !busy){input.unlock(field);return true;}return false;});
-        ui.add(parent,row,7);return field;
+        if(center){
+            var surface=new FrameLayout(activity);
+            surface.setBackground(ui.surface(ui.p.paper(),8,ui.p.line()));
+            field.setBackgroundColor(Color.TRANSPARENT);
+            field.setGravity(Gravity.CENTER);
+            field.setPadding(ui.dp(46),0,ui.dp(46),0);
+            surface.addView(field,new FrameLayout.LayoutParams(-1,ui.dp(46)));
+            surface.addView(eye,new FrameLayout.LayoutParams(ui.dp(44),ui.dp(44),Gravity.END|Gravity.CENTER_VERTICAL));
+            ui.add(parent,surface,7);
+        }else{
+            var row=ui.row();
+            field.setBackground(ui.surface(ui.p.paper(),8,ui.p.line()));
+            ui.expand(row,field);
+            var place=new LinearLayout.LayoutParams(ui.dp(44),ui.dp(44));
+            place.setMarginStart(ui.dp(6));row.addView(eye,place);
+            ui.add(parent,row,7);
+        }
+        return field;
     }
 
     private String display(String value){return hidden?"•••••":money(value);}

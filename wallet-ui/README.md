@@ -27,6 +27,7 @@ The preview flavor has a separate app ID. Its launcher shows synthetic data with
 ## Visual fixtures
 
 The desktop fixture uses the app's own renderer. Normal builds omit the fixture screens and balances.
+Use the `locked`, `key-rising`, `unlocking`, or `locking` scene to inspect the lock at fixed animation points.
 
 ```powershell
 cargo run --release --locked --features visual-fixtures --manifest-path wallet-ui/desktop/Cargo.toml -- --fixture overview light 1440 900 overview-light.png

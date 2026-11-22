@@ -458,21 +458,64 @@ fn ease(x: f32) -> f32 {
     t * t * (3. - 2. * t)
 }
 
-fn lock_frame(progress: f32) -> (usize, f32) {
+fn lock_frame(progress: f32, opening: bool) -> (usize, f32) {
     let phase = progress.clamp(0., 1.);
-    let press = 1. - ease((phase - 0.5).abs() * 2.);
-    (usize::from(phase >= 0.5), 1. - 0.11 * press)
+    let press = 1. - ease(((phase - 0.64) / 0.15).abs());
+    let changed = phase >= 0.64;
+    (usize::from(changed == opening), 1. - 0.07 * press)
 }
 
-pub fn lock_emoji(ui: &mut Ui, theme: Theme, sprites: &[egui::TextureHandle; 2], progress: f32) {
-    let (space, _) = ui.allocate_exact_size(vec2(ui.available_width(), 148.), egui::Sense::hover());
-    let center = space.center();
-    ui.painter().circle_filled(center, 55., theme.fill);
-    ui.painter()
-        .circle_stroke(center, 55., Stroke::new(1., theme.line));
-    let (sprite, scale) = lock_frame(progress);
+fn key_frame(phase: f32, opening: bool) -> (f32, f32, f32) {
+    let insertion = ease(phase / 0.42) * (1. - ease((phase - 0.74) / 0.26));
+    let twist = ease((phase - 0.43) / 0.21);
+    let alpha = ease(phase / 0.14) * (1. - ease((phase - 0.84) / 0.16));
+    let angle = 135. + if opening { 25. * twist } else { -25. * twist };
+    (28. - 34. * insertion, angle.to_radians(), alpha)
+}
+
+pub fn lock_emoji(
+    ui: &mut Ui,
+    theme: Theme,
+    sprites: &[egui::TextureHandle; 3],
+    animation: Option<(f32, bool)>,
+) {
+    let (space, _) = ui.allocate_exact_size(vec2(ui.available_width(), 178.), egui::Sense::hover());
+    let center = space.center() - vec2(0., 16.);
+    let paint = ui.painter().with_clip_rect(space);
+    paint.circle_filled(center, 55., theme.fill);
+    paint.circle_stroke(center, 55., Stroke::new(1., theme.line));
+    let (phase, opening) = animation.unwrap_or((0., true));
+    let (sprite, scale) = lock_frame(phase, opening);
     let frame = Rect::from_center_size(center, Vec2::splat(82. * scale));
-    ui.painter().image(
+    if animation.is_some() {
+        let (distance, angle, alpha) = key_frame(phase, opening);
+        let tip = center + vec2(0., frame.height() * 0.4375 + distance);
+        let (sine, cosine) = angle.sin_cos();
+        let mut key = egui::Mesh::with_texture(sprites[2].id());
+        let pivot = vec2(0.140625, 0.859375);
+        let tint = Color32::from_white_alpha((alpha * 255.).round() as u8);
+        for uv in [
+            Pos2::ZERO,
+            Pos2::new(1., 0.),
+            Pos2::new(1., 1.),
+            Pos2::new(0., 1.),
+        ] {
+            let local = (uv.to_vec2() - pivot) * 42.;
+            key.vertices.push(egui::epaint::Vertex {
+                pos: tip
+                    + vec2(
+                        local.x * cosine - local.y * sine,
+                        local.x * sine + local.y * cosine,
+                    ),
+                uv,
+                color: tint,
+            });
+        }
+        key.add_triangle(0, 1, 2);
+        key.add_triangle(0, 2, 3);
+        paint.add(egui::Shape::mesh(key));
+    }
+    paint.image(
         sprites[sprite].id(),
         frame,
         Rect::from_min_max(Pos2::ZERO, Pos2::new(1., 1.)),
@@ -486,10 +529,40 @@ mod tests {
 
     #[test]
     fn lock_sprite_swaps_once_and_keeps_identical_rest_scale() {
-        assert_eq!(lock_frame(0.), (0, 1.));
-        assert_eq!(lock_frame(1.), (1, 1.));
-        assert_eq!(lock_frame(0.49).0, 0);
-        assert_eq!(lock_frame(0.5).0, 1);
-        assert!(lock_frame(0.5).1 < lock_frame(0.1).1);
+        assert_eq!(lock_frame(0., true), (0, 1.));
+        assert_eq!(lock_frame(1., true), (1, 1.));
+        assert_eq!(lock_frame(0.63, true).0, 0);
+        assert_eq!(lock_frame(0.64, true).0, 1);
+        assert_eq!(lock_frame(0.63, false).0, 1);
+        assert_eq!(lock_frame(0.64, false).0, 0);
+        assert!(lock_frame(0.64, true).1 < lock_frame(0.1, true).1);
+    }
+
+    #[test]
+    fn key_moves_from_below_enters_the_base_and_turns_in_both_directions() {
+        let below = key_frame(0.14, true);
+        let inserted = key_frame(0.42, true);
+        let unlock = key_frame(0.64, true);
+        let lock = key_frame(0.64, false);
+        assert!(below.0 > 0.);
+        assert_eq!(inserted.0, -6.);
+        assert_eq!(inserted.0, unlock.0);
+        assert!(unlock.1 > inserted.1 && lock.1 < inserted.1);
+        assert!(key_frame(0.90, true).0 > inserted.0);
+        assert_eq!(key_frame(1., true).2, 0.);
+    }
+
+    #[test]
+    fn lock_states_have_identical_solid_faces() {
+        for asset in [
+            include_bytes!("../../assets/lock-closed.png").as_slice(),
+            include_bytes!("../../assets/lock-open.png").as_slice(),
+        ] {
+            let bitmap = image::load_from_memory(asset).unwrap().into_rgba8();
+            assert_eq!(bitmap.dimensions(), (256, 256));
+            assert_eq!(bitmap.get_pixel(80, 128).0, [249, 194, 60, 255]);
+            assert_eq!(bitmap.get_pixel(176, 208).0, [249, 194, 60, 255]);
+            assert_eq!(bitmap.get_pixel(128, 168).0, [249, 194, 60, 255]);
+        }
     }
 }

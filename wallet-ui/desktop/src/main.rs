@@ -89,7 +89,7 @@ struct Wallet {
     reduce_motion: bool,
     contact: Option<u64>,
     mark: egui::TextureHandle,
-    lock_sprites: [egui::TextureHandle; 2],
+    lock_sprites: [egui::TextureHandle; 3],
     #[cfg(feature = "visual-fixtures")]
     fixture: Option<Fixture>,
 }
@@ -98,7 +98,7 @@ struct Wallet {
 struct Fixture {
     path: PathBuf,
     requested: bool,
-    lock_phase: Option<f32>,
+    lock_phase: Option<(f32, bool)>,
 }
 
 impl Wallet {
@@ -130,6 +130,7 @@ impl Wallet {
                 "unlocked emoji",
                 include_bytes!("../../assets/lock-open.png"),
             ),
+            load("key emoji", include_bytes!("../../assets/lock-key.png")),
         ];
         Self {
             root,
@@ -1157,51 +1158,64 @@ impl Wallet {
 
     fn lock_view(&mut self, ui: &mut Ui, theme: Theme) {
         ui.vertical_centered(|ui| {
-            ui.add_space(((ui.ctx().content_rect().height() - 507.) * 0.5).clamp(8., 155.));
+            ui.add_space(((ui.ctx().content_rect().height() - 558.) * 0.5).clamp(8., 148.));
             let width = ui.available_width().clamp(244., 418.);
             ui.allocate_ui_with_layout(vec2(width, 0.), Layout::top_down(Align::Min), |ui| {
                 ui.set_min_width(width);
                 card(ui, theme, 24, |ui| {
-                    ui.horizontal(|ui| {
-                        self.brand(ui, theme, false);
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            ui.label(heading(network_name(&self.network), 13., theme.teal));
+                    ui.vertical_centered(|ui| {
+                        let brand_width = 44.
+                            + ui.spacing().item_spacing.x
+                            + ui.painter()
+                                .layout_no_wrap(
+                                    "CAIRN".into(),
+                                    FontId::new(21., egui::FontFamily::Name("heading".into())),
+                                    theme.ink,
+                                )
+                                .size()
+                                .x;
+                        ui.allocate_ui_with_layout(
+                            vec2(brand_width, 36.),
+                            Layout::left_to_right(Align::Center),
+                            |ui| {
+                                self.brand(ui, theme, false);
+                            },
+                        );
+                        let animation = self.motion.as_ref().map(|(started, opening, _)| {
+                            ((started.elapsed().as_secs_f32() / 0.78).min(1.), *opening)
                         });
-                    });
-                    let progress = self
-                        .motion
-                        .as_ref()
-                        .map(|(started, opening, _)| {
-                            let t = (started.elapsed().as_secs_f32() / 0.78).min(1.);
-                            if *opening { t } else { 1. - t }
-                        })
-                        .unwrap_or(0.);
-                    #[cfg(feature = "visual-fixtures")]
-                    let progress = self
-                        .fixture
-                        .as_ref()
-                        .and_then(|fixture| fixture.lock_phase)
-                        .unwrap_or(progress);
-                    style::lock_emoji(ui, theme, &self.lock_sprites, progress);
-                    ui.label(heading("Unlock wallet", 26., theme.ink));
-                    ui.label(
-                        RichText::new(str_field(&self.profile, "name"))
-                            .color(theme.quiet)
-                            .size(14.),
-                    );
-                    ui.add_space(9.);
-                    let submitted = self.secret_field(ui, theme);
-                    if !self.error.is_empty() {
-                        style::signal(ui, theme, public_error(&self.error), theme.red, 13.);
-                    }
-                    ui.add_space(3.);
-                    let verifying = self.busy == Some("unlock") || self.motion.is_some();
-                    ui.horizontal_wrapped(|ui| {
-                        let label = if self
-                            .motion
+                        #[cfg(feature = "visual-fixtures")]
+                        let animation = self
+                            .fixture
                             .as_ref()
-                            .is_some_and(|(_, opening, _)| !*opening)
-                        {
+                            .and_then(|fixture| fixture.lock_phase)
+                            .or(animation);
+                        style::lock_emoji(ui, theme, &self.lock_sprites, animation);
+                        ui.label(heading("Unlock wallet", 26., theme.ink));
+                        ui.label(
+                            RichText::new(str_field(&self.profile, "name"))
+                                .color(theme.quiet)
+                                .size(14.),
+                        );
+                        style::signal(
+                            ui,
+                            theme,
+                            network_name(&self.network),
+                            if self.network == "mainnet" {
+                                theme.quiet
+                            } else {
+                                theme.amber
+                            },
+                            12.,
+                        );
+                        ui.add_space(9.);
+                        let submitted = self.lock_password(ui, theme);
+                        if !self.error.is_empty() {
+                            style::signal(ui, theme, public_error(&self.error), theme.red, 13.);
+                        }
+                        ui.add_space(3.);
+                        let verifying = self.busy == Some("unlock") || animation.is_some();
+                        let label = if animation.is_some_and(|(_, opening)| !opening) {
                             "Locking…"
                         } else if verifying {
                             "Unlocking…"
@@ -1210,7 +1224,14 @@ impl Wallet {
                         };
                         if ui
                             .add_enabled_ui(!verifying, |ui| {
-                                action(ui, theme, label, Some(Icon::Lock), true, vec2(110., 44.))
+                                action(
+                                    ui,
+                                    theme,
+                                    label,
+                                    None,
+                                    true,
+                                    vec2(ui.available_width(), 44.),
+                                )
                             })
                             .inner
                             .clicked()
@@ -1227,6 +1248,71 @@ impl Wallet {
                 });
             });
         });
+    }
+
+    fn lock_password(&mut self, ui: &mut Ui, theme: Theme) -> bool {
+        ui.label(heading("Wallet password", 13., theme.ink));
+        let (bounds, _) =
+            ui.allocate_exact_size(vec2(ui.available_width(), 44.), egui::Sense::hover());
+        let input_box = bounds.shrink2(vec2(43., 0.));
+        let mut input = ui.new_child(
+            UiBuilder::new()
+                .id_salt("centered password")
+                .max_rect(input_box)
+                .layout(Layout::top_down(Align::Center)),
+        );
+        let background = ui.painter().add(egui::Shape::Noop);
+        let field = input.add_sized(
+            input_box.size(),
+            egui::TextEdit::singleline(&mut self.password)
+                .password(!self.reveal)
+                .hint_text("Enter your password")
+                .align(egui::Align2::CENTER_CENTER)
+                .frame(egui::Frame::NONE)
+                .margin(egui::Margin::ZERO),
+        );
+        ui.painter()
+            .set(background, egui::Shape::rect_filled(bounds, 8, theme.paper));
+        ui.painter().rect_stroke(
+            bounds,
+            8,
+            Stroke::new(
+                if field.has_focus() { 1.6 } else { 1. },
+                if field.has_focus() {
+                    theme.teal
+                } else {
+                    theme.line
+                },
+            ),
+            egui::StrokeKind::Inside,
+        );
+        let eye = Rect::from_min_max(pos2(bounds.right() - 43., bounds.top()), bounds.max);
+        let toggle = ui.interact(
+            eye,
+            ui.scope_id().with("password eye"),
+            egui::Sense::click(),
+        );
+        let hint = if self.reveal {
+            "Hide password"
+        } else {
+            "Show password"
+        };
+        toggle.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, hint));
+        icon(
+            ui.painter(),
+            eye.center(),
+            18.,
+            if self.reveal { Icon::EyeOff } else { Icon::Eye },
+            if toggle.hovered() || toggle.has_focus() {
+                theme.teal
+            } else {
+                theme.ink
+            },
+        );
+        if toggle.on_hover_text(hint).clicked() {
+            self.reveal = !self.reveal;
+        }
+        field.lost_focus() && ui.input(|keys| keys.key_pressed(egui::Key::Enter))
     }
 
     fn secret_field(&mut self, ui: &mut Ui, theme: Theme) -> bool {
@@ -1413,11 +1499,12 @@ impl Wallet {
         let address = wallet::address(network, [21; 32]).unwrap();
         let name = "Harbor Reserve and Long-term Savings";
         let lock_phase = match view {
-            "locked" => Some(0.),
-            "unlocking" => Some(0.83),
+            "key-rising" => Some((0.19, true)),
+            "unlocking" => Some((0.68, true)),
+            "locking" => Some((0.68, false)),
             _ => None,
         };
-        app.profile = json!({"hasWallet":true,"locked":lock_phase.is_some(),"name":name,"address":address,"nodes":[{"active":true,"name":"Harbor Test Node"}]});
+        app.profile = json!({"hasWallet":true,"locked":view=="locked"||lock_phase.is_some(),"name":name,"address":address,"nodes":[{"active":true,"name":"Harbor Test Node"}]});
         app.balance = json!({"spendable":"42507318649275","confirmed":"42791818649275","unconfirmed":"286501000000","reserved":"75000000000"});
         app.node = json!({"state":"behind","chain":{"height":1248460},"lastContact":cairn_rust::now()-180});
         app.contact = Some(cairn_rust::now() - 180);

@@ -24,9 +24,11 @@ public final class FixtureActivity extends Activity {
             @Override public void action(String operation){}
             @Override public void unlock(EditText entry){entry.setText("");}
         },false,false,width);
-        boolean showUnlocked="unlocking".equals(screen);
-        var page="locked".equals(screen)||showUnlocked?WalletPane.Screen.LOCKED:"review".equals(screen)?WalletPane.Screen.REVIEW:WalletPane.Screen.HOME;
+        boolean rising="key-rising".equals(screen);
+        boolean opening="unlocking".equals(screen);
+        boolean closing="locking".equals(screen);
+        var page="locked".equals(screen)||rising||opening||closing?WalletPane.Screen.LOCKED:"review".equals(screen)?WalletPane.Screen.REVIEW:WalletPane.Screen.HOME;
         setContentView(pane.build(page));
-        if(showUnlocked)pane.progress(.83f);
+        if(rising||opening||closing)pane.progress(rising?.19f:.68f,!closing);
     }
 }

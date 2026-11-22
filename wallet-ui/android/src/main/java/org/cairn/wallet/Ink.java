@@ -64,7 +64,7 @@ final class Ink {
         text.setFontFeatureSettings("'tnum'");
         return text;
     }
-    View signal(String value,int color,float size) {
+    LinearLayout signal(String value,int color,float size) {
         var row=row();
         var dot=new View(context);
         dot.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
