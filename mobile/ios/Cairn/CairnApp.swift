@@ -274,6 +274,7 @@ private struct WalletView: View {
     @AppStorage("hideBalances") private var hide = false
     @State private var recipient = ""
     @State private var amount = ""
+    @State private var funding: [String: Any]?
     @State private var invitation = ""
     @State private var reviewInvitation: Approval?
     @State private var review: Approval?
@@ -288,7 +289,81 @@ private struct WalletView: View {
     @State private var scan: ScanPurpose?
 
     private var accent: Color {
-        colorScheme == .dark ? Color(red: 0.76, green: 0.67, blue: 1) : Color(red: 0.37, green: 0.24, blue: 0.71)
+        financeColor(0xBCBBFF, 0x4737A9)
+    }
+
+    private var canvas: Color { financeColor(0x10141D, 0xEEF2F8) }
+    private var surface: Color { financeColor(0x191F2C, 0xFFFFFF) }
+    private var line: Color { financeColor(0x343E53, 0xD5DDEC) }
+
+    private func financeColor(_ dark: UInt32, _ light: UInt32) -> Color {
+        let hex = colorScheme == .dark ? dark : light
+        return Color(red: Double((hex >> 16) & 255) / 255, green: Double((hex >> 8) & 255) / 255,
+                     blue: Double(hex & 255) / 255)
+    }
+
+    private func financeCard<Content: View>(stripe: Color, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 12, content: content)
+            .padding(16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(surface)
+            .overlay { Rectangle().strokeBorder(line) }
+            .overlay(alignment: .leading) { Rectangle().fill(stripe).frame(width: 3) }
+    }
+
+    private func activityCard(_ row: [String: Any]) -> some View {
+        let net = row["net"] as? String ?? ""
+        let outgoing = net.hasPrefix("-")
+        let reward = row["coinbase"] as? Bool == true
+        let kind = reward ? "Mining reward" : outgoing ? "Sent" : "Received"
+        let symbol = reward ? "cube" : outgoing ? "arrow.up.right" : "arrow.down.left"
+        let ink = (outgoing ? WalletTone.error : .good).color(colorScheme)
+        let status = reward ? WalletTone.warning.color(colorScheme) : ink
+        let txid = row["txid"] as? String ?? ""
+        let count = row["confirmations"] as? Int ?? 0
+        return financeCard(stripe: status) {
+            Label(kind, systemImage: symbol).font(.headline).foregroundStyle(status)
+            Text(hide ? "••••••" : units(net)).font(.title2.weight(.semibold)).monospacedDigit()
+                .foregroundStyle(ink).lineLimit(1).minimumScaleFactor(0.55)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    if let height = row["height"] as? Int { Text("Block #\(height)") }
+                    Text(count == 1 ? "1 confirmation" : "\(count) confirmations")
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    if let height = row["height"] as? Int { Text("Block #\(height)") }
+                    Text(count == 1 ? "1 confirmation" : "\(count) confirmations")
+                }
+            }.font(.footnote).foregroundStyle(.secondary)
+            if txid.count == 64 {
+                Divider()
+                Text("\(txid.prefix(10))…\(txid.suffix(8))").font(.caption.monospaced()).foregroundStyle(.secondary)
+                Button("Copy transaction ID") {
+                    UIPasteboard.general.string = txid
+                    wallet.show("Transaction ID copied.", tone: .good)
+                }
+                .font(.footnote.weight(.semibold))
+            }
+        }
+    }
+
+    private func fundingCard(_ result: [String: Any]) -> some View {
+        let limit = result["singlePayment"] as? String
+        let tone = (limit == nil ? WalletTone.error : .warning).color(colorScheme)
+        return financeCard(stripe: tone) {
+            Text(limit == nil ? "Too little available for this payment" : "Split this payment")
+                .font(.headline).foregroundStyle(tone)
+            if let limit {
+                let count = result["maxInputs"] as? Int ?? 128
+                Text("One payment can combine up to \(count) outputs.")
+                if !hide { Text("That covers \(units(limit)) including the fee.") }
+                Text("Enter a smaller amount and let it confirm before sending the rest.")
+            } else if hide {
+                Text("Enter a smaller amount or wait for pending funds to become available.")
+            } else {
+                Text("This payment needs \(units(result["required"])) including the fee. \(units(result["available"])) is available for this payment.")
+            }
+        }
     }
 
     private var balanceSummary: some View {
@@ -338,58 +413,76 @@ private struct WalletView: View {
     var body: some View {
         TabView(selection: $tab) {
             NavigationStack {
-                List {
-                    Section {
-                        balanceSummary
-                            .listRowBackground(accent.opacity(0.09))
-                        Button("Refresh balance") { Task { await wallet.refreshBalance() } }
-                    }
-                    Section("Receive CRN") {
-                        if wallet.address.isEmpty {
-                            Button("Create wallet") { password = ""; showCreate = true }
-                            Button("Restore encrypted backup") { restore = true }
-                        } else {
-                            Text(wallet.address).font(.footnote.monospaced()).textSelection(.enabled)
-                            Button("Show receiving QR") { showReceive = true }
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 12) {
+                        financeCard(stripe: WalletTone.good.color(colorScheme)) {
+                            balanceSummary
+                            Button("Refresh balance") { Task { await wallet.refreshBalance() } }
+                        }
+                        financeCard(stripe: accent) {
+                            Text("Receive CRN").font(.headline)
+                            if wallet.address.isEmpty {
+                                Button("Create wallet") { password = ""; showCreate = true }
+                                Button("Restore encrypted backup") { restore = true }
+                            } else {
+                                Text(wallet.address).font(.footnote.monospaced()).textSelection(.enabled)
+                                Button("Show receiving QR") { showReceive = true }
+                            }
                         }
                     }
+                    .frame(maxWidth: 740).padding(16).frame(maxWidth: .infinity)
                 }.navigationTitle("Cairn").toolbar {
                     ToolbarItem(placement: .topBarTrailing) { networkPicker }
-                }
+                }.background(canvas.ignoresSafeArea())
             }.tabItem { Label("Wallet", systemImage: "wallet.bifold") }.tag(0)
             NavigationStack {
                 Form {
+                    if !hide && wallet.balance["spendable"] != nil {
+                        Text("Total spendable  \(units(wallet.balance["spendable"]))")
+                            .foregroundStyle(WalletTone.good.color(colorScheme))
+                    }
                     TextField("Receiving address", text: $recipient)
                         .textInputAutocapitalization(.never).autocorrectionDisabled()
                     Button("Scan address") { scan = .address }
                     TextField("Amount in CRN", text: $amount).keyboardType(.decimalPad)
+                    if let funding {
+                        fundingCard(funding).listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
+                    }
                     Button("Review transfer") {
+                        funding = nil
                         Task {
                             if let result = await wallet.run("prepare", fields: [
                                 "address": recipient.trimmingCharacters(in: .whitespacesAndNewlines),
                                 "amount": amount.trimmingCharacters(in: .whitespacesAndNewlines),
-                            ]) { password = ""; review = Approval(payload: result) }
+                            ]) {
+                                if let issue = result["funding"] as? [String: Any] { funding = issue }
+                                else if result["approval"] is String { password = ""; review = Approval(payload: result) }
+                            }
                         }
                     }
-                }.navigationTitle("Send")
+                }.scrollContentBackground(.hidden).background(canvas)
+                    .onChange(of: recipient) { _, _ in funding = nil }
+                    .onChange(of: amount) { _, _ in funding = nil }
+                    .onChange(of: savedNetwork) { _, _ in funding = nil }
+                    .navigationTitle("Send")
             }.tabItem { Label("Send", systemImage: "arrow.up.right") }.tag(1)
             NavigationStack {
-                List {
-                    Button("Refresh history") { Task { await wallet.refreshHistory() } }
-                    ForEach(wallet.history["entries"] as? [[String: Any]] ?? [], id: \.selfHash) { row in
-                        VStack(alignment: .leading, spacing: 6) {
-                            let net = row["net"] as? String ?? ""
-                            let kind = row["coinbase"] as? Bool == true ? "Mining reward" : net.hasPrefix("-") ? "Sent" : "Received"
-                            Text(hide ? kind : "\(kind)  \(units(net))").font(.headline)
-                                .foregroundStyle((net.hasPrefix("-") ? WalletTone.error : .good).color(colorScheme))
-                            Text("\(row["confirmations"] as? Int ?? 0) confirmations").font(.caption)
-                            Text(row["txid"] as? String ?? "").font(.caption2.monospaced()).textSelection(.enabled)
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Button("Refresh history") { Task { await wallet.refreshHistory() } }
+                        let entries = wallet.history["entries"] as? [[String: Any]] ?? []
+                        if entries.isEmpty {
+                            Text("No confirmed activity to display.").foregroundStyle(.secondary)
+                        }
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 268), spacing: 12)], spacing: 12) {
+                            ForEach(entries, id: \.selfHash) { row in activityCard(row) }
+                        }
+                        if wallet.history["cursor"] is String {
+                            Button("Older activity") { Task { await wallet.refreshHistory(older: true) } }
                         }
                     }
-                    if wallet.history["cursor"] is String {
-                        Button("Older activity") { Task { await wallet.refreshHistory(older: true) } }
-                    }
-                }.navigationTitle("Activity")
+                    .frame(maxWidth: 860).padding(16).frame(maxWidth: .infinity)
+                }.background(canvas.ignoresSafeArea()).navigationTitle("Activity")
             }.tabItem { Label("Activity", systemImage: "clock") }.tag(2)
             NavigationStack {
                 Form {

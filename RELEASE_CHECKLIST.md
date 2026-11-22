@@ -12,6 +12,8 @@ Windows x64 and Linux x86-64 CLI packages have passed packaged system tests. The
 
 ## Desktop and mobile wallets
 
+Ship wallet changes as a coordinated desktop, Android and iOS release. Record the release and build in `wallet-release.json`, match the Android and iOS metadata and run `tools/check-wallet-release.ps1`. The hosted `wallet-release` job requires successful desktop, Android and iOS checks. The local export requires the desktop package, verified Android APK and AAB, and checksummed iOS source archive. Record device runs and store signing separately.
+
 - Run the Windows, Linux and macOS GUI on target systems. Exercise restore, node selection, local mining and sending through the installed application. Verify sizing, dark mode, keyboard interaction and value hiding.
 - On Android, install the native build on an authorized device and run the instrumented wallet test. Scan a real desktop QR, pair over Wi-Fi, restore an encrypted backup, and track a confirmed transfer and a reorganisation.
 - On macOS with Xcode, build iOS for the simulator and a device. Run the same restore, QR, signing and history flows. Build the signed Android and iOS packages using the owner’s release identities after device checks pass.

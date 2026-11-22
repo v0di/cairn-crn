@@ -16,6 +16,8 @@ import android.os.Looper;
 import android.text.Spannable;
 import android.text.SpannableString;
 import android.text.InputType;
+import android.text.Editable;
+import android.text.TextWatcher;
 import android.text.style.ForegroundColorSpan;
 import android.text.style.RelativeSizeSpan;
 import android.view.Gravity;
@@ -476,7 +478,7 @@ public final class WalletActivity extends AppCompatActivity {
   private void overview() {
     boolean hasWallet = !walletAddress().isEmpty();
     FrameLayout hero = new FrameLayout(this);
-    hero.setBackground(WalletStyle.surface(palette.surface(), palette.line(), dp(18), dp(1)));
+    hero.setBackground(WalletStyle.surface(palette.surface(), palette.line(), 0, dp(1)));
     FrameLayout.LayoutParams art = new FrameLayout.LayoutParams(dp(151), dp(146), Gravity.TOP | Gravity.END);
     hero.addView(new WalletStyle.Illustration(this, Mark.STONES, palette.stone(), palette.orbit()), art);
     LinearLayout details = stack();
@@ -628,7 +630,7 @@ public final class WalletActivity extends AppCompatActivity {
       return;
     }
     if (!hide && balance.has("spendable")) {
-      card.addView(text("Available  " + units(balance.optString("spendable")), 14,
+      card.addView(text("Total spendable  " + units(balance.optString("spendable")), 14,
           stale ? palette.amber() : palette.green(), true));
     }
     EditText recipient = entry("Receiving address", InputType.TYPE_CLASS_TEXT);
@@ -637,12 +639,58 @@ public final class WalletActivity extends AppCompatActivity {
     addBlock(card, action("Scan address", false, () -> scan("address")), 6);
     EditText amount = entry("Amount in CRN", InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
     addBlock(card, amount, 12);
+    LinearLayout guidance = stack();
+    guidance.setVisibility(View.GONE);
+    guidance.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+    guidance.setPadding(dp(12), dp(10), dp(12), dp(10));
+    addBlock(card, guidance, 10);
+    TextWatcher clearGuidance = new TextWatcher() {
+      @Override public void beforeTextChanged(CharSequence text, int start, int count, int after) {}
+      @Override public void onTextChanged(CharSequence text, int start, int before, int count) {
+        guidance.setVisibility(View.GONE);
+      }
+      @Override public void afterTextChanged(Editable text) {}
+    };
+    recipient.addTextChangedListener(clearGuidance);
+    amount.addTextChangedListener(clearGuidance);
     addBlock(card, action("Review transfer", true, () -> {
       String to = recipient.getText().toString().trim();
       String total = amount.getText().toString().trim();
-      work(() -> call(command("prepare", "address", to, "amount", total), EMPTY), this::review, false);
+      guidance.setVisibility(View.GONE);
+      work(() -> call(command("prepare", "address", to, "amount", total), EMPTY), result -> {
+        JSONObject funding = result.optJSONObject("funding");
+        if (!"Send".equals(page) || scannedRecipient != recipient
+            || !to.equals(recipient.getText().toString().trim())
+            || !total.equals(amount.getText().toString().trim())) {
+          if (result.has("approval")) cancelPayment();
+        } else if (funding != null) {
+          showFunding(guidance, funding);
+        } else if (result.has("approval")) {
+          review(result);
+        }
+      }, false);
     }), 10);
     addBlock(body, card, 0);
+  }
+
+  private void showFunding(LinearLayout panel, JSONObject funding) {
+    boolean split = !funding.isNull("singlePayment");
+    int ink = split ? palette.amber() : palette.red();
+    panel.removeAllViews();
+    panel.setBackground(WalletStyle.surface(split ? palette.warningBg() : palette.errorBg(), ink, 0, dp(1)));
+    panel.addView(text(split ? "Split this payment" : "Too little available for this payment", 17, ink, true));
+    String message;
+    if (split) {
+      message = "One payment can combine up to " + funding.optInt("maxInputs") + " outputs. "
+          + (hide ? "" : "That covers " + units(funding.optString("singlePayment")) + " including the fee. ")
+          + "Enter a smaller amount and let it confirm before sending the rest.";
+    } else {
+      message = hide ? "Enter a smaller amount or wait for pending funds to become available."
+          : "This payment needs " + units(funding.optString("required")) + " including the fee. "
+              + units(funding.optString("available")) + " is available for this payment.";
+    }
+    addBlock(panel, text(message, 15, palette.text(), false), 4);
+    panel.setVisibility(View.VISIBLE);
   }
 
   private void review(JSONObject value) {
@@ -689,16 +737,20 @@ public final class WalletActivity extends AppCompatActivity {
       int color = outgoing ? palette.red() : palette.green();
       LinearLayout item = card();
       item.addView(sectionTitle(reward ? Mark.REWARD : outgoing ? Mark.SEND : Mark.RECEIVE, kind));
-      if (!hide) balanceAmount(item, net, color, false);
+      balanceAmount(item, net, color, false);
       int count = entry.optInt("confirmations");
-      item.addView(text(count + (count == 1 ? " confirmation" : " confirmations"), 14, palette.muted(), false));
-      addBlock(item, action("Transaction details", false, () -> {
-        TextView txid = text(entry.optString("txid"), 14, palette.text(), false);
-        txid.setPadding(dp(20), dp(12), dp(20), dp(12));
-        txid.setTextIsSelectable(true);
-        new AlertDialog.Builder(this).setTitle("Transaction ID").setView(txid)
-            .setPositiveButton("Done", null).show();
-      }), 5);
+      String prefix = entry.has("height") ? "Block #" + entry.optLong("height") + "  ·  " : "";
+      item.addView(text(prefix + count + (count == 1 ? " confirmation" : " confirmations"),
+          14, palette.muted(), false));
+      String txid = entry.optString("txid");
+      if (txid.length() == 64) {
+        addBlock(item, text(txid.substring(0, 10) + "…" + txid.substring(56), 14,
+            palette.muted(), false), 7);
+        addBlock(item, action("Copy transaction ID", false, () -> {
+          getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("Cairn transaction", txid));
+          showMessage("Transaction ID copied.");
+        }), 5);
+      }
       addBlock(body, item, 8);
     }
     if (!history.isNull("cursor")) {
@@ -891,7 +943,7 @@ public final class WalletActivity extends AppCompatActivity {
     button.setTextColor(primary ? Color.WHITE : palette.purple());
     button.setBackgroundTintList(null);
     button.setBackground(WalletStyle.control(primary ? palette.primary() : palette.surface(),
-        palette.line(), primary ? Color.WHITE : palette.purple(), dp(10), primary ? 0 : dp(1)));
+        palette.line(), primary ? Color.WHITE : palette.purple(), 0, primary ? 0 : dp(1)));
     button.setOnClickListener(view -> { if (!busy) action.run(); });
     return button;
   }
@@ -941,7 +993,7 @@ public final class WalletActivity extends AppCompatActivity {
 
   private LinearLayout card() {
     LinearLayout card = stack();
-    card.setBackground(WalletStyle.surface(palette.surface(), palette.line(), dp(15), dp(1)));
+    card.setBackground(WalletStyle.surface(palette.surface(), palette.line(), 0, dp(1)));
     card.setPadding(dp(13), dp(12), dp(13), dp(12));
     return card;
   }
@@ -982,7 +1034,7 @@ public final class WalletActivity extends AppCompatActivity {
     field.setTypeface(regular);
     field.setMinimumHeight(dp(52));
     field.setPadding(dp(12), dp(10), dp(12), dp(10));
-    field.setBackground(WalletStyle.surface(palette.inset(), palette.line(), dp(10), dp(1)));
+    field.setBackground(WalletStyle.surface(palette.inset(), palette.line(), 0, dp(1)));
     field.setSaveEnabled(false);
     field.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
     field.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(2400)});

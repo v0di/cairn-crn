@@ -2,11 +2,13 @@ param(
     [string]$Cargo = 'cargo',
     [Parameter(Mandatory)][string]$Ndk,
     [switch]$Offline,
-    [string]$Destination = 'dist/Cairn-Android-0.3.6'
+    [string]$Destination
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $repo = (Resolve-Path -LiteralPath $root).Path
+$release = Get-Content -LiteralPath (Join-Path $repo 'wallet-release.json') -Raw | ConvertFrom-Json
+if (!$Destination) { $Destination = "dist/Cairn-Android-$($release.version)" }
 $ndkRoot = (Resolve-Path -LiteralPath $Ndk).Path
 if (!(Select-String -LiteralPath (Join-Path $ndkRoot 'source.properties') -Pattern '^Pkg.Revision = 30\.0\.16248370$')) {
     throw 'Use Android NDK r30, revision 30.0.16248370'

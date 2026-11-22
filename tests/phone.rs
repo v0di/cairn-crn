@@ -103,18 +103,55 @@ fn transfer_separates_the_input_limit_from_insufficient_funds() -> RunResult<()>
     let temp = Area::new()?;
     let fixture = Fixture::new(&temp.0.join("node"))?;
     let net = fixture.engine.store.net;
-    let owner = [44; 32];
-    let source = wallet::address(net, owner)?;
+    let mut mobile = MobileWallet::open(&temp.0.join("wallet"), "regtest")?;
+    let wallet = call(
+        &mut mobile,
+        json!({"op":"create"}),
+        b"Isolated funding fixture",
+    )?;
+    let source = wallet["address"].as_str().ok_or("test-address")?;
+    let owner = wallet::decode_address(net, source)?;
     let destination = wallet::address(net, [45; 32])?;
-    fixture.mine(&source, 134)?;
+    fixture.mine(source, 134)?;
     let admin = Admin::bind(&temp.0, net, 0)?;
     let engine = fixture.engine.clone();
     let server = thread::spawn(move || admin.serve(engine));
     let checks = (|| {
+        call(
+            &mut mobile,
+            json!({"op":"pair","invitation":fixture.phone.issue()?}),
+            &[],
+        )?;
+        let split = call(
+            &mut mobile,
+            json!({"op":"prepare","address":destination,"amount":"6400"}),
+            &[],
+        )?;
+        assert_eq!(split["funding"]["singlePayment"], "640000000000");
+        assert_eq!(split["funding"]["maxInputs"], 128);
+        assert!(split.get("approval").is_none());
+        let shortfall = call(
+            &mut mobile,
+            json!({"op":"prepare","address":destination,"amount":"6700"}),
+            &[],
+        )?;
+        assert!(shortfall["funding"]["singlePayment"].is_null());
+        assert!(shortfall["funding"]["available"].is_string());
+        assert!(shortfall.get("approval").is_none());
+        assert_eq!(
+            call(
+                &mut mobile,
+                json!({"op":"send","approval":"00000000000000000000000000000000"}),
+                &[]
+            )
+            .unwrap_err()
+            .to_string(),
+            "payment-review-expired"
+        );
         let endpoint = Endpoint::for_profile(&temp.0, net)?;
         let fee = wallet::MIN_FEE;
         let max = 128 * 50 * CRN;
-        let eligible = endpoint.balance(&source)?["spendable"]
+        let eligible = endpoint.balance(source)?["spendable"]
             .as_str()
             .ok_or("test-balance")?
             .parse::<u64>()?;

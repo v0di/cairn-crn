@@ -11,7 +11,7 @@ cargo build --release --locked --manifest-path desktop/Cargo.toml
 
 Use the Rust version in `rust-toolchain.toml`. On Windows open `cairn-wallet.exe` with `cairn-rust.exe` alongside it. The default Windows wallet directory is `%LOCALAPPDATA%\CairnRust`. Wallet files stay on the device. Node operations use a separate authenticated service bound to loopback. See the [native phone app guide](mobile/README.md) for setup and builds.
 
-The Windows wallet update is under `dist/cairn-wallet-windows-x64-finance`. Open `cairn-wallet.exe` with the companion node executable in the same folder. The Linux, Android and iOS packages are built separately.
+The Windows wallet update is under `dist/cairn-wallet-windows-x64-finance`. Open `cairn-wallet.exe` with the companion node executable in the same folder. `wallet-release.json` ties the Windows release to the Android APK, Android App Bundle and iOS source archive. [Phone app builds](mobile/README.md)
 
 The wallet opens on Overview. Choose **Receive** to display the receiving QR or copy the address. Choose **Connect my phone** to show a time-limited pairing QR for the selected node with phone access enabled. The top bar switches networks, refreshes the wallet, hides balances, and switches between light and dark appearances.
 

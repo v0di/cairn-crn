@@ -47,11 +47,11 @@
             buildSettings = {
                 ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
                 CODE_SIGN_STYLE = Automatic;
-                CURRENT_PROJECT_VERSION = 11;
+                CURRENT_PROJECT_VERSION = 12;
                 ENABLE_USER_SCRIPT_SANDBOXING = NO;
                 GENERATE_INFOPLIST_FILE = NO;
                 INFOPLIST_FILE = Cairn/Info.plist;
-                MARKETING_VERSION = 0.3.6;
+                MARKETING_VERSION = 0.3.7;
                 ONLY_ACTIVE_ARCH = YES;
                 OTHER_LDFLAGS = ("$(inherited)", "$(DERIVED_FILE_DIR)/libcairn_mobile.a", "-framework", Security, "-framework", SystemConfiguration, "-liconv", "-lresolv");
                 PRODUCT_BUNDLE_IDENTIFIER = org.cairn.wallet.rustdev;
@@ -66,11 +66,11 @@
             buildSettings = {
                 ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
                 CODE_SIGN_STYLE = Automatic;
-                CURRENT_PROJECT_VERSION = 11;
+                CURRENT_PROJECT_VERSION = 12;
                 ENABLE_USER_SCRIPT_SANDBOXING = NO;
                 GENERATE_INFOPLIST_FILE = NO;
                 INFOPLIST_FILE = Cairn/Info.plist;
-                MARKETING_VERSION = 0.3.6;
+                MARKETING_VERSION = 0.3.7;
                 OTHER_LDFLAGS = ("$(inherited)", "$(DERIVED_FILE_DIR)/libcairn_mobile.a", "-framework", Security, "-framework", SystemConfiguration, "-liconv", "-lresolv");
                 PRODUCT_BUNDLE_IDENTIFIER = org.cairn.wallet;
                 PRODUCT_NAME = "$(TARGET_NAME)";

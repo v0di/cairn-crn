@@ -99,3 +99,14 @@ jobs:
       - run: cargo +1.100.0 test --locked --manifest-path mobile/rust/Cargo.toml
       - run: plutil -lint mobile/ios/Cairn/Info.plist mobile/ios/Cairn/PrivacyInfo.xcprivacy mobile/ios/Cairn.xcodeproj/project.pbxproj
       - run: xcodebuild -project mobile/ios/Cairn.xcodeproj -scheme Cairn -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build
+  wallet-release:
+    needs: [desktop, android, ios]
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - shell: pwsh
+        run: |
+          ./tools/check-wallet-release.ps1
+          ./tools/package-ios-source.ps1

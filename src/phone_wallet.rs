@@ -184,7 +184,20 @@ impl MobileWallet {
                 }
                 let reserved = intents.reserved(&unresolved)?;
                 let (unsigned, fee) =
-                    endpoint.prepare(public, address, amount, wallet::MIN_FEE, &reserved)?;
+                    match endpoint.prepare(public, address, amount, wallet::MIN_FEE, &reserved) {
+                        Ok(payment) => payment,
+                        Err(error) => {
+                            let Some(funding) = error.downcast_ref::<wallet::FundingError>() else {
+                                return Err(error);
+                            };
+                            return Ok(json!({"funding":{
+                                "required":funding.required.to_string(),
+                                "available":funding.available.to_string(),
+                                "singlePayment":funding.input_limit.map(|limit| limit.to_string()),
+                                "maxInputs":crate::codec::MAX_TX_INPUTS,
+                            }}));
+                        }
+                    };
                 let approval = random::<16>()?;
                 self.pending = Some(Payment {
                     approval,

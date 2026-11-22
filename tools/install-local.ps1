@@ -5,13 +5,15 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
+$releaseInfo = Get-Content -LiteralPath (Join-Path $root 'wallet-release.json') -Raw | ConvertFrom-Json
+& (Join-Path $PSScriptRoot 'check-wallet-release.ps1') | Out-Null
 $desktopPath = (Resolve-Path -LiteralPath $Desktop).Path
 $destination = Join-Path $desktopPath $FolderName
 if (Test-Path -LiteralPath $destination) { throw 'The candidate destination already exists' }
 
 $source = @(
     'src','tests','examples','tools','.github','desktop/src','desktop/assets','desktop/Cargo.toml','desktop/Cargo.lock',
-    'Cargo.toml','Cargo.lock','rust-toolchain.toml','.gitignore','.gitattributes','LICENSE','mobile/README.md',
+    'Cargo.toml','Cargo.lock','rust-toolchain.toml','wallet-release.json','.gitignore','.gitattributes','LICENSE','mobile/README.md',
     'mobile/rust/Cargo.toml','mobile/rust/Cargo.lock','mobile/rust/src','mobile/ios',
     'mobile/android/build.gradle','mobile/android/gradle.properties','mobile/android/settings.gradle',
     'mobile/android/gradlew','mobile/android/gradlew.bat','mobile/android/gradle',
@@ -62,19 +64,29 @@ $publicEvidence = @(
     'm36-android-artifacts.json','m36-android-upgrade.json','m36-android-fonts.json',
     'm37-desktop-process.json','m37-desktop-package.json',
     'm38-android-artifacts.json','m38-android-upgrade.json','m38-android-rust-dependencies.json',
-    'm38-android-install.json','m39-android-artifacts.json'
+    'm38-android-install.json','m39-android-artifacts.json','m39-android-install.json','m39-android-device.json',
+    'm39-core-dependencies.json','m39-linux-dependencies.json','m39-desktop-dependencies.json',
+    'm39-desktop-linux-dependencies.json','m39-desktop-macos-dependencies.json','m39-android-rust-dependencies.json',
+    'm39-ios-rust-dependencies.json','m39-android-maven.json','m39-network-boundaries.json','m39-network-load.json',
+    'm39-peer-churn.json','m39-fuzz.json','m39-core-measure.json','m39-wallet-measure.json',
+    'm39-packaged-system.json','m39-windows-reproducibility.json','m39-desktop-process.json',
+    'm39-desktop-package.json','m39-linux-package.json','m39-linux-runtime.json','m39-ios-source.json',
+    'm39-gpu.json','m39-source-privacy.json','m39-ios-reproducibility.json','m39-android-reproducibility.json',
+    'm39-script-syntax.json','m39-ci-apps.json','m39-ci-device-kit.json','m39-results.log',
+    'wallet-android-artifacts.json','wallet-037-ios-source.json','wallet-037-device.json'
 )
 foreach ($name in $publicEvidence) {
     $path = Join-Path $root "evidence/$name"
     if (Test-Path -LiteralPath $path -PathType Leaf) { Add-File (Get-Item -LiteralPath $path) }
 }
 $releases = @()
-foreach ($release in @('cairn-windows-x64','cairn-wallet-windows-x64','Cairn-Android-0.3.6')) {
+$androidRelease = "Cairn-Android-$($releaseInfo.version)"
+foreach ($release in @('cairn-windows-x64-m39',$releaseInfo.desktop,$androidRelease)) {
     $folder = Join-Path $root "dist/$release"
     $sums = Join-Path $folder 'SHA256SUMS'
     if (!(Test-Path -LiteralPath $sums -PathType Leaf)) { throw "Release package missing: $release" }
-    if ($release -ceq 'Cairn-Android-0.3.6') {
-        $androidGate = Get-Content (Join-Path $root 'evidence/m39-android-artifacts.json') -Raw | ConvertFrom-Json
+    if ($release -ceq $androidRelease) {
+        $androidGate = Get-Content (Join-Path $root 'evidence/wallet-android-artifacts.json') -Raw | ConvertFrom-Json
         if (!$androidGate.apkSignature -or !$androidGate.alignment16K -or !$androidGate.bundletoolValidated) {
             throw 'Android artifact validation is required'
         }
@@ -97,7 +109,7 @@ foreach ($release in @('cairn-windows-x64','cairn-wallet-windows-x64','Cairn-And
     Add-File (Get-Item -LiteralPath $sums)
     $releases += $release
 }
-foreach ($archiveName in @('Cairn-iOS-0.3.6-source.zip','cairn-linux-x64.tar.gz')) {
+foreach ($archiveName in @("Cairn-iOS-$($releaseInfo.version)-source.zip",'cairn-linux-x64-m39.tar.gz')) {
     $archive = Join-Path $root "dist/$archiveName"
     if (!(Test-Path -LiteralPath "$archive.sha256" -PathType Leaf)) { throw "Release archive missing: $archiveName" }
     $digest = (Get-Content -LiteralPath "$archive.sha256" -Raw).Trim().Split(' ')[0]

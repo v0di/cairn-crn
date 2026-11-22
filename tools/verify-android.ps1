@@ -1,11 +1,13 @@
 param(
     [Parameter(Mandatory)][string]$Ndk,
-    [string]$Directory = 'dist/Cairn-Android-0.3.6',
+    [string]$Directory,
     [string]$BundleTool,
-    [string]$Evidence = 'evidence/m39-android-artifacts.json'
+    [string]$Evidence = 'evidence/wallet-android-artifacts.json'
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
+$release = Get-Content -LiteralPath (Join-Path $root 'wallet-release.json') -Raw | ConvertFrom-Json
+if (!$Directory) { $Directory = "dist/Cairn-Android-$($release.version)" }
 $directoryPath = [IO.Path]::GetFullPath($Directory,$root)
 $elf = Join-Path (Resolve-Path -LiteralPath $Ndk).Path 'toolchains/llvm/prebuilt/windows-x86_64/bin/llvm-objdump.exe'
 $binaryTools = Join-Path $env:ANDROID_HOME 'build-tools/36.0.0'

@@ -1,8 +1,9 @@
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
-$directory = Join-Path $root 'dist/Cairn-iOS-0.3.6-source'
+$release = Get-Content -LiteralPath (Join-Path $root 'wallet-release.json') -Raw | ConvertFrom-Json
+$directory = Join-Path $root "dist/Cairn-iOS-$($release.version)-source"
 $items = @('src','Cargo.toml','Cargo.lock','rust-toolchain.toml','LICENSE','mobile/README.md',
-           'mobile/ios','mobile/rust/src','mobile/rust/Cargo.toml','mobile/rust/Cargo.lock')
+           'mobile/ios','mobile/rust/src','mobile/rust/Cargo.toml','mobile/rust/Cargo.lock','wallet-release.json')
 if (Test-Path -LiteralPath $directory) { throw 'Choose a new source staging directory' }
 New-Item -ItemType Directory -Force -Path $directory | Out-Null
 $files = foreach ($entry in $items) {
@@ -23,7 +24,7 @@ foreach ($file in $paths) {
     Copy-Item -LiteralPath $file.FullName -Destination $out
 }
 & "$PSScriptRoot/privacy.ps1" -Path $directory | Out-Host
-$zipPath = Join-Path $root 'dist/Cairn-iOS-0.3.6-source.zip'
+$zipPath = "$directory.zip"
 $stream = [IO.File]::Open($zipPath,[IO.FileMode]::CreateNew)
 try {
     $zip = [IO.Compression.ZipArchive]::new($stream,[IO.Compression.ZipArchiveMode]::Create,$true)
