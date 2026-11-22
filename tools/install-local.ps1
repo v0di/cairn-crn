@@ -74,7 +74,11 @@ $publicEvidence = @(
     'm39-gpu.json','m39-source-privacy.json','m39-ios-reproducibility.json','m39-android-reproducibility.json',
     'm39-script-syntax.json','m39-ci-apps.json','m39-ci-device-kit.json','m39-results.log',
     'wallet-android-artifacts.json','wallet-037-ios-source.json','wallet-037-device.json',
-    'wallet-038-ios-source.json','wallet-038-android-artifacts.json','wallet-038-desktop-process.json','wallet-038-device.json'
+    'wallet-038-ios-source.json','wallet-038-android-artifacts.json','wallet-038-desktop-process.json','wallet-038-device.json',
+    'wallet-038-brand-reproduction.json','wallet-038-android-jvm.json','wallet-038-android-install.json',
+    'wallet-038-phone-layout.json','wallet-038-core-summary.json','wallet-038-desktop-layout.json','wallet-038-ci-macos.json',
+    'wallet-039-ios-source.json','wallet-039-android-artifacts.json','wallet-039-android-install.json',
+    'wallet-039-desktop-process.json','wallet-039-desktop-layout.json','wallet-039-device.json','wallet-039-phone-layout.json'
 )
 foreach ($name in $publicEvidence) {
     $path = Join-Path $root "evidence/$name"
@@ -87,7 +91,7 @@ foreach ($release in @('cairn-windows-x64-m39',$releaseInfo.desktop,$androidRele
     $sums = Join-Path $folder 'SHA256SUMS'
     if (!(Test-Path -LiteralPath $sums -PathType Leaf)) { throw "Release package missing: $release" }
     if ($release -ceq $androidRelease) {
-        $androidGate = Get-Content (Join-Path $root 'evidence/wallet-android-artifacts.json') -Raw | ConvertFrom-Json
+        $androidGate = Get-Content -LiteralPath (Join-Path $root "evidence/wallet-$($releaseInfo.version.Replace('.',''))-android-artifacts.json") -Raw | ConvertFrom-Json
         if (!$androidGate.apkSignature -or !$androidGate.alignment16K -or !$androidGate.bundletoolValidated) {
             throw 'Android artifact validation is required'
         }

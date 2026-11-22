@@ -19,7 +19,6 @@ pub struct Theme {
     pub primary_hover: Color32,
     pub soft: Color32,
     pub blue: Color32,
-    pub blue_soft: Color32,
     pub green: Color32,
     pub green_soft: Color32,
     pub amber: Color32,
@@ -37,18 +36,17 @@ impl Theme {
         if dark {
             Self {
                 dark,
-                canvas: rgb(0x151119),
-                surface: rgb(0x211925),
-                inset: rgb(0x1a141e),
-                line: rgb(0x48374b),
-                text: rgb(0xf8efe8),
-                muted: rgb(0xcdbdca),
-                purple: rgb(0xf4ae8f),
-                primary: rgb(0xa24731),
-                primary_hover: rgb(0xb3553e),
-                soft: rgb(0x39283d),
+                canvas: rgb(0x0b1625),
+                surface: rgb(0x122339),
+                inset: rgb(0x0d1b2d),
+                line: rgb(0x314964),
+                text: rgb(0xf1f7ff),
+                muted: rgb(0xb4c9e1),
+                purple: rgb(0x86c6ff),
+                primary: rgb(0x245bbb),
+                primary_hover: rgb(0x2856a4),
+                soft: rgb(0x1b3656),
                 blue: rgb(0x90ccff),
-                blue_soft: rgb(0x203752),
                 green: rgb(0x75e0bc),
                 green_soft: rgb(0x1a3836),
                 amber: rgb(0xffd48c),
@@ -59,18 +57,17 @@ impl Theme {
         } else {
             Self {
                 dark,
-                canvas: rgb(0xf3ede5),
-                surface: rgb(0xfffcf8),
-                inset: rgb(0xf8f2ea),
-                line: rgb(0xded1c6),
-                text: rgb(0x2c1730),
-                muted: rgb(0x655468),
-                purple: rgb(0x843d30),
-                primary: rgb(0x903f2c),
-                primary_hover: rgb(0x753222),
-                soft: rgb(0xf2e4dc),
+                canvas: rgb(0xeaf2fa),
+                surface: rgb(0xfbfdff),
+                inset: rgb(0xf3f8fe),
+                line: rgb(0xc7d9eb),
+                text: rgb(0x0c2942),
+                muted: rgb(0x455e77),
+                purple: rgb(0x154989),
+                primary: rgb(0x194aa7),
+                primary_hover: rgb(0x123978),
+                soft: rgb(0xdfedfd),
                 blue: rgb(0x1e5899),
-                blue_soft: rgb(0xe9f3ff),
                 green: rgb(0x126853),
                 green_soft: rgb(0xe4f5ed),
                 amber: rgb(0x805014),
@@ -678,13 +675,13 @@ pub fn brand(ui: &mut Ui, t: Theme) {
 
 pub fn portfolio_theme(mut t: Theme) -> Theme {
     t.dark = true;
-    t.surface = rgb(0x301b37);
+    t.surface = rgb(0x103461);
     t.inset = t.surface;
-    t.line = rgb(0x745469);
-    t.text = rgb(0xfff8f1);
-    t.muted = rgb(0xe6cfdc);
-    t.purple = rgb(0xffb599);
-    t.soft = rgb(0x4c2d4b);
-    t.green = rgb(0x91e2ba);
+    t.line = rgb(0x476f97);
+    t.text = rgb(0xf4faff);
+    t.muted = rgb(0xbfddfc);
+    t.purple = rgb(0x74c8ff);
+    t.soft = rgb(0x224a73);
+    t.green = rgb(0x9af2d5);
     t
 }

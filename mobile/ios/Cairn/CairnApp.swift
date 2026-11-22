@@ -309,7 +309,7 @@ private struct WalletLockFeedback: View {
     var body: some View {
         HStack(spacing: 9) {
             WalletLockArtwork(progress: progress, locked: transition.locked, color: color)
-                .frame(width: 70, height: 32).accessibilityHidden(true)
+                .frame(width: 83, height: 44).accessibilityHidden(true)
             Text(transition.locked ? "Wallet locked" : "Wallet unlocked")
                 .font(.subheadline.weight(.semibold)).foregroundStyle(color)
             Spacer(minLength: 0)
@@ -324,7 +324,7 @@ private struct WalletLockFeedback: View {
                 progress = 0
                 try? await Task.sleep(for: .milliseconds(24))
                 guard !Task.isCancelled else { return }
-                withAnimation(.linear(duration: 0.52)) { progress = 1 }
+                withAnimation(.linear(duration: 0.56)) { progress = 1 }
             } else { progress = 1 }
             try? await Task.sleep(for: .milliseconds(1680))
             guard !Task.isCancelled else { return }
@@ -349,41 +349,51 @@ private struct WalletLockArtwork: View, Animatable {
 
     var body: some View {
         Canvas { context, _ in
-            let speed = min(1, max(0, (progress - 0.25) / 0.5))
-            let turn = speed * speed * (3 - 2 * speed)
-            let lift = (locked ? 1 - turn : turn) * 5
-            let openX = 8 - lift * 0.4
-            let stroke = StrokeStyle(lineWidth: 1.8, lineCap: .round, lineJoin: .round)
-            let shackle = Path { path in
-                path.move(to: CGPoint(x: 22, y: 14))
-                path.addCurve(to: CGPoint(x: openX, y: 14 - lift),
-                              control1: CGPoint(x: 22, y: 2 - lift),
-                              control2: CGPoint(x: 8, y: 2 - lift))
+            func ease(_ value: Double) -> Double {
+                let x = min(1, max(0, value))
+                return x * x * (3 - 2 * x)
             }
-            context.stroke(shackle, with: .color(color), style: stroke)
-            let body = Path(roundedRect: CGRect(x: 5, y: 14, width: 21, height: 14), cornerRadius: 2)
+            let turned = ease((progress - 0.28) / 0.4)
+            let opening = locked ? 1 - turned : turned
+            let stroke = StrokeStyle(lineWidth: 1.8, lineCap: .round, lineJoin: .round)
+            var hinge = context
+            hinge.translateBy(x: 41, y: 24)
+            hinge.rotate(by: .degrees(23 * opening))
+            hinge.translateBy(x: -41, y: -24)
+            let shackle = Path { path in
+                path.move(to: CGPoint(x: 41, y: 24))
+                path.addLine(to: CGPoint(x: 41, y: 14))
+                path.addCurve(to: CGPoint(x: 21, y: 14),
+                              control1: CGPoint(x: 41, y: 2), control2: CGPoint(x: 21, y: 2))
+                path.addLine(to: CGPoint(x: 21, y: 24))
+            }
+            hinge.stroke(shackle, with: .color(color), style: stroke)
+            let body = Path(roundedRect: CGRect(x: 16, y: 22, width: 30, height: 19), cornerRadius: 3)
+            context.fill(body, with: .color(color.opacity(0.15)))
             context.stroke(body, with: .color(color), style: stroke)
-            let hole = Path(ellipseIn: CGRect(x: 14, y: 19, width: 3, height: 3))
-            context.fill(hole, with: .color(color))
+            let hole = Path(ellipseIn: CGRect(x: 29.2, y: 28.2, width: 3.6, height: 3.6))
+            context.stroke(hole, with: .color(color), style: stroke)
             let stem = Path { path in
-                path.move(to: CGPoint(x: 15.5, y: 21.5))
-                path.addLine(to: CGPoint(x: 15.5, y: 24.5))
+                path.move(to: CGPoint(x: 31, y: 32))
+                path.addLine(to: CGPoint(x: 31, y: 35))
             }
             context.stroke(stem, with: .color(color), style: stroke)
-            if progress > 0 && progress < 1 {
-                let travel = sin(Double.pi * progress)
+
+            let insertion = ease(progress / 0.32) * (1 - ease((progress - 0.7) / 0.3))
+            if insertion > 0 {
                 var keyContext = context
-                keyContext.translateBy(x: 61 - 45.5 * travel, y: 21)
-                keyContext.rotate(by: .degrees((turn - 0.5) * (locked ? -63 : 63) * travel))
+                keyContext.translateBy(x: 59 - insertion * 28, y: 30)
+                keyContext.rotate(by: .degrees(sin(.pi * turned) * (locked ? 25 : -25)))
                 let key = Path { path in
-                    path.addEllipse(in: CGRect(x: 9, y: -3, width: 6, height: 6))
-                    path.move(to: CGPoint(x: 9, y: 0))
-                    path.addLine(to: CGPoint(x: 0, y: 0))
-                    path.addLine(to: CGPoint(x: 0, y: 3))
-                    path.move(to: CGPoint(x: 4, y: 0))
-                    path.addLine(to: CGPoint(x: 4, y: 2.5))
+                    path.addEllipse(in: CGRect(x: 15, y: -4, width: 8, height: 8))
+                    path.move(to: CGPoint(x: 0, y: 0))
+                    path.addLine(to: CGPoint(x: 15, y: 0))
+                    path.move(to: CGPoint(x: 2, y: 0))
+                    path.addLine(to: CGPoint(x: 2, y: 4))
+                    path.move(to: CGPoint(x: 7, y: 0))
+                    path.addLine(to: CGPoint(x: 7, y: 3))
                 }
-                keyContext.stroke(key, with: .color(color.opacity(min(1, travel / 0.8))), style: stroke)
+                keyContext.stroke(key, with: .color(color.opacity(min(1, insertion * 2))), style: stroke)
             }
         }
     }
@@ -416,12 +426,12 @@ private struct WalletView: View {
     @State private var scan: ScanPurpose?
 
     private var accent: Color {
-        financeColor(0xF4AE8F, 0x843D30)
+        financeColor(0x86C6FF, 0x154989)
     }
 
-    private var canvas: Color { financeColor(0x151119, 0xF3EDE5) }
-    private var surface: Color { financeColor(0x211925, 0xFFFCF8) }
-    private var line: Color { financeColor(0x48374B, 0xDED1C6) }
+    private var canvas: Color { financeColor(0x0B1625, 0xEAF2FA) }
+    private var surface: Color { financeColor(0x122339, 0xFBFDFF) }
+    private var line: Color { financeColor(0x314964, 0xC7D9EB) }
 
     private func financeColor(_ dark: UInt32, _ light: UInt32) -> Color {
         let hex = colorScheme == .dark ? dark : light
@@ -532,13 +542,13 @@ private struct WalletView: View {
         .foregroundStyle(inkWhite)
         .padding(18)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(financeColor(0x301B37, 0x301B37))
-        .overlay(alignment: .leading) { Rectangle().fill(financeColor(0xFFB599, 0xFFB599)).frame(width: 3) }
+        .background(financeColor(0x103461, 0x103461))
+        .overlay(alignment: .leading) { Rectangle().fill(financeColor(0x74C8FF, 0x74C8FF)).frame(width: 3) }
     }
 
-    private var inkWhite: Color { financeColor(0xFFF8F1, 0xFFF8F1) }
-    private var inkMuted: Color { financeColor(0xE6CFDC, 0xE6CFDC) }
-    private var mint: Color { financeColor(0x91E2BA, 0x91E2BA) }
+    private var inkWhite: Color { financeColor(0xF4FAFF, 0xF4FAFF) }
+    private var inkMuted: Color { financeColor(0xBFDDFC, 0xBFDDFC) }
+    private var mint: Color { financeColor(0x9AF2D5, 0x9AF2D5) }
     private var transferButton: some View { action("Send", primary: true) { tab = 1 } }
     private var receiveButton: some View { action("Receive", ink: true) { tab = 2 } }
 
@@ -551,7 +561,7 @@ private struct WalletView: View {
                 .padding(.horizontal, 10).padding(.vertical, 7)
                 .frame(minHeight: 44).frame(maxWidth: .infinity)
                 .foregroundStyle(primary ? .white : ink ? inkWhite : accent)
-                .background(primary ? financeColor(0xA24731, 0x903F2C) : ink ? financeColor(0x4C2D4B, 0x4C2D4B) : surface)
+                .background(primary ? financeColor(0x245BBB, 0x194AA7) : ink ? financeColor(0x224A73, 0x224A73) : surface)
                 .overlay { Rectangle().strokeBorder(primary ? .clear : ink ? inkMuted.opacity(0.5) : line) }
         }.buttonStyle(.plain)
     }
@@ -559,16 +569,6 @@ private struct WalletView: View {
     private func openUnlock() {
         password = ""
         showUnlock = true
-    }
-
-    private func summaryAmount(_ label: String, key: String) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(label).font(.caption).foregroundStyle(.secondary)
-            Text(units(wallet.balance[key])).font(.subheadline.weight(.semibold))
-                .foregroundStyle((key == "confirmed" ? WalletTone.good : .warning).color(colorScheme)).monospacedDigit()
-                .lineLimit(1).minimumScaleFactor(0.5)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     var body: some View {
@@ -585,6 +585,7 @@ private struct WalletView: View {
             case 2: receiveScreen
             case 3: activityScreen
             case 4: settingsScreen
+            case 5: paymentsScreen
             default: overviewScreen
             }
             ledgerTabs
@@ -798,24 +799,26 @@ private struct WalletView: View {
     }
 
     private var ledgerTabs: some View {
-        let titles = ["Overview", "Send", "Receive", "Activity", "Settings"]
-        let symbols = ["square.grid.2x2", "arrow.up.right", "arrow.down.left", "list.bullet", "slider.horizontal.3"]
+        let titles = ["Overview", "Payments", "Settings"]
+        let symbols = ["square.grid.2x2", "arrow.up.right", "slider.horizontal.3"]
+        let destinations = [0, 5, 4]
+        let selected = tab == 0 || tab == 4 ? tab : 5
         return HStack(spacing: 4) {
             ForEach(titles.indices, id: \.self) { index in
-                Button { tab = index } label: {
+                Button { tab = destinations[index] } label: {
                     VStack(spacing: 3) {
                         Image(systemName: symbols[index]).font(.subheadline.weight(.semibold))
-                        Text(titles[index]).font(.caption2.weight(.semibold))
+                        Text(titles[index]).font(.footnote.weight(.semibold))
                             .lineLimit(1).minimumScaleFactor(0.65)
                     }
                     .frame(maxWidth: .infinity, minHeight: 49)
-                    .foregroundStyle(tab == index ? accent : .secondary)
-                    .background(tab == index ? financeColor(0x39283D, 0xF2E4DC) : surface)
-                    .overlay(alignment: .top) { Rectangle().fill(tab == index ? accent : .clear).frame(height: 2) }
+                    .foregroundStyle(selected == destinations[index] ? accent : .secondary)
+                    .background(selected == destinations[index] ? financeColor(0x1B3656, 0xDFEDFD) : surface)
+                    .overlay(alignment: .top) { Rectangle().fill(selected == destinations[index] ? accent : .clear).frame(height: 2) }
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(titles[index])
-                .accessibilityAddTraits(tab == index ? .isSelected : [])
+                .accessibilityAddTraits(selected == destinations[index] ? .isSelected : [])
             }
         }
         .frame(maxWidth: 728).padding(.horizontal, 12).padding(.vertical, 5)
@@ -845,12 +848,17 @@ private struct WalletView: View {
     private var overviewScreen: some View {
         screen("Overview") {
             portfolio
-            if !wallet.address.isEmpty && !hide {
-                LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
-                    summaryTile("Confirmed", "confirmed")
-                    summaryTile("Pending", "unconfirmed")
-                    summaryTile("Immature", "immature")
-                    summaryTile("Reserved", "reserved")
+            if !wallet.address.isEmpty {
+                financeCard(stripe: accent) {
+                    Text("Funds breakdown").font(.headline)
+                    fundsRow("Confirmed", "confirmed")
+                    fundsRow("Unconfirmed", "unconfirmed")
+                    fundsRow("Awaiting maturity", "immature")
+                    fundsRow("Reserved", "reserved")
+                }
+                financeCard(stripe: accent) {
+                    Text("Transaction activity").font(.headline)
+                    action("View activity") { tab = 3 }
                 }
             }
             financeCard(stripe: (wallet.stale || wallet.endpoint.isEmpty ? WalletTone.warning : .good).color(colorScheme)) {
@@ -866,9 +874,38 @@ private struct WalletView: View {
         }
     }
 
-    private func summaryTile(_ title: String, _ key: String) -> some View {
-        financeCard(stripe: (key == "confirmed" ? WalletTone.good : .warning).color(colorScheme)) {
-            summaryAmount(title, key: key)
+    private func fundsRow(_ label: String, _ key: String) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Divider()
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(label).foregroundStyle(.secondary)
+                Spacer(minLength: 8)
+                Text(hide ? "••••••" : units(wallet.balance[key]))
+                    .font(.subheadline.weight(.semibold)).monospacedDigit()
+                    .foregroundStyle((key == "confirmed" ? WalletTone.good : .warning).color(colorScheme))
+                    .lineLimit(1).minimumScaleFactor(0.52)
+                    .layoutPriority(1)
+            }
+        }
+    }
+
+    private var paymentsScreen: some View {
+        screen("Payments") {
+            paymentOption("Send CRN", symbol: "arrow.up.right", details: "Review and authorize a payment from your wallet.",
+                          button: "New payment", primary: true, destination: 1)
+            paymentOption("Receive CRN", symbol: "arrow.down.left", details: "Share your receiving address or QR code.",
+                          button: "Get address", destination: 2)
+            paymentOption("Transaction activity", symbol: "list.bullet", details: "Review payment status and confirm deposits.",
+                          button: "View activity", destination: 3)
+        }
+    }
+
+    private func paymentOption(_ title: String, symbol: String, details: String, button: String,
+                               primary: Bool = false, destination: Int) -> some View {
+        financeCard(stripe: accent) {
+            Label(title, systemImage: symbol).font(.headline).foregroundStyle(accent)
+            Text(details).foregroundStyle(.secondary)
+            action(button, primary: primary) { tab = destination }
         }
     }
 

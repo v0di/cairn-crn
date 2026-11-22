@@ -3,8 +3,8 @@ Add-Type -AssemblyName System.Drawing.Common
 $root = Split-Path -Parent $PSScriptRoot
 [xml]$art = Get-Content -LiteralPath (Join-Path $root 'branding/mountain.svg') -Raw
 $paths = @($art.svg.path)
-$plum = '#321B38'
-$ivory = '#F7F0E7'
+$navy = [string]$paths[0].fill
+$ice = '#E1F3FF'
 
 function Read-Shape([string]$data) {
     $words = $data.Split(' ', [StringSplitOptions]::RemoveEmptyEntries)
@@ -37,7 +37,7 @@ function Render([int]$width, [int]$height, [bool]$tile, [string]$ink) {
     $bitmap = [Drawing.Bitmap]::new($width, $height, $format)
     $g = [Drawing.Graphics]::FromImage($bitmap)
     try {
-        $g.Clear($(if ($tile) { [Drawing.ColorTranslator]::FromHtml($ivory) } else { [Drawing.Color]::Transparent }))
+        $g.Clear($(if ($tile) { [Drawing.ColorTranslator]::FromHtml($ice) } else { [Drawing.Color]::Transparent }))
         $g.SmoothingMode = [Drawing.Drawing2D.SmoothingMode]::AntiAlias
         $factor = [single]($width * $(if ($tile) { 0.73 } else { 0.94 }) / 100)
         $g.TranslateTransform(($width - 100 * $factor) / 2, ($height - 56 * $factor) / 2)
@@ -74,19 +74,19 @@ function Save-Rgba([string]$name, [int]$width, [int]$height, [bool]$tile, [strin
     } finally { $bitmap.Dispose() }
 }
 
-Save-Rgba 'desktop/assets/cairn-mountain.rgba' 160 90 $false $plum
-Save-Rgba 'desktop/assets/cairn-mountain-night.rgba' 160 90 $false $ivory
-Save-Rgba 'desktop/assets/cairn-window.rgba' 64 64 $true $plum
-Save-Png 'mobile/ios/Cairn/Assets.xcassets/CairnMark.imageset/CairnMark.png' 320 180 $false $plum
-Save-Png 'mobile/ios/Cairn/Assets.xcassets/CairnMark.imageset/CairnMarkNight.png' 320 180 $false $ivory
-Save-Png 'mobile/ios/Cairn/Assets.xcassets/AppIcon.appiconset/AppIcon-512@2x.png' 1024 1024 $true $plum
+Save-Rgba 'desktop/assets/cairn-mountain.rgba' 160 90 $false $navy
+Save-Rgba 'desktop/assets/cairn-mountain-night.rgba' 160 90 $false $ice
+Save-Rgba 'desktop/assets/cairn-window.rgba' 64 64 $true $navy
+Save-Png 'mobile/ios/Cairn/Assets.xcassets/CairnMark.imageset/CairnMark.png' 320 180 $false $navy
+Save-Png 'mobile/ios/Cairn/Assets.xcassets/CairnMark.imageset/CairnMarkNight.png' 320 180 $false $ice
+Save-Png 'mobile/ios/Cairn/Assets.xcassets/AppIcon.appiconset/AppIcon-512@2x.png' 1024 1024 $true $navy
 
 $android = Join-Path $root 'mobile/android/app/src/main/res/drawable'
-foreach ($item in @(@('cairn_mark', $plum), @('cairn_mark_night', $ivory), @('cairn_icon', $plum))) {
+foreach ($item in @(@('cairn_mark', $navy), @('cairn_mark_night', $ice), @('cairn_icon', $navy))) {
     $tile = $item[0] -ceq 'cairn_icon'
     $vector = if ($tile) {
         '<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="100" android:viewportHeight="100">' +
-        '<path android:fillColor="#F7F0E7" android:pathData="M0,0H100V100H0Z"/>' +
+        '<path android:fillColor="#E1F3FF" android:pathData="M0,0H100V100H0Z"/>' +
         '<group android:scaleX="0.73" android:scaleY="0.73" android:translateX="13.5" android:translateY="29.56">'
     } else {
         '<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="60dp" android:height="34dp" android:viewportWidth="100" android:viewportHeight="56">'

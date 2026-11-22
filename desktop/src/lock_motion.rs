@@ -32,7 +32,7 @@ impl Cairn {
             return;
         }
         ctx.request_repaint_after(Duration::from_millis(16));
-        let phase = (age / 0.52).clamp(0.0, 1.0);
+        let phase = (age / 0.56).clamp(0.0, 1.0);
         let ink = if motion.locked { t.amber } else { t.green };
         egui::Area::new(egui::Id::unique("wallet-lock-status"))
             .order(egui::Order::Foreground)
@@ -48,7 +48,7 @@ impl Cairn {
                     .show(ui, |ui| {
                         ui.horizontal_centered(|ui| {
                             let (rect, _) =
-                                ui.allocate_exact_size(vec2(70.0, 29.0), egui::Sense::hover());
+                                ui.allocate_exact_size(vec2(83.0, 44.0), egui::Sense::hover());
                             draw(
                                 ui.painter(),
                                 rect.left_top(),
@@ -74,46 +74,54 @@ impl Cairn {
 }
 
 fn draw(painter: &Painter, origin: Pos2, phase: f32, locked: bool, ink: Stroke) {
-    let ease = |v: f32| v * v * (3.0 - 2.0 * v);
-    let turn = ease(((phase - 0.25) / 0.5).clamp(0.0, 1.0));
-    let opening = if locked { 1.0 - turn } else { turn };
-    let travel = (phase * std::f32::consts::PI).sin().clamp(0.0, 1.0);
+    let ease = |value: f32| {
+        let x = value.clamp(0.0, 1.0);
+        x * x * (3.0 - 2.0 * x)
+    };
+    let turned = ease((phase - 0.28) / 0.4);
+    let opening = if locked { 1.0 - turned } else { turned };
+    let (sin, cos) = (23.0_f32.to_radians() * opening).sin_cos();
     let at = |x, y| origin + vec2(x, y);
-    let lift = 5.0 * opening;
+    let shackle = |x: f32, y: f32| {
+        let (dx, dy) = (x - 41.0, y - 24.0);
+        at(41.0 + dx * cos - dy * sin, 24.0 + dx * sin + dy * cos)
+    };
+    painter.line_segment([shackle(41.0, 24.0), shackle(41.0, 14.0)], ink);
     painter.add(egui::epaint::CubicBezierShape::from_points_stroke(
         [
-            at(22.0, 12.0),
-            at(22.0, -lift),
-            at(8.0, -lift),
-            at(8.0 - 2.0 * opening, 12.0 - lift),
+            shackle(41.0, 14.0),
+            shackle(41.0, 2.0),
+            shackle(21.0, 2.0),
+            shackle(21.0, 14.0),
         ],
         false,
         egui::Color32::TRANSPARENT,
         ink,
     ));
-    painter.rect_stroke(
-        Rect::from_min_max(at(5.0, 12.0), at(26.0, 26.0)),
-        2,
-        ink,
-        egui::StrokeKind::Inside,
-    );
-    painter.circle_filled(at(15.5, 18.5), 1.45, ink.color);
-    painter.line_segment([at(15.5, 19.5), at(15.5, 22.5)], ink);
-    if phase > 0.0 && phase < 1.0 {
-        let angle = (turn - 0.5) * if locked { -1.1 } else { 1.1 } * travel;
-        let (sin, cos) = angle.sin_cos();
+    painter.line_segment([shackle(21.0, 14.0), shackle(21.0, 24.0)], ink);
+    let body = Rect::from_min_max(at(16.0, 22.0), at(46.0, 41.0));
+    painter.rect_filled(body, 3, ink.color.gamma_multiply(0.15));
+    painter.rect_stroke(body, 3, ink, egui::StrokeKind::Inside);
+    painter.circle_stroke(at(31.0, 30.0), 1.8, ink);
+    painter.line_segment([at(31.0, 32.0), at(31.0, 35.0)], ink);
+
+    let insertion = ease(phase / 0.32) * (1.0 - ease((phase - 0.7) / 0.3));
+    if insertion > 0.0 {
+        let twist = (std::f32::consts::PI * turned).sin() * if locked { 25.0_f32 } else { -25.0 };
+        let (sin, cos) = twist.to_radians().sin_cos();
         let key = |x: f32, y: f32| {
             at(
-                61.0 - travel * 45.5 + x * cos - y * sin,
-                19.0 + x * sin + y * cos,
+                59.0 - insertion * 28.0 + x * cos - y * sin,
+                30.0 + x * sin + y * cos,
             )
         };
-        let faint = Stroke::new(ink.width, ink.color.gamma_multiply(travel.min(0.8) / 0.8));
-        painter.circle_stroke(key(12.0, 0.0), 3.0, faint);
-        painter.add(Shape::line(
-            vec![key(9.0, 0.0), key(0.0, 0.0), key(0.0, 3.0)],
-            faint,
-        ));
-        painter.line_segment([key(4.0, 0.0), key(4.0, 2.5)], faint);
+        let stroke = Stroke::new(
+            ink.width,
+            ink.color.gamma_multiply((insertion * 2.0).min(1.0)),
+        );
+        painter.circle_stroke(key(19.0, 0.0), 4.0, stroke);
+        painter.add(Shape::line(vec![key(0.0, 0.0), key(15.0, 0.0)], stroke));
+        painter.line_segment([key(2.0, 0.0), key(2.0, 4.0)], stroke);
+        painter.line_segment([key(7.0, 0.0), key(7.0, 3.0)], stroke);
     }
 }

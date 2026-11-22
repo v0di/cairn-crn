@@ -61,9 +61,11 @@ public final class WalletActivity extends AppCompatActivity {
   private static final long REFRESH_MS = 4_000;
   private static final long RETRY_MS = 12_000;
   private enum Tone { GOOD, WARNING, ERROR }
-  private static final String[] PAGES = {"Wallet", "Send", "Receive", "Activity", "Settings"};
-  private static final String[] PAGE_LABELS = {"Overview", "Send", "Receive", "Activity", "Settings"};
-  private static final Mark[] PAGE_MARKS = {Mark.OVERVIEW, Mark.SEND, Mark.RECEIVE, Mark.ACTIVITY, Mark.SETTINGS};
+  private static final String[] PAGES = {"Wallet", "Payments", "Send", "Receive", "Activity", "Settings"};
+  private static final String[] PAGE_LABELS = {"Overview", "Payments", "Send CRN", "Receive CRN", "Activity", "Settings"};
+  private static final String[] TABS = {"Wallet", "Payments", "Settings"};
+  private static final String[] TAB_LABELS = {"Overview", "Payments", "Settings"};
+  private static final Mark[] TAB_MARKS = {Mark.OVERVIEW, Mark.SEND, Mark.SETTINGS};
   private final ExecutorService worker = Executors.newSingleThreadExecutor();
   private final Handler main = new Handler(Looper.getMainLooper());
   private final Runnable refresh = this::refreshVisibleWallet;
@@ -410,6 +412,7 @@ public final class WalletActivity extends AppCompatActivity {
       warning.setPadding(dp(12), dp(8), dp(12), dp(8));
     }
     switch (page) {
+      case "Payments" -> paymentMenu();
       case "Send" -> sendPage();
       case "Receive" -> receivePage();
       case "Activity" -> activityPage();
@@ -455,23 +458,24 @@ public final class WalletActivity extends AppCompatActivity {
     frame.setBackgroundColor(palette.surface());
     LinearLayout row = row();
     row.setPadding(dp(4), dp(5), dp(4), dp(5));
-    for (int i = 0; i < PAGES.length; i++) {
-      String item = PAGES[i];
-      boolean selected = item.equals(page);
+    for (int i = 0; i < TABS.length; i++) {
+      String item = TABS[i];
+      boolean selected = item.equals(page)
+          || ("Payments".equals(item) && !("Wallet".equals(page) || "Settings".equals(page)));
       int ink = selected ? palette.purple() : palette.muted();
       LinearLayout tab = stack();
       tab.setGravity(Gravity.CENTER);
-      tab.setMinimumHeight(dp(54));
+      tab.setMinimumHeight(dp(56));
       tab.setSelected(selected);
       tab.setFocusable(true);
       tab.setBackground(WalletStyle.control(selected ? palette.soft() : palette.surface(),
           0, ink, 0, 0));
-      tab.setContentDescription(PAGE_LABELS[i]);
-      tab.addView(icon(PAGE_MARKS[i], ink, 20));
-      TextView label = text(PAGE_LABELS[i], 11, ink, true);
+      tab.setContentDescription(TAB_LABELS[i]);
+      tab.addView(icon(TAB_MARKS[i], ink, 21));
+      TextView label = text(TAB_LABELS[i], 14, ink, true);
       label.setGravity(Gravity.CENTER);
       label.setSingleLine(true);
-      label.setAutoSizeTextTypeUniformWithConfiguration(8, 11, 1, android.util.TypedValue.COMPLEX_UNIT_SP);
+      label.setAutoSizeTextTypeUniformWithConfiguration(10, 14, 1, android.util.TypedValue.COMPLEX_UNIT_SP);
       label.setHeight(dp(22));
       label.setLayoutParams(matchWidth());
       label.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
@@ -522,15 +526,15 @@ public final class WalletActivity extends AppCompatActivity {
 
   private void overview() {
     boolean hasWallet = !walletAddress().isEmpty();
-    final int ivory = 0xFFFFF8F1;
-    final int mutedIvory = 0xFFE6CFDC;
-    final int mint = 0xFF91E2BA;
-    final int ink = 0xFF301B37;
+    final int ice = 0xFFF4FAFF;
+    final int mutedIce = 0xFFBFDDFC;
+    final int mint = 0xFF9AF2D5;
+    final int ink = 0xFF103461;
     LinearLayout portfolio = stack();
-    portfolio.setBackground(WalletStyle.surface(ink, 0xFF745469, 0, dp(1)));
+    portfolio.setBackground(WalletStyle.surface(ink, 0xFF476F97, 0, dp(1)));
     portfolio.setPadding(dp(16), dp(12), dp(16), dp(16));
     LinearLayout heading = row();
-    TextView caption = text(hasWallet ? "Spendable balance" : "Your wallet", 16, mutedIvory, true);
+    TextView caption = text(hasWallet ? "Spendable balance" : "Your wallet", 16, mutedIce, true);
     caption.setMinimumHeight(dp(40));
     caption.setGravity(Gravity.CENTER_VERTICAL);
     heading.addView(caption, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
@@ -542,16 +546,16 @@ public final class WalletActivity extends AppCompatActivity {
     }
     portfolio.addView(heading);
     if (hasWallet) {
-      balanceAmount(portfolio, balance.optString("spendable"), mint, ivory, mutedIvory, true);
+      balanceAmount(portfolio, balance.optString("spendable"), mint, ice, mutedIce, true);
       portfolio.addView(text(wallet.isNull("endpoint") ? "Pair a node to load your balance" : "Available to send",
-          15, mutedIvory, false));
+          15, mutedIce, false));
       buttonPair(portfolio, action("Send", true, () -> select("Send")),
           action("Receive", false, () -> select("Receive")));
     } else {
       boolean saved = wallet.optBoolean("hasWallet");
-      portfolio.addView(text(saved ? "Wallet locked" : "Set up your wallet", 29, ivory, true));
+      portfolio.addView(text(saved ? "Wallet locked" : "Set up your wallet", 29, ice, true));
       portfolio.addView(text(saved ? "Unlock to view balances, receive CRN or send a payment."
-          : "Open a wallet on this network or restore your encrypted backup.", 15, mutedIvory, false));
+          : "Open a wallet on this network or restore your encrypted backup.", 15, mutedIce, false));
       if (saved) {
         addBlock(portfolio, action("Unlock wallet", true, this::unlockWallet), 12);
       } else {
@@ -563,16 +567,17 @@ public final class WalletActivity extends AppCompatActivity {
     addBlock(body, portfolio, 0);
 
     if (hasWallet) {
-      LinearLayout values = row();
-      values.setBaselineAligned(false);
-      summaryTile(values, "Confirmed", "confirmed", palette.green(), false);
-      summaryTile(values, "Pending", "unconfirmed", palette.amber(), true);
-      addBlock(body, values, 10);
-      LinearLayout restrictions = row();
-      restrictions.setBaselineAligned(false);
-      summaryTile(restrictions, "Immature", "immature", palette.amber(), false);
-      summaryTile(restrictions, "Reserved", "reserved", palette.amber(), true);
-      addBlock(body, restrictions, 6);
+      LinearLayout funds = card();
+      funds.addView(sectionTitle(Mark.ACTIVITY, "Funds breakdown"));
+      balanceRow(funds, "Confirmed", "confirmed", palette.green());
+      balanceRow(funds, "Unconfirmed", "unconfirmed", palette.amber());
+      balanceRow(funds, "Awaiting maturity", "immature", palette.amber());
+      balanceRow(funds, "Reserved", "reserved", palette.amber());
+      addBlock(body, funds, 12);
+      LinearLayout ledger = card();
+      ledger.addView(sectionTitle(Mark.ACTIVITY, "Transaction activity"));
+      addBlock(ledger, action("View activity", false, () -> select("Activity")), 6);
+      addBlock(body, ledger, 12);
     }
     LinearLayout node = card();
     boolean paired = !wallet.isNull("endpoint");
@@ -597,11 +602,11 @@ public final class WalletActivity extends AppCompatActivity {
     addBlock(body, node, 10);
   }
 
-  private void balanceAmount(LinearLayout parent, String grains, int color, boolean large) {
-    balanceAmount(parent, grains, color, palette.text(), palette.muted(), large);
+  private TextView balanceAmount(LinearLayout parent, String grains, int color, boolean large) {
+    return balanceAmount(parent, grains, color, palette.text(), palette.muted(), large);
   }
 
-  private void balanceAmount(LinearLayout parent, String grains, int color, int neutral, int unit, boolean large) {
+  private TextView balanceAmount(LinearLayout parent, String grains, int color, int neutral, int unit, boolean large) {
     String value = hide ? "••••••" : decimalAmount(grains);
     int size = large ? 44 : 19;
     TextView amount = text(value, size, hide || "—".equals(value) ? neutral : color, true);
@@ -619,17 +624,43 @@ public final class WalletActivity extends AppCompatActivity {
     amount.setHeight(dp(large ? 56 : 27));
     amount.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
     parent.addView(amount, matchWidth());
+    return amount;
   }
 
-  private void summaryTile(LinearLayout row, String title, String key, int ink, boolean gap) {
-    LinearLayout tile = card();
-    tile.setPadding(dp(9), dp(10), dp(9), dp(9));
-    tile.addView(text(title, 13, palette.muted(), true));
-    balanceAmount(tile, balance.optString(key), ink, false);
-    LinearLayout.LayoutParams placement = new LinearLayout.LayoutParams(0,
-        LinearLayout.LayoutParams.MATCH_PARENT, 1);
-    if (gap) placement.leftMargin = dp(6);
-    row.addView(tile, placement);
+  private void balanceRow(LinearLayout funds, String caption, String key, int positive) {
+    View divider = new View(this);
+    divider.setBackgroundColor(palette.line());
+    LinearLayout.LayoutParams rule = new LinearLayout.LayoutParams(
+        LinearLayout.LayoutParams.MATCH_PARENT, dp(1));
+    rule.topMargin = dp(6);
+    funds.addView(divider, rule);
+    LinearLayout entry = row();
+    entry.setPadding(0, dp(4), 0, 0);
+    TextView description = text(caption, 15, palette.muted(), true);
+    entry.addView(description, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 5));
+    LinearLayout value = stack();
+    value.setGravity(Gravity.END);
+    balanceAmount(value, balance.optString(key), positive, false).setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+    entry.addView(value, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 7));
+    funds.addView(entry, matchWidth());
+  }
+
+  private void paymentMenu() {
+    paymentOption(Mark.SEND, "Send CRN", "Review and authorize a payment from your wallet.", "Send");
+    paymentOption(Mark.RECEIVE, "Receive CRN", "Share your receiving address or QR code.", "Receive");
+    paymentOption(Mark.ACTIVITY, "Transaction activity", "Review payment status and confirm deposits.", "Activity");
+  }
+
+  private void paymentOption(Mark mark, String title, String details, String target) {
+    LinearLayout option = card();
+    option.addView(sectionTitle(mark, title));
+    option.addView(text(details, 15, palette.muted(), false));
+    addBlock(option, action(switch (target) {
+      case "Send" -> "New payment";
+      case "Receive" -> "Get address";
+      default -> "View activity";
+    }, "Send".equals(target), () -> select(target)), 8);
+    addBlock(body, option, 12);
   }
 
   private void walletAccess(LinearLayout panel, String lockedMessage, int gap) {
@@ -649,7 +680,7 @@ public final class WalletActivity extends AppCompatActivity {
     contents.setBackground(WalletStyle.surface(lockNoticeLocked ? palette.warningBg() : palette.positiveBg(),
         palette.line(), 0, dp(1)));
     var motion = new WalletLockView(this, lockNoticeLocked, ink, 1_850 - remaining);
-    contents.addView(motion, new LinearLayout.LayoutParams(dp(70), dp(34)));
+    contents.addView(motion, new LinearLayout.LayoutParams(dp(87), dp(44)));
     TextView caption = text(lockNoticeLocked ? "Wallet locked" : "Wallet unlocked", 16, ink, true);
     caption.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
     contents.addView(caption, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));

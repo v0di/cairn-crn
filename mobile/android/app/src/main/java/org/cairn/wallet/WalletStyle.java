@@ -14,12 +14,12 @@ final class WalletStyle {
                  int positiveBg, int warningBg, int errorBg) {}
 
   private static final Palette LIGHT = new Palette(
-      0xFFF3EDE5, 0xFFFFFCF8, 0xFFF8F2EA, 0xFFDED1C6, 0xFF2C1730, 0xFF655468,
-      0xFF843D30, 0xFF903F2C, 0xFFF2E4DC, 0xFF126853, 0xFF805014, 0xFFA12D4B,
+      0xFFEAF2FA, 0xFFFBFDFF, 0xFFF3F8FE, 0xFFC7D9EB, 0xFF0C2942, 0xFF455E77,
+      0xFF154989, 0xFF194AA7, 0xFFDFEDFD, 0xFF126853, 0xFF805014, 0xFFA12D4B,
       0xFFE4F5ED, 0xFFFFF2DA, 0xFFFFEDF2);
   private static final Palette DARK = new Palette(
-      0xFF151119, 0xFF211925, 0xFF1A141E, 0xFF48374B, 0xFFF8EFE8, 0xFFCDBDCA,
-      0xFFF4AE8F, 0xFFA24731, 0xFF39283D, 0xFF75E0BC, 0xFFFFD48C, 0xFFFFAABD,
+      0xFF0B1625, 0xFF122339, 0xFF0D1B2D, 0xFF314964, 0xFFF1F7FF, 0xFFB4C9E1,
+      0xFF86C6FF, 0xFF245BBB, 0xFF1B3656, 0xFF75E0BC, 0xFFFFD48C, 0xFFFFAABD,
       0xFF1A3836, 0xFF3E3024, 0xFF422A3B);
 
   enum Mark { OVERVIEW, SEND, RECEIVE, ACTIVITY, SETTINGS, EYE, HIDDEN, SUN, MOON, REWARD, NODE }
@@ -47,7 +47,7 @@ final class WalletStyle {
 
   static RippleDrawable control(int fill, int border, int ink, int radius, int stroke) {
     return new RippleDrawable(ColorStateList.valueOf((ink & 0x00FFFFFF) | 0x24000000),
-        surface(fill, border, radius, stroke), surface(0xFFFFFCF8, 0, radius, 0));
+        surface(fill, border, radius, stroke), surface(0xFFFBFDFF, 0, radius, 0));
   }
 
   static final class Illustration extends View {

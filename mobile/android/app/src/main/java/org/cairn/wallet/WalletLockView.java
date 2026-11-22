@@ -9,7 +9,7 @@ import android.view.View;
 import android.view.animation.LinearInterpolator;
 
 final class WalletLockView extends View {
-  private static final long MOTION_MS = 520;
+  private static final long MOTION_MS = 560;
   private final Paint ink = new Paint(Paint.ANTI_ALIAS_FLAG);
   private final Path shackle = new Path();
   private final boolean locked;
@@ -25,6 +25,10 @@ final class WalletLockView extends View {
     super(context);
     this.locked = locked;
     this.elapsed = elapsed;
+    shackle.moveTo(41, 24);
+    shackle.lineTo(41, 14);
+    shackle.cubicTo(41, 2, 21, 2, 21, 14);
+    shackle.lineTo(21, 24);
     ink.setColor(color);
     ink.setStrokeWidth(1.8f);
     ink.setStyle(Paint.Style.STROKE);
@@ -55,33 +59,44 @@ final class WalletLockView extends View {
     super.onDetachedFromWindow();
   }
 
+  private static float ease(float value) {
+    float x = Math.max(0, Math.min(1, value));
+    return x * x * (3 - 2 * x);
+  }
+
   @Override protected void onDraw(Canvas canvas) {
     super.onDraw(canvas);
-    float scale = Math.min(getWidth() / 70f, getHeight() / 32f);
+    float scale = Math.min(getWidth() / 83f, getHeight() / 44f);
     canvas.save();
-    canvas.translate((getWidth() - 70 * scale) / 2, (getHeight() - 32 * scale) / 2);
+    canvas.translate((getWidth() - 83 * scale) / 2, (getHeight() - 44 * scale) / 2);
     canvas.scale(scale, scale);
-    float turn = Math.max(0, Math.min(1, (phase - 0.25f) / 0.5f));
-    turn = turn * turn * (3 - 2 * turn);
-    float opening = locked ? 1 - turn : turn;
-    float lift = 5 * opening;
-    shackle.rewind();
-    shackle.moveTo(22, 14);
-    shackle.cubicTo(22, 2 - lift, 8, 2 - lift, 8 - 2 * opening, 14 - lift);
+    float turned = ease((phase - 0.28f) / 0.4f);
+    float opening = locked ? 1 - turned : turned;
+    canvas.save();
+    canvas.rotate(23 * opening, 41, 24);
     canvas.drawPath(shackle, ink);
-    canvas.drawRoundRect(5, 14, 26, 28, 2, 2, ink);
-    canvas.drawCircle(15.5f, 20.5f, 1, ink);
-    canvas.drawLine(15.5f, 21.5f, 15.5f, 24.5f, ink);
-    if (phase > 0 && phase < 1) {
-      float travel = (float) Math.sin(Math.PI * phase);
-      canvas.translate(61 - 45.5f * travel, 21);
-      canvas.rotate((turn - 0.5f) * (locked ? -63 : 63) * travel);
-      int alpha = ink.getAlpha();
-      ink.setAlpha(Math.round(alpha * Math.min(1, travel / 0.8f)));
-      canvas.drawCircle(12, 0, 3, ink);
-      canvas.drawLine(0, 0, 9, 0, ink);
-      canvas.drawLine(0, 0, 0, 3, ink);
-      canvas.drawLine(4, 0, 4, 2.5f, ink);
+    canvas.restore();
+
+    int alpha = ink.getAlpha();
+    ink.setStyle(Paint.Style.FILL);
+    ink.setAlpha(38);
+    canvas.drawRoundRect(16, 22, 46, 41, 3, 3, ink);
+    ink.setStyle(Paint.Style.STROKE);
+    ink.setAlpha(alpha);
+    canvas.drawRoundRect(16, 22, 46, 41, 3, 3, ink);
+    canvas.drawCircle(31, 30, 1.8f, ink);
+    canvas.drawLine(31, 32, 31, 35, ink);
+
+    float insertion = ease(phase / 0.32f) * (1 - ease((phase - 0.7f) / 0.3f));
+    if (insertion > 0) {
+      canvas.translate(59 - 28 * insertion, 30);
+      float twist = (float) Math.sin(Math.PI * turned);
+      canvas.rotate(twist * (locked ? 25 : -25));
+      ink.setAlpha(Math.round(alpha * Math.min(1, insertion * 2)));
+      canvas.drawCircle(19, 0, 4, ink);
+      canvas.drawLine(0, 0, 15, 0, ink);
+      canvas.drawLine(2, 0, 2, 4, ink);
+      canvas.drawLine(7, 0, 7, 3, ink);
       ink.setAlpha(alpha);
     }
     canvas.restore();

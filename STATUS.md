@@ -104,4 +104,5 @@ The Cairn Rust implementation includes the node, miner, CLI, desktop wallet, and
 ## Coordinated wallet release 0.3.8
 
 - The Windows, Android and iOS wallet sources use the approved mountain and an ivory, plum and copper palette. Navigation and portfolio cards share the same hierarchy. Session state controls the animated lock confirmation and the visibility of mobile wallet data.
+- Android 0.3.8, build 13, was installed in place on the Samsung. The isolated wallet test and the on-device header and navigation layout check passed. The iOS artifact is a reproducible source archive.
 - The coordinated version is 0.3.8, build 13. Follow the 0.3.8 entry in VALIDATION_REPORT.md for host-specific checks and package hashes.

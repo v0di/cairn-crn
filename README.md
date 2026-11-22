@@ -13,9 +13,9 @@ cargo build --release --locked --manifest-path desktop/Cargo.toml
 
 Use the Rust version in `rust-toolchain.toml`. On Windows open `cairn-wallet.exe` with `cairn-rust.exe` alongside it. The default Windows wallet directory is `%LOCALAPPDATA%\CairnRust`. Wallet files stay on the device. Node operations use a separate authenticated service bound to loopback. See the [native phone app guide](mobile/README.md) for setup and builds.
 
-The Windows wallet update is under `dist/cairn-wallet-windows-x64-mountain`. Open `cairn-wallet.exe` with the companion node executable in the same folder. `wallet-release.json` ties the Windows release to the Android APK, Android App Bundle and iOS source archive. [Phone app builds](mobile/README.md)
+The Windows wallet update is under `dist/cairn-wallet-windows-x64-blue`. Open `cairn-wallet.exe` with the companion node executable in the same folder. `wallet-release.json` ties the Windows release to the Android APK, Android App Bundle and iOS source archive. [Phone app builds](mobile/README.md)
 
-The wallet opens on Overview. The portfolio card shows the total available to spend, with separate cards for confirmed, pending, immature and reserved funds. Choose **Receive** to display the receiving QR or copy the address. Choose **Connect my phone** to show a time-limited pairing QR for the selected node with phone access enabled. The top bar switches networks, refreshes the wallet, hides balances, and switches between light and dark appearances.
+The wallet opens on Overview. The account panel shows the spendable balance. The Funds breakdown shows confirmed, pending, immature and reserved funds in one place. Desktop navigation uses the Wallet workspace panel on the right or the bottom tabs in a narrow window. Choose **Receive** to display the receiving QR or copy the address. Choose **Connect my phone** to show a time-limited pairing QR for the selected node with phone access enabled. The top bar switches networks, refreshes the wallet, hides balances, and switches between light and dark appearances.
 
 The wallet starts locked. In **Wallet & backup**, select a file from **Saved wallets** or choose **Browse wallets…**, then enter its password and select **Unlock wallet**. The animated status confirms when the wallet locks or an unlock succeeds. The app remembers successfully unlocked wallets on the selected network. **Remove shortcut** removes a location from the list and keeps the wallet file.
 
@@ -40,12 +40,12 @@ The desktop refreshes the selected node and unlocked wallet in the background. T
 From PowerShell 7 in the project directory, run the two-node Regtest demo. It mines, relays a payment, restores the receiver’s backup, checks the exact balance, and verifies both chains.
 
 ```powershell
-./tools/demo.ps1 -Exe dist/cairn-wallet-windows-x64-mountain/cairn-rust.exe
+./tools/demo.ps1 -Exe dist/cairn-wallet-windows-x64-blue/cairn-rust.exe
 ```
 
 Add `-Nodes 5 -TransferRounds 24` for a longer loopback run with five isolated nodes. It reports peer relay and convergence poll times, sampled process memory, database growth, and the final restored balance.
 
-Set `$exe = (Resolve-Path 'dist/cairn-wallet-windows-x64-mountain/cairn-rust.exe').Path` in two PowerShell terminals. For a local build use `target/release/cairn-rust.exe`. Start a fresh isolated node:
+Set `$exe = (Resolve-Path 'dist/cairn-wallet-windows-x64-blue/cairn-rust.exe').Path` in two PowerShell terminals. For a local build use `target/release/cairn-rust.exe`. Start a fresh isolated node:
 
 ```powershell
 & $exe node start --network regtest --dir var/rust-demo --bind 127.0.0.1 --port 39771 --rpc-port 39772 --allow-local

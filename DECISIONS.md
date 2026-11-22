@@ -30,3 +30,9 @@ The previous ten-block limit was a desktop picker bound. The desktop now matches
 The source artwork is branding/mountain.svg. tools/render-brand.ps1 produces native launcher and in-app assets, including dark-mode artwork. A shared palette distinguishes available funds, warnings and errors. Wide desktop headers and compact phone tabs use separate layouts. Financial cards keep balance amounts and CRN together where platform layout permits and adapt the amount size.
 
 The mobile Rust bridge starts locked. It verifies the encrypted wallet password on unlock and drops the decrypted key after authentication. The mobile user must still authorize payments with the password. Locking clears any pending transfer approval and hides wallet addresses, balance and history. Connection settings remain available so a locked wallet can pair or disconnect. The animation reports a completed lock or successful unlock.
+
+## Blue banking interface in version 0.3.9
+
+Blue identifies navigation and primary actions. Green, yellow and red keep their status meanings. Wide Windows layouts have a separate right-hand navigation panel and place the balance and funds statement together. Phone navigation uses Overview, Payments and Settings, with Send, Receive and Activity grouped in Payments. The mark uses one horizontal base with the blue trail inset above it.
+
+The lock feedback stages key insertion, rotation, and withdrawal over 560 ms with a separate hinged motion for the shackle. The status text stays fixed and reflects the wallet session immediately.

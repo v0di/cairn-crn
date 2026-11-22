@@ -1810,8 +1810,8 @@ mod tests {
                     for shape in output.shapes {
                         visible_text(&shape.shape, &mut text);
                     }
-                    assert!(text.contains("Backup & recovery"));
-                    assert!(text.contains("Reserved for sends"), "{text:?}");
+                    assert!(text.contains("Funds breakdown"), "{text:?}");
+                    assert!(text.contains("Reserved"), "{text:?}");
                 }
             }
         }
@@ -2103,6 +2103,55 @@ mod tests {
             );
         }
         Ok(())
+    }
+
+    #[test]
+    fn bank_header_and_primary_actions_stay_inside_resized_windows() {
+        for width in [340.0, 420.0, 660.0, 889.0, 890.0, 1180.0, 1710.0] {
+            let ctx = egui::Context::default();
+            theme::install_fonts(&ctx);
+            let mut app = test_app();
+            let maximum = "20999999.9769";
+            app.balance = json!({"spendable": "2099999997690000", "confirmed": "2099999997690000"});
+            app.address = wallet::address(Network::named("regtest").unwrap(), [42; 32]).unwrap();
+            let _ = frame(&ctx, &mut app, width);
+            let output = frame(&ctx, &mut app, width);
+            let visible_text = |label: &str| {
+                output.shapes.iter().find_map(|shape| {
+                    let egui::Shape::Text(text) = &shape.shape else {
+                        return None;
+                    };
+                    if text.galley.text() != label {
+                        return None;
+                    }
+                    let rect = egui::Rect::from_min_size(text.pos, text.galley.size());
+                    (rect.left() >= shape.clip_rect.left() - 0.5
+                        && rect.right() <= shape.clip_rect.right() + 0.5
+                        && rect.left() >= 0.0
+                        && rect.right() <= width)
+                        .then_some(rect)
+                })
+            };
+            for name in [
+                "Cairn",
+                "Your wallet",
+                "Regtest",
+                "Spendable balance",
+                maximum,
+                "CRN",
+            ] {
+                assert!(visible_text(name).is_some(), "{name} clipped at {width}");
+            }
+            let wallet = visible_text("Your wallet").unwrap();
+            let network = visible_text("Regtest").unwrap();
+            assert!(
+                !wallet.intersects(network),
+                "overlapping controls at {width}"
+            );
+            if width < 890.0 {
+                assert!(visible_text("Cairn").unwrap().bottom() < wallet.top());
+            }
+        }
     }
 
     #[test]

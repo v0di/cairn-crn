@@ -1,5 +1,11 @@
 # Cairn validation
 
+## Wallet interface and mountain brand 0.3.8
+
+- Windows GNU x86-64, Rust 1.100.0. Cargo test with locked offline dependencies, release profile, and the x86_64-pc-windows-gnu target passed 15 tests. Cargo clippy with the same target, locked offline dependencies, all targets, and warnings as errors passed. Coverage includes the mobile session on restart, wrong-password rejection, locked wallet commands, restoring pairing and backup, signed transfer, six-process discovery, fork recovery, and pruning/corruption.
+- Android built both ARM64 and x86-64 native libraries, built the signed development APK and unsigned store bundle, passed all four JVM tests, and returned zero release lint issues. Bundletool and 16 KiB alignment validation passed, and the development APK signer matches the prior APK. The Samsung was upgraded in place from 0.3.7 build 12 to 0.3.8 build 13. The signed instrumentation fixture passed creation, encrypted backup, lock, wrong-password rejection, unlock and restoration in 1.382 seconds. The visible Android header and all five navigation tabs fit their display bounds with no overlap on the Samsung at 1080 by 2400. [JVM and lint](evidence/wallet-038-android-jvm.json) [Artifacts](evidence/wallet-038-android-artifacts.json) [Upgrade](evidence/wallet-038-android-install.json) [Device test](evidence/wallet-038-device.json) [Phone layout](evidence/wallet-038-phone-layout.json)
+- Nine logo assets regenerated with matching SHA-256 digests. Two iOS source archives built in separate directories matched byte for byte. Package privacy scans found zero matches in 37 files. The iOS app requires Xcode compilation to check Apple SDK integration and rendering. The hosted iOS job did not start a macOS runner. [Reproduction](evidence/wallet-038-brand-reproduction.json) [iOS source artifact](evidence/wallet-038-ios-source.json) [Hosted job](evidence/wallet-038-ci-macos.json)
+
 ## Coordinated wallet release 0.3.7
 
 - `tools/check-wallet-release.ps1` accepted version 0.3.7 and build 12 on Android and iOS. A deliberately mismatched build number in an isolated source copy was rejected. [Version check](evidence/wallet-037-release-metadata.json)
