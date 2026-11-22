@@ -55,6 +55,10 @@ final class WalletStyle {
     private final Mark mark;
     private final int color;
 
+    public Illustration(Context context) {
+      this(context, Mark.OVERVIEW, LIGHT.purple());
+    }
+
     Illustration(Context context, Mark mark, int color) {
       super(context);
       this.mark = mark;

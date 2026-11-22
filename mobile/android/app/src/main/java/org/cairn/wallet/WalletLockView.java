@@ -17,6 +17,10 @@ final class WalletLockView extends View {
   private ValueAnimator animator;
   private float phase;
 
+  public WalletLockView(Context context) {
+    this(context, true, WalletStyle.palette(false).amber(), MOTION_MS);
+  }
+
   WalletLockView(Context context, boolean locked, int color, long elapsed) {
     super(context);
     this.locked = locked;

@@ -94,5 +94,5 @@ foreach ($item in @(@('cairn_mark', $plum), @('cairn_mark_night', $ivory), @('ca
     $vector += '<path android:fillColor="' + $item[1] + '" android:pathData="' + $paths[0].d + '"/>'
     $vector += '<path android:fillColor="' + $paths[1].fill + '" android:pathData="' + $paths[1].d + '"/>'
     if ($tile) { $vector += '</group>' }
-    [IO.File]::WriteAllText((Join-Path $android ($item[0] + '.xml')), $vector + "</vector>" + [Environment]::NewLine)
+    [IO.File]::WriteAllText((Join-Path $android ($item[0] + '.xml')), $vector + "</vector>" + [char]10)
 }
