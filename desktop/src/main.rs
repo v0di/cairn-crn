@@ -4,6 +4,7 @@
 mod create_wallet;
 mod dashboard;
 mod files;
+mod lock_motion;
 mod mining;
 mod node_launch;
 mod saved_wallets;
@@ -204,6 +205,7 @@ struct Cairn {
     older_history: bool,
     picker: Option<Picker>,
     notice: Option<Notification>,
+    lock_motion: Option<lock_motion::Transition>,
     dark: bool,
     hide: bool,
     history: Value,
@@ -358,6 +360,7 @@ impl Cairn {
             older_history: false,
             picker: None,
             notice: None,
+            lock_motion: None,
             dark: true,
             hide: false,
             history: Value::Null,
@@ -405,6 +408,9 @@ impl Cairn {
         )
     }
     fn clear_wallet_view(&mut self) {
+        if !self.address.is_empty() {
+            self.lock_motion = Some(lock_motion::Transition::new(true));
+        }
         self.address.clear();
         self.balance = Value::Null;
         self.history = Value::Null;
@@ -521,6 +527,7 @@ impl Cairn {
                 }
                 self.select_wallet(opened.file);
                 self.use_overview(opened.overview);
+                self.lock_motion = Some(lock_motion::Transition::new(false));
                 if let Some(saved) = opened.saved {
                     self.saved_wallets = saved;
                     self.notify(Notice::Success(opened.message.into()));
@@ -1478,6 +1485,11 @@ fn main() -> eframe::Result<()> {
         "Cairn Wallet",
         eframe::NativeOptions {
             viewport: egui::ViewportBuilder::default()
+                .with_icon(egui::IconData {
+                    rgba: include_bytes!("../assets/cairn-window.rgba").to_vec(),
+                    width: 64,
+                    height: 64,
+                })
                 .with_inner_size([1180.0, 680.0])
                 .with_min_inner_size([340.0, 540.0]),
             ..Default::default()
@@ -1687,11 +1699,7 @@ mod tests {
             app.address = wallet::address(Network::named("regtest").unwrap(), [42; 32]).unwrap();
             let _ = frame(&ctx, &mut app, width);
             let initial = frame(&ctx, &mut app, width);
-            let control = if width > 400.0 {
-                label_center(&initial, "Your wallet")
-            } else {
-                egui::pos2(30.0, 32.0)
-            };
+            let control = label_center(&initial, "Your wallet");
             click(&ctx, &mut app, width, control);
             assert!(app.wallet_picker, "wallet control did not open at {width}");
             let _ = frame(&ctx, &mut app, width);

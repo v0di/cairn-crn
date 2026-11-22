@@ -36,36 +36,33 @@ impl Cairn {
         t.apply(ui);
         ui.painter().rect_filled(ui.max_rect(), 0, t.canvas);
 
-        let narrow = ui.available_width() < 925.0 || ui.available_height() < 550.0;
-        if !narrow {
-            egui::Panel::left("navigation")
-                .exact_size(199.0)
-                .resizable(false)
-                .frame(
-                    Frame::new()
-                        .fill(t.surface)
-                        .stroke(Stroke::new(1.0, t.line))
-                        .inner_margin(Margin::same(18)),
-                )
-                .show(ui, |ui| self.sidebar(ui, t));
-        }
+        let narrow = ui.available_width() < 890.0;
         egui::Panel::top("account_bar")
             .frame(
                 Frame::new()
                     .fill(t.surface)
                     .stroke(Stroke::new(1.0, t.line))
-                    .inner_margin(Margin::symmetric(if narrow { 12 } else { 28 }, 14)),
+                    .inner_margin(Margin::symmetric(if narrow { 12 } else { 28 }, 12)),
             )
-            .show(ui, |ui| self.account_bar(ui, t, narrow));
+            .show(ui, |ui| {
+                let width = ui.available_width().min(1204.0);
+                ui.vertical_centered(|ui| theme::column(ui, width, |ui| self.account_bar(ui, t, narrow)));
+            });
+        let tabs_frame = Frame::new()
+            .fill(t.surface)
+            .stroke(Stroke::new(1.0, t.line))
+            .inner_margin(Margin::symmetric(if narrow { 8 } else { 28 }, 8));
         if narrow {
             egui::Panel::bottom("compact_navigation")
-                .frame(
-                    Frame::new()
-                        .fill(t.surface)
-                        .stroke(Stroke::new(1.0, t.line))
-                        .inner_margin(Margin::same(8)),
-                )
+                .frame(tabs_frame)
                 .show(ui, |ui| self.compact_navigation(ui, t));
+        } else {
+            egui::Panel::top("wide_navigation")
+                .frame(tabs_frame)
+                .show(ui, |ui| {
+                    let width = ui.available_width().min(1204.0);
+                    ui.vertical_centered(|ui| theme::column(ui, width, |ui| self.wide_navigation(ui, t)));
+                });
         }
         let notification_bounds = ui.available_rect_before_wrap();
         egui::CentralPanel::no_frame().show(ui, |ui| {
@@ -73,13 +70,18 @@ impl Cairn {
                 .id_salt(self.view)
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
-                    ui.set_max_width(ui.available_width().min(1260.0));
-                    Frame::new()
-                        .inner_margin(Margin::symmetric(if narrow { 12 } else { 28 }, 22))
-                        .show(ui, |ui| self.page(ui, t));
+                    let width = ui.available_width().min(1260.0);
+                    ui.vertical_centered(|ui| {
+                        theme::column(ui, width, |ui| {
+                            Frame::new()
+                                .inner_margin(Margin::symmetric(if narrow { 12 } else { 28 }, 22))
+                                .show(ui, |ui| self.page(ui, t));
+                        });
+                    });
                 });
         });
         self.notification(ui.ctx(), t, notification_bounds);
+        self.lock_status(ui.ctx(), t, notification_bounds);
         self.pairing_dialog(ui.ctx(), t);
         self.wallet_picker_dialog(ui.ctx(), t);
         self.create_wallet_dialog(ui.ctx(), t);
@@ -141,29 +143,13 @@ impl Cairn {
             });
     }
 
-    fn sidebar(&mut self, ui: &mut Ui, t: Theme) {
-        ui.add_space(13.0);
-        theme::brand(ui, t, true);
-        ui.add_space(24.0);
-        for (index, (view, name, icon)) in NAVIGATION.into_iter().enumerate() {
-            if index == 4 {
-                ui.add_space(7.0);
-                ui.separator();
-                ui.add_space(7.0);
-            }
-            if theme::navigation(ui, t, icon, name, self.view == view).clicked() {
-                self.view = view;
-            }
-        }
-        ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
-            ui.add_space(4.0);
-            ui.add_enabled_ui(self.task.is_none(), |ui| {
-                if theme::navigation(ui, t, Icon::Phone, "Connect my phone", false).clicked() {
-                    self.connect_phone(ui.ctx());
+    fn wide_navigation(&mut self, ui: &mut Ui, t: Theme) {
+        ui.columns(6, |columns| {
+            for ((view, name, icon), column) in NAVIGATION.into_iter().zip(columns) {
+                if theme::navigation(column, t, icon, name, self.view == view).clicked() {
+                    self.view = view;
                 }
-            });
-            ui.add_space(8.0);
-            ui.separator();
+            }
         });
     }
 
@@ -187,10 +173,26 @@ impl Cairn {
     }
 
     fn account_bar(&mut self, ui: &mut Ui, t: Theme, narrow: bool) {
+        if narrow {
+            ui.horizontal(|ui| {
+                theme::brand(ui, t);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    self.connection_status(ui, t)
+                });
+            });
+        }
         ui.horizontal_wrapped(|ui| {
+            if !narrow {
+                theme::brand(ui, t);
+                ui.add_space(14.0);
+            }
             let detail = (!narrow).then(|| {
                 if self.address.is_empty() {
-                    "Wallet locked".into()
+                    if self.wallet.path().is_file() {
+                        "Wallet locked".into()
+                    } else {
+                        "Select or create a wallet".into()
+                    }
                 } else {
                     let start = self.address.get(..12).unwrap_or(&self.address);
                     let end = self
@@ -201,11 +203,7 @@ impl Cairn {
                 }
             });
             ui.add_enabled_ui(self.task.is_none(), |ui| {
-                let response = if ui.available_width() < 365.0 {
-                    theme::control(ui, t, Icon::Wallet, "Your wallet")
-                } else {
-                    theme::wallet_control(ui, t, detail.as_deref())
-                };
+                let response = theme::wallet_control(ui, t, detail.as_deref());
                 if response.clicked() {
                     self.wallet_picker = true;
                 }
@@ -222,7 +220,7 @@ impl Cairn {
                 }
                 self.visibility_control(ui, t);
                 ui.add_enabled_ui(self.task.is_none(), |ui| {
-                    if theme::control(ui, t, Icon::Refresh, "Refresh wallet").clicked() {
+                    if !narrow && theme::control(ui, t, Icon::Refresh, "Refresh wallet").clicked() {
                         self.refresh(ui.ctx(), Refresh::Wallet);
                     }
                     let before = self.network;
@@ -423,7 +421,7 @@ impl Cairn {
     pub(super) fn balance_number(&self, ui: &mut Ui, t: Theme, key: &str, size: f32) {
         ui.horizontal_wrapped(|ui| {
             let value = self.private_balance(key);
-            let font_size = if value.chars().count() > 13 && ui.available_width() < 390.0 {
+            let font_size = if value.chars().count() > 11 && ui.available_width() < 425.0 {
                 size.min(29.0)
             } else {
                 size
@@ -452,17 +450,7 @@ impl Cairn {
     }
 
     fn overview_page(&mut self, ui: &mut Ui, t: Theme) {
-        if ui.available_width() >= 710.0 {
-            let available = ui.available_width() - ui.spacing().item_spacing.x;
-            ui.horizontal_top(|ui| {
-                let lead = (available * 0.65).floor();
-                theme::column(ui, lead, |ui| self.balance_card(ui, t));
-                theme::column(ui, available - lead, |ui| self.recovery_card(ui, t));
-            });
-        } else {
-            self.balance_card(ui, t);
-            self.recovery_card(ui, t);
-        }
+        self.balance_card(ui, t);
         ui.add_space(8.0);
         let stats = [
             (
@@ -542,17 +530,14 @@ impl Cairn {
         }
         ui.add_space(8.0);
         self.connection_cards(ui, t);
+        self.recovery_card(ui, t);
     }
 
     fn balance_card(&mut self, ui: &mut Ui, t: Theme) {
-        theme::accent_card(ui, t, t.green, t.surface, |ui| {
-            if ui.available_width() >= 390.0 {
-                theme::balance_art(
-                    ui,
-                    egui::pos2(ui.max_rect().right() - 79.0, ui.cursor().top() + 85.0),
-                    t,
-                );
-            }
+        let t = theme::portfolio_theme(t);
+        theme::accent_card(ui, t, t.purple, t.surface, |ui| {
+            t.apply(ui);
+            ui.add_space(4.0);
             ui.horizontal(|ui| {
                 ui.label(theme::title("Spendable balance", 16.0).color(t.muted));
                 self.visibility_control(ui, t);
@@ -590,7 +575,6 @@ impl Cairn {
 
     fn recovery_card(&mut self, ui: &mut Ui, t: Theme) {
         theme::card(ui, t, |ui| {
-            ui.set_min_height(170.0);
             theme::badge(ui, Icon::Shield, t.soft, t.purple);
             ui.label(theme::title("Backup & recovery", 21.0));
             theme::caption(

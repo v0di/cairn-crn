@@ -4,3 +4,4 @@
 *.jar binary
 *.ttf binary
 *.png binary
+*.rgba binary

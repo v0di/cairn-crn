@@ -83,3 +83,10 @@
 1. Exercise a wallet with more than 128 mature output records over local RPC. Compare a true shortfall, a payment above the single-transaction limit and a successful payment that uses a later page after reservations.
 2. Render Activity and Send in light and dark mode at narrow and desktop widths. Check hidden balances and the funding guidance.
 3. Run the desktop suite, loopback pairing and mining checks, and strict lint. Verify the current Windows package against its checksum manifest before copying it to the Desktop project.
+
+## Wallet interface and mountain brand
+
+- Regenerate the native brand assets with tools/render-brand.ps1.
+- Run desktop layout, wallet and localhost tests with cargo test --locked --release --manifest-path desktop/Cargo.toml.
+- Exercise the shared phone wallet state with cargo test --locked --release --test phone. Build, lint and package the native Android app through tools/build-android.ps1. Exercise lock, unlock, backup and restore on an isolated Android installation.
+- Build iOS with Xcode and the pinned Rust toolchain using mobile/README.md. Record archive and runtime validation separately.

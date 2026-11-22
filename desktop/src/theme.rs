@@ -37,16 +37,16 @@ impl Theme {
         if dark {
             Self {
                 dark,
-                canvas: rgb(0x10141d),
-                surface: rgb(0x191f2c),
-                inset: rgb(0x121824),
-                line: rgb(0x343e53),
-                text: rgb(0xf1f4fc),
-                muted: rgb(0xaebad0),
-                purple: rgb(0xbcbbff),
-                primary: rgb(0x5549cb),
-                primary_hover: rgb(0x6254d5),
-                soft: rgb(0x2c2b51),
+                canvas: rgb(0x151119),
+                surface: rgb(0x211925),
+                inset: rgb(0x1a141e),
+                line: rgb(0x48374b),
+                text: rgb(0xf8efe8),
+                muted: rgb(0xcdbdca),
+                purple: rgb(0xf4ae8f),
+                primary: rgb(0xa24731),
+                primary_hover: rgb(0xb3553e),
+                soft: rgb(0x39283d),
                 blue: rgb(0x90ccff),
                 blue_soft: rgb(0x203752),
                 green: rgb(0x75e0bc),
@@ -59,16 +59,16 @@ impl Theme {
         } else {
             Self {
                 dark,
-                canvas: rgb(0xeef2f8),
-                surface: Color32::WHITE,
-                inset: rgb(0xf3f6fc),
-                line: rgb(0xd5ddec),
-                text: rgb(0x1a2336),
-                muted: rgb(0x505f77),
-                purple: rgb(0x4737a9),
-                primary: rgb(0x5142c2),
-                primary_hover: rgb(0x42339f),
-                soft: rgb(0xeeecff),
+                canvas: rgb(0xf3ede5),
+                surface: rgb(0xfffcf8),
+                inset: rgb(0xf8f2ea),
+                line: rgb(0xded1c6),
+                text: rgb(0x2c1730),
+                muted: rgb(0x655468),
+                purple: rgb(0x843d30),
+                primary: rgb(0x903f2c),
+                primary_hover: rgb(0x753222),
+                soft: rgb(0xf2e4dc),
                 blue: rgb(0x1e5899),
                 blue_soft: rgb(0xe9f3ff),
                 green: rgb(0x126853),
@@ -125,11 +125,13 @@ impl Theme {
             &mut widgets.inactive,
             &mut widgets.hovered,
             &mut widgets.active,
+            &mut widgets.open,
         ] {
             state.corner_radius = 0.into();
             state.expansion = 0.0;
             state.fg_stroke.color = self.text;
         }
+        widgets.noninteractive.corner_radius = 0.into();
         widgets.noninteractive.bg_stroke = Stroke::new(1.0, self.line);
         widgets.noninteractive.fg_stroke.color = self.muted;
         style.visuals = visuals;
@@ -165,6 +167,20 @@ pub fn install_fonts(ctx: &egui::Context) {
     bold.insert(0, "Source Sans 3 Semibold".into());
     fonts.families.insert(bold_family(), bold);
     ctx.set_fonts(fonts);
+    for (key, bytes) in [
+        (
+            "mountain-light",
+            include_bytes!("../assets/cairn-mountain.rgba"),
+        ),
+        (
+            "mountain-dark",
+            include_bytes!("../assets/cairn-mountain-night.rgba"),
+        ),
+    ] {
+        let image = egui::ColorImage::from_rgba_unmultiplied([160, 90], bytes);
+        let texture = ctx.load_texture(key, image, egui::TextureOptions::LINEAR);
+        ctx.data_mut(|data| data.insert_temp(egui::Id::unique(key), texture));
+    }
 }
 
 fn bold_family() -> FontFamily {
@@ -410,21 +426,20 @@ pub fn draw_icon(painter: &Painter, center: Pos2, size: f32, icon: Icon, color: 
             }
         }
         Icon::Moon => {
-            let mut crescent = Vec::with_capacity(36);
-            for step in 0..=24 {
-                let angle = -std::f32::consts::FRAC_PI_2 * (1.0 + 3.0 * step as f32 / 24.0);
-                crescent.push(p(12.0 + 9.0 * angle.cos(), 12.0 + 9.0 * angle.sin()));
+            let curves = [
+                [(11.0, 3.2), (5.3, 3.9), (2.7, 8.2), (3.2, 13.5)],
+                [(3.2, 13.5), (3.8, 20.3), (13.4, 24.2), (18.9, 17.9)],
+                [(18.9, 17.9), (20.3, 16.3), (20.8, 14.7), (21.0, 12.9)],
+                [(21.0, 12.9), (14.6, 16.5), (7.3, 10.2), (11.0, 3.2)],
+            ];
+            for curve in curves {
+                painter.add(egui::epaint::CubicBezierShape::from_points_stroke(
+                    curve.map(|(x, y)| p(x, y)),
+                    false,
+                    Color32::TRANSPARENT,
+                    stroke,
+                ));
             }
-            for step in 1..12 {
-                let t = step as f32 / 12.0;
-                let u = 1.0 - t;
-                let point = vec2(21.0, 12.0) * (u * u * u)
-                    + vec2(14.0, 15.0) * (3.0 * u * u * t)
-                    + vec2(9.0, 11.0) * (3.0 * u * t * t)
-                    + vec2(12.0, 3.0) * (t * t * t);
-                crescent.push(p(point.x, point.y));
-            }
-            painter.add(Shape::closed_line(crescent, stroke));
         }
         Icon::Reward => {
             line(&[
@@ -638,55 +653,38 @@ pub fn compact_tab(
         .on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
-fn ellipse(center: Pos2, radius: egui::Vec2, tilt: f32) -> Vec<Pos2> {
-    let (sin, cos) = tilt.sin_cos();
-    (0..32)
-        .map(|i| {
-            let phase = i as f32 / 32.0 * std::f32::consts::TAU;
-            let x = radius.x * phase.cos();
-            let y = radius.y * phase.sin();
-            center + vec2(x * cos - y * sin, x * sin + y * cos)
-        })
-        .collect()
-}
-
-fn rocks(painter: &Painter, center: Pos2, scale: f32, fill: Color32, outline: Stroke) {
-    for (x, y, w, h, tilt) in [
-        (-2.0, 40.0, 47.0, 13.0, -0.13),
-        (5.0, 17.0, 37.0, 12.0, 0.14),
-        (0.0, -6.0, 26.0, 11.0, -0.17),
-        (2.0, -26.0, 17.0, 10.0, 0.18),
-    ] {
-        painter.add(Shape::convex_polygon(
-            ellipse(center + vec2(x, y) * scale, vec2(w, h) * scale, tilt),
-            fill,
-            outline,
-        ));
-    }
-}
-
-pub fn brand(ui: &mut Ui, t: Theme, large: bool) {
-    let size = if large { 35.0 } else { 26.0 };
-    ui.horizontal(|ui| {
-        let (r, _) = ui.allocate_exact_size(vec2(size, size), egui::Sense::hover());
-        rocks(
-            ui.painter(),
-            r.center() - vec2(0.0, size * 0.08),
-            size / 108.0,
-            t.purple,
-            Stroke::NONE,
-        );
-        ui.label(title("Cairn", if large { 29.0 } else { 22.0 }).color(t.purple));
+pub fn brand(ui: &mut Ui, t: Theme) {
+    ui.horizontal_centered(|ui| {
+        let (rect, _) = ui.allocate_exact_size(vec2(51.0, 29.0), egui::Sense::hover());
+        let id = egui::Id::unique(if t.dark {
+            "mountain-dark"
+        } else {
+            "mountain-light"
+        });
+        if let Some(texture) = ui
+            .ctx()
+            .data_mut(|data| data.get_temp::<egui::TextureHandle>(id))
+        {
+            ui.painter().image(
+                texture.id(),
+                rect,
+                Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                Color32::WHITE,
+            );
+        }
+        ui.label(title("Cairn", 27.0).color(t.text));
     });
 }
 
-pub fn balance_art(ui: &Ui, position: Pos2, t: Theme) {
-    let fill = if t.dark { rgb(0x49395f) } else { rgb(0xf0e9fa) };
-    let outline = if t.dark { rgb(0x5a4774) } else { rgb(0xe5d9f5) };
-    let painter = ui.painter();
-    for (rx, ry, angle, dx) in [(67.0, 54.0, -0.54, 0.0), (78.0, 45.0, 0.43, 4.0)] {
-        let points = ellipse(position + vec2(dx, 4.0), vec2(rx, ry), angle);
-        painter.add(Shape::closed_line(points, Stroke::new(1.0, outline)));
-    }
-    rocks(painter, position, 1.03, fill, Stroke::new(1.0, outline));
+pub fn portfolio_theme(mut t: Theme) -> Theme {
+    t.dark = true;
+    t.surface = rgb(0x301b37);
+    t.inset = t.surface;
+    t.line = rgb(0x745469);
+    t.text = rgb(0xfff8f1);
+    t.muted = rgb(0xe6cfdc);
+    t.purple = rgb(0xffb599);
+    t.soft = rgb(0x4c2d4b);
+    t.green = rgb(0x91e2ba);
+    t
 }

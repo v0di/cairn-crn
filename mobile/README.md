@@ -14,7 +14,7 @@ To launch from the CLI with a specific address, substitute the computer’s actu
 .\cairn-rust.exe node start --network regtest --dir var/rust2-regtest --allow-local --wallet-bind LAN_IP:39491 --wallet-advertise LAN_IP:39491
 ```
 
-Open the same node profile in the desktop app and select **Connect my phone**. In the phone wallet, select the same network and choose **Settings → Scan desktop QR** on Android or **Settings → Scan desktop invitation** on iOS. Review the address and network before pressing **Pair**. The invitation is private and expires after five minutes. For manual entry, save an invitation on the same trusted computer, and transfer it through a private channel.
+Open the same node profile in the desktop app and select **Connect my phone**. In the phone wallet, select the same network and choose **Settings → Scan desktop QR**. Review the address and network before pressing **Pair**. The invitation is private and expires after five minutes. For manual entry, save an invitation on the same trusted computer, and transfer it through a private channel.
 
 ```powershell
 .\cairn-rust.exe phone invite --network regtest --dir var/rust2-regtest --out var/phone-invitation.token
@@ -28,7 +28,7 @@ Moving the node, changing the name or restarting the phone listener may require 
 
 ## Android build
 
-Wallet release 0.3.7 brings the desktop transaction cards, square borders and funding guidance to Android and iOS. The payment form shows the single-payment limit when a transfer needs more inputs than one transaction can use. Pairing credentials and encrypted wallets use atomic storage. Install the Android APK over the existing Cairn app to retain the wallet and pairing. Use a fresh desktop invitation when pairing again.
+Wallet release 0.3.8 brings the Cairn mountain, portfolio and transaction cards, square controls, and a five-tab layout to Android and iOS. A saved wallet starts locked on each app launch. Unlock on Overview with the wallet password. Choose Settings → Wallet security → Lock wallet to close the session and hide its address, balances and activity. The lock and unlock confirmations play a short key animation. The payment form shows the single-payment limit when a transfer needs more inputs than one transaction can use. Pairing credentials and encrypted wallets use atomic storage. Install the Android APK over the existing Cairn app to retain the wallet and pairing. Use a fresh desktop invitation when pairing again.
 
 Use the pinned Rust toolchain, Java 21, Android SDK 36, Build Tools 36.0.0 and NDK r30 `30.0.16248370`. Set `JAVA_HOME`, `ANDROID_HOME` and `CARGO_HOME`, and run from the project:
 
@@ -44,7 +44,7 @@ The debug APK uses `org.cairn.wallet.rustdev`. For an in-place update, use the s
 On a test device or emulator, install the standalone APK and the instrumented test package, then run the test runner. Substitute a serial from `adb devices` for `TEST_SERIAL`.
 
 ```powershell
-adb -s TEST_SERIAL install -r dist/Cairn-Android-0.3.7/Cairn-Wallet-rustdev.apk
+adb -s TEST_SERIAL install -r dist/Cairn-Android-0.3.8/Cairn-Wallet-rustdev.apk
 adb -s TEST_SERIAL install -r mobile/android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 adb -s TEST_SERIAL shell am instrument -w org.cairn.wallet.rustdev.test/androidx.test.runner.AndroidJUnitRunner
 ```

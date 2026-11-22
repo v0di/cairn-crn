@@ -34,6 +34,8 @@ private enum WalletError: LocalizedError {
                 return "Choose the network that matches this item."
             case "wallet-authentication-failed":
                 return "The password did not unlock this wallet."
+            case "wallet-locked":
+                return "Unlock your wallet to continue."
             case "insufficient-funds":
                 return "There are not enough spendable coins for this amount and fee."
             case "tip-changed-retry":
@@ -99,10 +101,17 @@ private struct BackupDocument: FileDocument {
     }
 }
 
+private struct WalletTransition: Equatable {
+    let id = UUID()
+    let locked: Bool
+}
+
 @MainActor
 private final class WalletModel: ObservableObject {
     @Published var network: String = "regtest"
     @Published var address = ""
+    @Published var hasWallet = false
+    @Published var transition: WalletTransition?
     @Published var endpoint = ""
     @Published var balance: [String: Any] = [:]
     @Published var history: [String: Any] = [:]
@@ -121,7 +130,10 @@ private final class WalletModel: ObservableObject {
 
     func select(_ network: String) async {
         guard !busy, ["regtest", "testnet", "mainnet"].contains(network) else { return }
+        revision &+= 1
+        if !address.isEmpty { transition = WalletTransition(locked: true) }
         self.network = network
+        hasWallet = false
         address = ""
         endpoint = ""
         balance = [:]
@@ -191,11 +203,31 @@ private final class WalletModel: ObservableObject {
         }
     }
 
-    func refreshWallet() async {
-        if let wallet = await run("wallet") {
-            address = wallet["address"] as? String ?? ""
-            endpoint = wallet["endpoint"] as? String ?? ""
+    func applyWallet(_ wallet: [String: Any]) {
+        let nextAddress = wallet["address"] as? String ?? ""
+        let wasUnlocked = !address.isEmpty
+        hasWallet = wallet["hasWallet"] as? Bool == true
+        address = nextAddress
+        endpoint = wallet["endpoint"] as? String ?? ""
+        if wasUnlocked != !nextAddress.isEmpty {
+            transition = WalletTransition(locked: nextAddress.isEmpty)
         }
+        balance = [:]
+        history = [:]
+        stale = false
+        olderHistory = false
+    }
+
+    func refreshWallet() async {
+        if let info = await run("wallet") { applyWallet(info) }
+    }
+
+    func lock() async {
+        if let info = await run("lock") { applyWallet(info) }
+    }
+
+    func unlock(_ secret: Data) async {
+        if let info = await run("unlock", password: secret) { applyWallet(info) }
     }
 
     func refreshBalance() async {
@@ -264,6 +296,99 @@ private struct WalletPasswordField: View {
     }
 }
 
+private struct WalletLockFeedback: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var progress = 1.0
+    @State private var opacity = 1.0
+    let transition: WalletTransition
+    let color: Color
+    let surface: Color
+    let line: Color
+    var dismiss: () -> Void
+
+    var body: some View {
+        HStack(spacing: 9) {
+            WalletLockArtwork(progress: progress, locked: transition.locked, color: color)
+                .frame(width: 70, height: 32).accessibilityHidden(true)
+            Text(transition.locked ? "Wallet locked" : "Wallet unlocked")
+                .font(.subheadline.weight(.semibold)).foregroundStyle(color)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 10).padding(.vertical, 5)
+        .frame(maxWidth: 728)
+        .background(surface).overlay { Rectangle().strokeBorder(line) }
+        .opacity(opacity)
+        .task(id: transition.id) {
+            opacity = 1
+            if !reduceMotion {
+                progress = 0
+                try? await Task.sleep(for: .milliseconds(24))
+                guard !Task.isCancelled else { return }
+                withAnimation(.linear(duration: 0.52)) { progress = 1 }
+            } else { progress = 1 }
+            try? await Task.sleep(for: .milliseconds(1680))
+            guard !Task.isCancelled else { return }
+            if !reduceMotion {
+                withAnimation(.easeOut(duration: 0.18)) { opacity = 0 }
+                try? await Task.sleep(for: .milliseconds(180))
+            }
+            if !Task.isCancelled { dismiss() }
+        }
+    }
+}
+
+private struct WalletLockArtwork: View, Animatable {
+    var progress: Double
+    let locked: Bool
+    let color: Color
+
+    var animatableData: Double {
+        get { progress }
+        set { progress = newValue }
+    }
+
+    var body: some View {
+        Canvas { context, _ in
+            let speed = min(1, max(0, (progress - 0.25) / 0.5))
+            let turn = speed * speed * (3 - 2 * speed)
+            let lift = (locked ? 1 - turn : turn) * 5
+            let openX = 8 - lift * 0.4
+            let stroke = StrokeStyle(lineWidth: 1.8, lineCap: .round, lineJoin: .round)
+            let shackle = Path { path in
+                path.move(to: CGPoint(x: 22, y: 14))
+                path.addCurve(to: CGPoint(x: openX, y: 14 - lift),
+                              control1: CGPoint(x: 22, y: 2 - lift),
+                              control2: CGPoint(x: 8, y: 2 - lift))
+            }
+            context.stroke(shackle, with: .color(color), style: stroke)
+            let body = Path(roundedRect: CGRect(x: 5, y: 14, width: 21, height: 14), cornerRadius: 2)
+            context.stroke(body, with: .color(color), style: stroke)
+            let hole = Path(ellipseIn: CGRect(x: 14, y: 19, width: 3, height: 3))
+            context.fill(hole, with: .color(color))
+            let stem = Path { path in
+                path.move(to: CGPoint(x: 15.5, y: 21.5))
+                path.addLine(to: CGPoint(x: 15.5, y: 24.5))
+            }
+            context.stroke(stem, with: .color(color), style: stroke)
+            if progress > 0 && progress < 1 {
+                let travel = sin(Double.pi * progress)
+                var keyContext = context
+                keyContext.translateBy(x: 61 - 45.5 * travel, y: 21)
+                keyContext.rotate(by: .degrees((turn - 0.5) * (locked ? -63 : 63) * travel))
+                let key = Path { path in
+                    path.addEllipse(in: CGRect(x: 9, y: -3, width: 6, height: 6))
+                    path.move(to: CGPoint(x: 9, y: 0))
+                    path.addLine(to: CGPoint(x: 0, y: 0))
+                    path.addLine(to: CGPoint(x: 0, y: 3))
+                    path.move(to: CGPoint(x: 4, y: 0))
+                    path.addLine(to: CGPoint(x: 4, y: 2.5))
+                }
+                keyContext.stroke(key, with: .color(color.opacity(min(1, travel / 0.8))), style: stroke)
+            }
+        }
+    }
+}
+
 private struct WalletView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.colorScheme) private var colorScheme
@@ -280,6 +405,8 @@ private struct WalletView: View {
     @State private var review: Approval?
     @State private var password = ""
     @State private var showCreate = false
+    @State private var showUnlock = false
+    @State private var showNetworks = false
     @State private var showReceive = false
     @State private var showEntry = false
     @State private var restore = false
@@ -289,12 +416,12 @@ private struct WalletView: View {
     @State private var scan: ScanPurpose?
 
     private var accent: Color {
-        financeColor(0xBCBBFF, 0x4737A9)
+        financeColor(0xF4AE8F, 0x843D30)
     }
 
-    private var canvas: Color { financeColor(0x10141D, 0xEEF2F8) }
-    private var surface: Color { financeColor(0x191F2C, 0xFFFFFF) }
-    private var line: Color { financeColor(0x343E53, 0xD5DDEC) }
+    private var canvas: Color { financeColor(0x151119, 0xF3EDE5) }
+    private var surface: Color { financeColor(0x211925, 0xFFFCF8) }
+    private var line: Color { financeColor(0x48374B, 0xDED1C6) }
 
     private func financeColor(_ dark: UInt32, _ light: UInt32) -> Color {
         let hex = colorScheme == .dark ? dark : light
@@ -366,167 +493,114 @@ private struct WalletView: View {
         }
     }
 
-    private var balanceSummary: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text("Spendable balance").font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                Spacer()
-                Button {
-                    hide.toggle()
-                } label: {
-                    Image(systemName: hide ? "eye.slash" : "eye")
-                        .frame(width: 44, height: 44)
+    private var portfolio: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if wallet.address.isEmpty {
+                Text(wallet.hasWallet ? "Wallet locked" : "Set up your wallet").font(.title.bold())
+                Text(wallet.hasWallet ? "Unlock to view balances and make payments."
+                     : "Create a wallet on this network or recover one from an encrypted backup.")
+                    .foregroundStyle(inkMuted)
+                if wallet.hasWallet {
+                    action("Unlock wallet", primary: true) { openUnlock() }
+                } else {
+                    action("Create wallet", primary: true) { password = ""; showCreate = true }
+                    action("Restore encrypted backup", ink: true) { restore = true }
                 }
-                .buttonStyle(.borderless)
-                .accessibilityLabel(hide ? "Show balances" : "Hide balances")
-            }
-            Text(hide ? "••••••" : units(wallet.balance["spendable"]))
-                .font(.largeTitle.weight(.semibold)).monospacedDigit()
-                .foregroundStyle(hide || wallet.balance["spendable"] == nil ? Color.primary : WalletTone.good.color(colorScheme))
-                .lineLimit(1).minimumScaleFactor(0.55)
-            if !hide && wallet.balance["spendable"] != nil {
-                HStack(alignment: .top, spacing: 12) {
-                    summaryAmount("Pending", key: "unconfirmed")
-                    summaryAmount("Immature", key: "immature")
+            } else {
+                HStack {
+                    Text("Spendable balance").font(.subheadline.weight(.semibold)).foregroundStyle(inkMuted)
+                    Spacer()
+                    Button { hide.toggle() } label: {
+                        Image(systemName: hide ? "eye.slash" : "eye")
+                            .frame(width: 44, height: 44).foregroundStyle(inkMuted)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(hide ? "Show balances" : "Hide balances")
                 }
-            }
-            if wallet.stale {
-                Label("Node unavailable", systemImage: "exclamationmark.circle")
-                    .font(.footnote).foregroundStyle(WalletTone.warning.color(colorScheme))
+                Text(hide ? "••••••" : units(wallet.balance["spendable"]))
+                    .font(.system(size: 40, weight: .semibold)).monospacedDigit()
+                    .foregroundStyle(wallet.balance["spendable"] == nil || hide ? inkWhite : mint)
+                    .lineLimit(1).minimumScaleFactor(0.45)
+                Text(wallet.endpoint.isEmpty ? "Pair a node to load your balance." : "Available across this wallet")
+                    .font(.subheadline).foregroundStyle(inkMuted)
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) { transferButton; receiveButton }
+                    VStack(spacing: 8) { transferButton; receiveButton }
+                }
             }
         }
-        .padding(.vertical, 8)
-        .padding(.horizontal, 2)
+        .foregroundStyle(inkWhite)
+        .padding(18)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(financeColor(0x301B37, 0x301B37))
+        .overlay(alignment: .leading) { Rectangle().fill(financeColor(0xFFB599, 0xFFB599)).frame(width: 3) }
+    }
+
+    private var inkWhite: Color { financeColor(0xFFF8F1, 0xFFF8F1) }
+    private var inkMuted: Color { financeColor(0xE6CFDC, 0xE6CFDC) }
+    private var mint: Color { financeColor(0x91E2BA, 0x91E2BA) }
+    private var transferButton: some View { action("Send", primary: true) { tab = 1 } }
+    private var receiveButton: some View { action("Receive", ink: true) { tab = 2 } }
+
+    private func action(_ title: String, primary: Bool = false, ink: Bool = false,
+                        perform: @escaping () -> Void) -> some View {
+        Button(action: perform) {
+            Text(title)
+                .font(.subheadline.weight(.semibold))
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 10).padding(.vertical, 7)
+                .frame(minHeight: 44).frame(maxWidth: .infinity)
+                .foregroundStyle(primary ? .white : ink ? inkWhite : accent)
+                .background(primary ? financeColor(0xA24731, 0x903F2C) : ink ? financeColor(0x4C2D4B, 0x4C2D4B) : surface)
+                .overlay { Rectangle().strokeBorder(primary ? .clear : ink ? inkMuted.opacity(0.5) : line) }
+        }.buttonStyle(.plain)
+    }
+
+    private func openUnlock() {
+        password = ""
+        showUnlock = true
     }
 
     private func summaryAmount(_ label: String, key: String) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(label).font(.caption).foregroundStyle(.secondary)
             Text(units(wallet.balance[key])).font(.subheadline.weight(.semibold))
-                .foregroundStyle(WalletTone.warning.color(colorScheme)).monospacedDigit()
+                .foregroundStyle((key == "confirmed" ? WalletTone.good : .warning).color(colorScheme)).monospacedDigit()
                 .lineLimit(1).minimumScaleFactor(0.5)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     var body: some View {
-        TabView(selection: $tab) {
-            NavigationStack {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 12) {
-                        financeCard(stripe: WalletTone.good.color(colorScheme)) {
-                            balanceSummary
-                            Button("Refresh balance") { Task { await wallet.refreshBalance() } }
-                        }
-                        financeCard(stripe: accent) {
-                            Text("Receive CRN").font(.headline)
-                            if wallet.address.isEmpty {
-                                Button("Create wallet") { password = ""; showCreate = true }
-                                Button("Restore encrypted backup") { restore = true }
-                            } else {
-                                Text(wallet.address).font(.footnote.monospaced()).textSelection(.enabled)
-                                Button("Show receiving QR") { showReceive = true }
-                            }
-                        }
-                    }
-                    .frame(maxWidth: 740).padding(16).frame(maxWidth: .infinity)
-                }.navigationTitle("Cairn").toolbar {
-                    ToolbarItem(placement: .topBarTrailing) { networkPicker }
-                }.background(canvas.ignoresSafeArea())
-            }.tabItem { Label("Wallet", systemImage: "wallet.bifold") }.tag(0)
-            NavigationStack {
-                Form {
-                    if !hide && wallet.balance["spendable"] != nil {
-                        Text("Total spendable  \(units(wallet.balance["spendable"]))")
-                            .foregroundStyle(WalletTone.good.color(colorScheme))
-                    }
-                    TextField("Receiving address", text: $recipient)
-                        .textInputAutocapitalization(.never).autocorrectionDisabled()
-                    Button("Scan address") { scan = .address }
-                    TextField("Amount in CRN", text: $amount).keyboardType(.decimalPad)
-                    if let funding {
-                        fundingCard(funding).listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
-                    }
-                    Button("Review transfer") {
-                        funding = nil
-                        Task {
-                            if let result = await wallet.run("prepare", fields: [
-                                "address": recipient.trimmingCharacters(in: .whitespacesAndNewlines),
-                                "amount": amount.trimmingCharacters(in: .whitespacesAndNewlines),
-                            ]) {
-                                if let issue = result["funding"] as? [String: Any] { funding = issue }
-                                else if result["approval"] is String { password = ""; review = Approval(payload: result) }
-                            }
-                        }
-                    }
-                }.scrollContentBackground(.hidden).background(canvas)
-                    .onChange(of: recipient) { _, _ in funding = nil }
-                    .onChange(of: amount) { _, _ in funding = nil }
-                    .onChange(of: savedNetwork) { _, _ in funding = nil }
-                    .navigationTitle("Send")
-            }.tabItem { Label("Send", systemImage: "arrow.up.right") }.tag(1)
-            NavigationStack {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 12) {
-                        Button("Refresh history") { Task { await wallet.refreshHistory() } }
-                        let entries = wallet.history["entries"] as? [[String: Any]] ?? []
-                        if entries.isEmpty {
-                            Text("No confirmed activity to display.").foregroundStyle(.secondary)
-                        }
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 268), spacing: 12)], spacing: 12) {
-                            ForEach(entries, id: \.selfHash) { row in activityCard(row) }
-                        }
-                        if wallet.history["cursor"] is String {
-                            Button("Older activity") { Task { await wallet.refreshHistory(older: true) } }
-                        }
-                    }
-                    .frame(maxWidth: 860).padding(16).frame(maxWidth: .infinity)
-                }.background(canvas.ignoresSafeArea()).navigationTitle("Activity")
-            }.tabItem { Label("Activity", systemImage: "clock") }.tag(2)
-            NavigationStack {
-                Form {
-                    Section("Node connection") {
-                        Text(wallet.endpoint.isEmpty ? "No node paired" : wallet.endpoint)
-                            .foregroundStyle((wallet.endpoint.isEmpty ? WalletTone.warning : .good).color(colorScheme))
-                        Button("Scan desktop invitation") { scan = .pairing }
-                        Button("Enter invitation") { invitation = ""; showEntry = true }
-                        if !wallet.endpoint.isEmpty {
-                            Button("Disconnect this phone", role: .destructive) {
-                                Task {
-                                    if await wallet.run("disconnect") != nil {
-                                        wallet.balance = [:]; wallet.history = [:]; await wallet.refreshWallet()
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    Section("Wallet and display") {
-                        Button("Save encrypted backup") {
-                            Task {
-                                if let result = await wallet.run("backup"),
-                                   let text = result["envelope"] as? String, let bytes = Data(base64Encoded: text) {
-                                    backup = BackupDocument(bytes); export = true
-                                }
-                            }
-                        }
-                        Toggle("Hide balances", isOn: $hide)
-                        Picker("Appearance", selection: $appearance) {
-                            ForEach(["System", "Light", "Dark"], id: \.self) { Text($0) }
-                        }
-                    }
-                }.navigationTitle("Settings")
-            }.tabItem { Label("Settings", systemImage: "gearshape") }.tag(3)
+        VStack(spacing: 0) {
+            accountHeader
+            if let transition = wallet.transition {
+                WalletLockFeedback(transition: transition, color: (transition.locked ? WalletTone.warning : .good).color(colorScheme),
+                                   surface: surface, line: line) {
+                    if wallet.transition == transition { wallet.transition = nil }
+                }.padding(.horizontal, 16).padding(.top, 8)
+            }
+            switch tab {
+            case 1: sendScreen
+            case 2: receiveScreen
+            case 3: activityScreen
+            case 4: settingsScreen
+            default: overviewScreen
+            }
+            ledgerTabs
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(canvas.ignoresSafeArea())
         .disabled(wallet.busy)
         .tint(accent)
-        .overlay(alignment: .topTrailing) { if wallet.busy { ProgressView().padding() } }
+        .overlay(alignment: .center) { if wallet.busy { ProgressView().padding(14).background(surface).overlay { Rectangle().strokeBorder(line) } } }
         .preferredColorScheme(appearance == "Dark" ? .dark : appearance == "Light" ? .light : nil)
         .task { await wallet.select(savedNetwork) }
+        .task(id: tab) { if tab == 0 || tab == 3 { await wallet.refreshVisible(includeHistory: tab == 3) } }
         .task(id: scenePhase) {
             guard scenePhase == .active else { return }
             while !Task.isCancelled {
-                if tab == 0 || tab == 2 { await wallet.refreshVisible(includeHistory: tab == 2) }
+                if tab == 0 || tab == 3 { await wallet.refreshVisible(includeHistory: tab == 3) }
                 try? await Task.sleep(for: .seconds(wallet.stale ? 12 : 4))
             }
         }
@@ -534,7 +608,7 @@ private struct WalletView: View {
             if let notice = wallet.notice {
                 Text(notice.text).font(.footnote).padding(12)
                     .foregroundStyle(notice.tone.color(colorScheme))
-                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
+                    .background(surface).overlay { Rectangle().strokeBorder(line) }
                     .padding(.horizontal).padding(.bottom, 54)
                     .allowsHitTesting(false)
                     .task(id: notice.id) {
@@ -543,9 +617,14 @@ private struct WalletView: View {
                     }
             }
         }
+        .sheet(isPresented: $showUnlock, onDismiss: { password = "" }) {
+            passwordSheet("Unlock wallet") { data in
+                Task { await wallet.unlock(data) }
+            } close: { showUnlock = false }
+        }
         .sheet(isPresented: $showCreate, onDismiss: { password = "" }) {
             passwordSheet("Create wallet") { data in
-                Task { if await wallet.run("create", password: data) != nil { await wallet.refreshWallet() } }
+                Task { if let info = await wallet.run("create", password: data) { wallet.applyWallet(info) } }
             } close: { showCreate = false }
         }
         .sheet(item: $review, onDismiss: { password = "" }) { payment in
@@ -651,8 +730,8 @@ private struct WalletView: View {
                 guard let bytes = restoreBytes else { return }
                 restoreBytes = nil
                 Task {
-                    if await wallet.run("restore", fields: ["envelope": bytes.base64EncodedString()], password: data) != nil {
-                        await wallet.refreshWallet()
+                    if let info = await wallet.run("restore", fields: ["envelope": bytes.base64EncodedString()], password: data) {
+                        wallet.applyWallet(info)
                     }
                 }
             } close: { restoreBytes = nil }
@@ -664,12 +743,274 @@ private struct WalletView: View {
         }
     }
 
-    private var networkPicker: some View {
+    private var accountHeader: some View {
+        VStack(spacing: 8) {
+            HStack(spacing: 8) {
+                Image("CairnMark").resizable().scaledToFit().frame(width: 49, height: 29)
+                    .accessibilityHidden(true)
+                Text("Cairn").font(.title2.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.7)
+                Spacer(minLength: 4)
+                Button {
+                    withAnimation(.easeInOut(duration: 0.16)) { showNetworks.toggle() }
+                } label: {
+                    Label(wallet.network.capitalized, systemImage: showNetworks ? "chevron.up" : "chevron.down")
+                        .font(.subheadline.weight(.semibold))
+                        .padding(.horizontal, 9).frame(minHeight: 44)
+                        .background(surface).overlay { Rectangle().strokeBorder(line) }
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Network, \(wallet.network.capitalized)")
+                Button {
+                    appearance = colorScheme == .dark ? "Light" : "Dark"
+                } label: {
+                    Image(systemName: colorScheme == .dark ? "sun.max" : "moon.fill")
+                        .frame(width: 44, height: 44).background(surface)
+                        .overlay { Rectangle().strokeBorder(line) }
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(colorScheme == .dark ? "Switch to light appearance" : "Switch to dark appearance")
+            }
+            if showNetworks {
+                VStack(spacing: 0) {
+                    ForEach(["regtest", "testnet", "mainnet"], id: \.self) { network in
+                        Button {
+                            showNetworks = false
+                            if savedNetwork != network {
+                                savedNetwork = network
+                                recipient = ""; amount = ""; funding = nil
+                                Task { await wallet.select(network) }
+                            }
+                        } label: {
+                            HStack {
+                                Text(network.capitalized)
+                                Spacer()
+                                if network == wallet.network { Image(systemName: "checkmark") }
+                            }.padding(.horizontal, 10).frame(minHeight: 44).contentShape(Rectangle())
+                        }.buttonStyle(.plain)
+                        if network != "mainnet" { Divider() }
+                    }
+                }.overlay { Rectangle().strokeBorder(line) }
+            }
+        }
+        .frame(maxWidth: 728).padding(.horizontal, 16).padding(.vertical, 8)
+        .frame(maxWidth: .infinity).background(surface)
+        .overlay(alignment: .bottom) { Rectangle().fill(line).frame(height: 1) }
+    }
+
+    private var ledgerTabs: some View {
+        let titles = ["Overview", "Send", "Receive", "Activity", "Settings"]
+        let symbols = ["square.grid.2x2", "arrow.up.right", "arrow.down.left", "list.bullet", "slider.horizontal.3"]
+        return HStack(spacing: 4) {
+            ForEach(titles.indices, id: \.self) { index in
+                Button { tab = index } label: {
+                    VStack(spacing: 3) {
+                        Image(systemName: symbols[index]).font(.subheadline.weight(.semibold))
+                        Text(titles[index]).font(.caption2.weight(.semibold))
+                            .lineLimit(1).minimumScaleFactor(0.65)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 49)
+                    .foregroundStyle(tab == index ? accent : .secondary)
+                    .background(tab == index ? financeColor(0x39283D, 0xF2E4DC) : surface)
+                    .overlay(alignment: .top) { Rectangle().fill(tab == index ? accent : .clear).frame(height: 2) }
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(titles[index])
+                .accessibilityAddTraits(tab == index ? .isSelected : [])
+            }
+        }
+        .frame(maxWidth: 728).padding(.horizontal, 12).padding(.vertical, 5)
+        .frame(maxWidth: .infinity).background(surface)
+        .overlay(alignment: .top) { Rectangle().fill(line).frame(height: 1) }
+    }
+
+    private func screen<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                Text(title).font(.largeTitle.weight(.semibold)).accessibilityAddTraits(.isHeader)
+                content()
+            }.frame(maxWidth: 728).padding(16).frame(maxWidth: .infinity)
+        }.frame(maxHeight: .infinity)
+    }
+
+    private func accessCard(_ context: String) -> some View {
+        financeCard(stripe: WalletTone.warning.color(colorScheme)) {
+            Text(wallet.hasWallet ? "Wallet locked" : "Wallet setup").font(.headline)
+            Text(wallet.hasWallet ? context : "Create or restore a wallet to get started.").foregroundStyle(.secondary)
+            action(wallet.hasWallet ? "Unlock wallet" : "Go to Overview", primary: true) {
+                if wallet.hasWallet { openUnlock() } else { tab = 0 }
+            }
+        }
+    }
+
+    private var overviewScreen: some View {
+        screen("Overview") {
+            portfolio
+            if !wallet.address.isEmpty && !hide {
+                LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
+                    summaryTile("Confirmed", "confirmed")
+                    summaryTile("Pending", "unconfirmed")
+                    summaryTile("Immature", "immature")
+                    summaryTile("Reserved", "reserved")
+                }
+            }
+            financeCard(stripe: (wallet.stale || wallet.endpoint.isEmpty ? WalletTone.warning : .good).color(colorScheme)) {
+                Text("Node connection").font(.headline)
+                Text(wallet.stale ? "Node unavailable. Showing the last update." : wallet.endpoint.isEmpty ? "No node paired" : wallet.endpoint)
+                    .foregroundStyle(.secondary)
+                if wallet.endpoint.isEmpty {
+                    action("Pair with a node") { tab = 4 }
+                } else if !wallet.address.isEmpty {
+                    action("Refresh balance") { Task { await wallet.refreshBalance() } }
+                }
+            }
+        }
+    }
+
+    private func summaryTile(_ title: String, _ key: String) -> some View {
+        financeCard(stripe: (key == "confirmed" ? WalletTone.good : .warning).color(colorScheme)) {
+            summaryAmount(title, key: key)
+        }
+    }
+
+    private var sendScreen: some View {
+        screen("Send CRN") {
+            if wallet.address.isEmpty {
+                accessCard("Unlock your wallet to send CRN.")
+            } else {
+                financeCard(stripe: accent) {
+                    Text("Payment details").font(.headline)
+                    if !hide && wallet.balance["spendable"] != nil {
+                        Text("Total spendable  \(units(wallet.balance["spendable"]))")
+                            .foregroundStyle(WalletTone.good.color(colorScheme))
+                    }
+                    Text("Receiving address").font(.subheadline.weight(.semibold))
+                    TextField("Paste a Cairn address", text: $recipient)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled()
+                        .padding(10).frame(minHeight: 44).overlay { Rectangle().strokeBorder(line) }
+                    action("Scan address") { scan = .address }
+                    Text("Amount in CRN").font(.subheadline.weight(.semibold))
+                    TextField("0.00", text: $amount).keyboardType(.decimalPad)
+                        .padding(10).frame(minHeight: 44).overlay { Rectangle().strokeBorder(line) }
+                    action("Review transfer", primary: true) { prepareTransfer() }
+                }
+                if let funding { fundingCard(funding) }
+            }
+        }
+        .onChange(of: recipient) { _, _ in funding = nil }
+        .onChange(of: amount) { _, _ in funding = nil }
+        .scrollDismissesKeyboard(.interactively)
+    }
+
+    private func prepareTransfer() {
+        funding = nil
+        Task {
+            if let result = await wallet.run("prepare", fields: [
+                "address": recipient.trimmingCharacters(in: .whitespacesAndNewlines),
+                "amount": amount.trimmingCharacters(in: .whitespacesAndNewlines)
+            ]) {
+                if let issue = result["funding"] as? [String: Any] { funding = issue }
+                else if result["approval"] is String { password = ""; review = Approval(payload: result) }
+            }
+        }
+    }
+
+    private var receiveScreen: some View {
+        screen("Receive CRN") {
+            if wallet.address.isEmpty {
+                accessCard("Unlock your wallet to get your receiving address.")
+            } else {
+                financeCard(stripe: accent) {
+                    Text("Receiving address").font(.headline)
+                    Text(wallet.address).font(.footnote.monospaced()).textSelection(.enabled)
+                    action("Show receiving QR", primary: true) { showReceive = true }
+                    action("Copy address") {
+                        UIPasteboard.general.string = wallet.address
+                        wallet.show("Address copied.", tone: .good)
+                    }
+                }
+            }
+        }
+    }
+
+    private var activityScreen: some View {
+        screen("Activity") {
+            if wallet.address.isEmpty {
+                accessCard("Unlock your wallet to view transactions.")
+            } else {
+                financeCard(stripe: accent) {
+                    Text("Confirmed transactions").font(.headline)
+                    if wallet.stale {
+                        Text("Node unavailable. Showing the last update.").foregroundStyle(WalletTone.warning.color(colorScheme))
+                    }
+                    action("Refresh history") { Task { await wallet.refreshHistory() } }
+                }
+                let entries = wallet.history["entries"] as? [[String: Any]] ?? []
+                if entries.isEmpty {
+                    financeCard(stripe: line) {
+                        Text(wallet.endpoint.isEmpty ? "Pair a node to load activity." : "No confirmed activity to display.")
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 248), spacing: 12)], spacing: 12) {
+                    ForEach(entries, id: \.selfHash) { row in activityCard(row) }
+                }
+                if wallet.history["cursor"] is String {
+                    action("Older activity") { Task { await wallet.refreshHistory(older: true) } }
+                }
+            }
+        }
+    }
+
+    private var settingsScreen: some View {
+        screen("Settings") {
+            financeCard(stripe: accent) {
+                Text("Node connection").font(.headline)
+                Text(wallet.endpoint.isEmpty ? "No node paired" : wallet.endpoint)
+                    .foregroundStyle((wallet.endpoint.isEmpty ? WalletTone.warning : .good).color(colorScheme))
+                action("Scan desktop QR", primary: true) { scan = .pairing }
+                action("Enter invitation") { invitation = ""; showEntry = true }
+                if !wallet.endpoint.isEmpty {
+                    action("Disconnect this phone") {
+                        Task { if await wallet.run("disconnect") != nil { await wallet.refreshWallet() } }
+                    }
+                }
+            }
+            financeCard(stripe: accent) {
+                Text("Wallet security").font(.headline)
+                if wallet.address.isEmpty {
+                    if wallet.hasWallet { action("Unlock wallet", primary: true) { openUnlock() } }
+                    else { action("Create or restore wallet") { tab = 0 } }
+                } else {
+                    action("Lock wallet") {
+                        recipient = ""; amount = ""; funding = nil
+                        Task { await wallet.lock() }
+                    }
+                    action("Save encrypted backup") {
+                        Task {
+                            if let result = await wallet.run("backup"),
+                               let text = result["envelope"] as? String, let bytes = Data(base64Encoded: text) {
+                                backup = BackupDocument(bytes); export = true
+                            }
+                        }
+                    }
+                }
+            }
+            financeCard(stripe: accent) {
+                Text("Display").font(.headline)
+                Toggle("Hide balances", isOn: $hide)
+                Picker("Appearance", selection: $appearance) {
+                    ForEach(["System", "Light", "Dark"], id: \.self) { Text(    private var networkPicker: some View {
         Menu(wallet.network.uppercased()) {
             ForEach(["regtest", "testnet", "mainnet"], id: \.self) { network in
                 Button(network.uppercased()) {
                     savedNetwork = network
                     Task { await wallet.select(network) }
+                }
+            }
+        }
+    }
+
+) }
                 }
             }
         }

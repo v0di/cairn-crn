@@ -12,7 +12,7 @@ $destination = Join-Path $desktopPath $FolderName
 if (Test-Path -LiteralPath $destination) { throw 'The candidate destination already exists' }
 
 $source = @(
-    'src','tests','examples','tools','.github','desktop/src','desktop/assets','desktop/Cargo.toml','desktop/Cargo.lock',
+    'src','tests','examples','tools','branding','.github','desktop/src','desktop/assets','desktop/Cargo.toml','desktop/Cargo.lock',
     'Cargo.toml','Cargo.lock','rust-toolchain.toml','wallet-release.json','.gitignore','.gitattributes','LICENSE','mobile/README.md',
     'mobile/rust/Cargo.toml','mobile/rust/Cargo.lock','mobile/rust/src','mobile/ios',
     'mobile/android/build.gradle','mobile/android/gradle.properties','mobile/android/settings.gradle',
@@ -73,7 +73,8 @@ $publicEvidence = @(
     'm39-desktop-package.json','m39-linux-package.json','m39-linux-runtime.json','m39-ios-source.json',
     'm39-gpu.json','m39-source-privacy.json','m39-ios-reproducibility.json','m39-android-reproducibility.json',
     'm39-script-syntax.json','m39-ci-apps.json','m39-ci-device-kit.json','m39-results.log',
-    'wallet-android-artifacts.json','wallet-037-ios-source.json','wallet-037-device.json'
+    'wallet-android-artifacts.json','wallet-037-ios-source.json','wallet-037-device.json',
+    'wallet-038-ios-source.json','wallet-038-android-artifacts.json','wallet-038-desktop-process.json','wallet-038-device.json'
 )
 foreach ($name in $publicEvidence) {
     $path = Join-Path $root "evidence/$name"

@@ -100,3 +100,8 @@ The Cairn Rust implementation includes the node, miner, CLI, desktop wallet, and
 - The wallet release gate requires desktop, Android and iOS CI and verifies matching phone version metadata. The local export checks the three wallet distributions together.
 - Android 0.3.7 passed native builds, strict lint, artifact checks and the isolated recovery test after in-place installation on the Samsung. The iOS source archive was checked locally. GitHub blocked the hosted jobs at its billing gate before allocating a Mac runner.
 - All 15 Windows core cases passed, including the updated funding regression over real TLS. The coordinated export verified 1,317 files and put the Android and iOS packages in the Desktop Cairn project.
+
+## Coordinated wallet release 0.3.8
+
+- The Windows, Android and iOS wallet sources use the approved mountain and an ivory, plum and copper palette. Navigation and portfolio cards share the same hierarchy. Session state controls the animated lock confirmation and the visibility of mobile wallet data.
+- The coordinated version is 0.3.8, build 13. Follow the 0.3.8 entry in VALIDATION_REPORT.md for host-specific checks and package hashes.

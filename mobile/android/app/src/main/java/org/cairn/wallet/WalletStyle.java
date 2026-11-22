@@ -11,18 +11,18 @@ import android.view.View;
 final class WalletStyle {
   record Palette(int canvas, int surface, int inset, int line, int text, int muted,
                  int purple, int primary, int soft, int green, int amber, int red,
-                 int stone, int orbit, int positiveBg, int warningBg, int errorBg) {}
+                 int positiveBg, int warningBg, int errorBg) {}
 
   private static final Palette LIGHT = new Palette(
-      0xFFEEF2F8, 0xFFFFFFFF, 0xFFF3F6FC, 0xFFD5DDEC, 0xFF1A2336, 0xFF505F77,
-      0xFF4737A9, 0xFF5142C2, 0xFFEEECFF, 0xFF126853, 0xFF805014, 0xFFA12D4B,
-      0xFFF0E9FA, 0xFFE5D9F5, 0xFFE4F5ED, 0xFFFFF2DA, 0xFFFFEDF2);
+      0xFFF3EDE5, 0xFFFFFCF8, 0xFFF8F2EA, 0xFFDED1C6, 0xFF2C1730, 0xFF655468,
+      0xFF843D30, 0xFF903F2C, 0xFFF2E4DC, 0xFF126853, 0xFF805014, 0xFFA12D4B,
+      0xFFE4F5ED, 0xFFFFF2DA, 0xFFFFEDF2);
   private static final Palette DARK = new Palette(
-      0xFF10141D, 0xFF191F2C, 0xFF121824, 0xFF343E53, 0xFFF1F4FC, 0xFFAEBAD0,
-      0xFFBCBBFF, 0xFF5549CB, 0xFF2C2B51, 0xFF75E0BC, 0xFFFFD48C, 0xFFFFAABD,
-      0xFF49395F, 0xFF5A4774, 0xFF1A3836, 0xFF3E3024, 0xFF422A3B);
+      0xFF151119, 0xFF211925, 0xFF1A141E, 0xFF48374B, 0xFFF8EFE8, 0xFFCDBDCA,
+      0xFFF4AE8F, 0xFFA24731, 0xFF39283D, 0xFF75E0BC, 0xFFFFD48C, 0xFFFFAABD,
+      0xFF1A3836, 0xFF3E3024, 0xFF422A3B);
 
-  enum Mark { BRAND, STONES, OVERVIEW, SEND, RECEIVE, ACTIVITY, SETTINGS, EYE, HIDDEN, SUN, MOON, REWARD, NODE }
+  enum Mark { OVERVIEW, SEND, RECEIVE, ACTIVITY, SETTINGS, EYE, HIDDEN, SUN, MOON, REWARD, NODE }
 
   private WalletStyle() {}
 
@@ -47,26 +47,18 @@ final class WalletStyle {
 
   static RippleDrawable control(int fill, int border, int ink, int radius, int stroke) {
     return new RippleDrawable(ColorStateList.valueOf((ink & 0x00FFFFFF) | 0x24000000),
-        surface(fill, border, radius, stroke), surface(0xFFFFFFFF, 0, radius, 0));
+        surface(fill, border, radius, stroke), surface(0xFFFFFCF8, 0, radius, 0));
   }
 
   static final class Illustration extends View {
-    private static final float[][] ROCKS = {{-2, 40, 47, 13, -7}, {5, 17, 37, 12, 8},
-        {0, -6, 26, 11, -10}, {2, -26, 17, 10, 10}};
     private final Paint brush = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Mark mark;
     private final int color;
-    private final int outline;
 
-    public Illustration(Context context) {
-      this(context, Mark.BRAND, LIGHT.purple(), 0);
-    }
-
-    Illustration(Context context, Mark mark, int color, int outline) {
+    Illustration(Context context, Mark mark, int color) {
       super(context);
       this.mark = mark;
       this.color = color;
-      this.outline = outline;
       setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
     }
 
@@ -74,41 +66,12 @@ final class WalletStyle {
       super.onDraw(canvas);
       canvas.save();
       canvas.translate(getWidth() / 2f, getHeight() / 2f);
-      if (mark == Mark.BRAND || mark == Mark.STONES) {
-        float scale = Math.min(getWidth(), getHeight()) / (mark == Mark.STONES ? 156f : 108f);
-        canvas.scale(scale, scale);
-        if (mark == Mark.STONES) {
-          ellipse(canvas, 0, 4, 67, 49, -31, outline, false);
-          ellipse(canvas, 4, 4, 73, 42, 25, outline, false);
-        }
-        canvas.translate(0, -7);
-        for (float[] stone : ROCKS) {
-          ellipse(canvas, stone[0], stone[1], stone[2], stone[3], stone[4], color, true);
-          if (mark == Mark.STONES) {
-            ellipse(canvas, stone[0], stone[1], stone[2], stone[3], stone[4], outline, false);
-          }
-        }
-      } else {
-        float scale = Math.min(getWidth(), getHeight()) / 24f;
-        canvas.scale(scale, scale);
-        canvas.translate(-12, -12);
-        drawSymbol(canvas);
-      }
+      float scale = Math.min(getWidth(), getHeight()) / 24f;
+      canvas.scale(scale, scale);
+      canvas.translate(-12, -12);
+      drawSymbol(canvas);
       canvas.restore();
     }
-
-    private void ellipse(Canvas canvas, float x, float y, float w, float h, float rotation,
-                         int ink, boolean fill) {
-      canvas.save();
-      canvas.translate(x, y);
-      canvas.rotate(rotation);
-      brush.setColor(ink);
-      brush.setStrokeWidth(1.1f);
-      brush.setStyle(fill ? Paint.Style.FILL : Paint.Style.STROKE);
-      canvas.drawOval(-w, -h, w, h, brush);
-      canvas.restore();
-    }
-
     private void drawSymbol(Canvas canvas) {
       brush.setColor(color);
       brush.setStrokeWidth(1.7f);
@@ -155,8 +118,14 @@ final class WalletStyle {
           }
         }
         case MOON -> {
-          canvas.drawArc(4, 4, 20, 20, 25, 253, false, brush);
-          canvas.drawArc(10, 3.5f, 22, 15.5f, 53, 143, false, brush);
+          android.graphics.Path moon = new android.graphics.Path();
+          moon.moveTo(11, 3.2f);
+          moon.cubicTo(5.3f, 3.9f, 2.7f, 8.2f, 3.2f, 13.5f);
+          moon.cubicTo(3.8f, 20.3f, 13.4f, 24.2f, 18.9f, 17.9f);
+          moon.cubicTo(20.3f, 16.3f, 20.8f, 14.7f, 21, 12.9f);
+          moon.cubicTo(14.6f, 16.5f, 7.3f, 10.2f, 11, 3.2f);
+          moon.close();
+          canvas.drawPath(moon, brush);
         }
         case REWARD -> {
           canvas.drawRoundRect(5, 6, 19, 18, 4, 4, brush);
@@ -169,7 +138,6 @@ final class WalletStyle {
           canvas.drawPoint(16, 8, brush);
           canvas.drawPoint(16, 16, brush);
         }
-        default -> { }
       }
     }
   }

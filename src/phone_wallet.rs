@@ -36,6 +36,7 @@ pub struct MobileWallet {
     endpoint: Option<Endpoint>,
     remote: Option<String>,
     pending: Option<Payment>,
+    unlocked: bool,
 }
 
 impl MobileWallet {
@@ -58,6 +59,7 @@ impl MobileWallet {
             endpoint,
             remote,
             pending: None,
+            unlocked: false,
         })
     }
 
@@ -74,6 +76,17 @@ impl MobileWallet {
             .ok_or_else(|| "phone-not-paired".into())
     }
 
+    fn wallet_state(&self) -> RunResult<Value> {
+        let exists = self.file.try_exists()?;
+        let address = (exists && self.unlocked)
+            .then(|| self.address())
+            .transpose()?;
+        Ok(json!({
+            "address": address, "hasWallet": exists, "locked": address.is_none(),
+            "network": self.net.name(), "endpoint": self.remote,
+        }))
+    }
+
     pub fn dispatch(&mut self, raw: &[u8], password: &[u8]) -> RunResult<Value> {
         if raw.len() > COMMAND_MAX || password.len() > 1024 {
             return Err("phone-command-size".into());
@@ -87,26 +100,51 @@ impl MobileWallet {
         }
         let value: Value = serde_json::from_slice(raw)?;
         // Native platforms may order JSON keys differently. Each command still validates its exact fields.
-        match wire::text(&value, "op")? {
+        let operation = wire::text(&value, "op")?;
+        if !self.unlocked
+            && matches!(
+                operation,
+                "backup"
+                    | "balance"
+                    | "wallet-view"
+                    | "history"
+                    | "prepare"
+                    | "send"
+                    | "intents"
+                    | "rebroadcast"
+            )
+        {
+            return Err("wallet-locked".into());
+        }
+        match operation {
             "wallet" => {
                 wire::fields(&value, &["op"])?;
-                let address = if self.file.try_exists()? {
-                    Some(self.address()?)
-                } else {
-                    None
-                };
-                Ok(json!({"address":address,"network":self.net.name(),"endpoint":self.remote}))
+                self.wallet_state()
+            }
+            "lock" => {
+                wire::fields(&value, &["op"])?;
+                self.pending = None;
+                self.unlocked = false;
+                self.wallet_state()
+            }
+            "unlock" => {
+                wire::fields(&value, &["op"])?;
+                drop(wallet::unlock(&self.file, self.net, password)?);
+                self.unlocked = true;
+                self.wallet_state()
             }
             "create" => {
                 wire::fields(&value, &["op"])?;
-                Ok(json!({"address":wallet::create(&self.file,self.net,password)?}))
+                wallet::create(&self.file, self.net, password)?;
+                self.unlocked = true;
+                self.wallet_state()
             }
             "restore" => {
                 wire::fields(&value, &["op", "envelope"])?;
                 let envelope = STANDARD.decode(wire::text(&value, "envelope")?)?;
-                Ok(
-                    json!({"address":wallet::restore_bytes(&envelope,&self.file,self.net,password)?}),
-                )
+                wallet::restore_bytes(&envelope, &self.file, self.net, password)?;
+                self.unlocked = true;
+                self.wallet_state()
             }
             "backup" => {
                 wire::fields(&value, &["op"])?;

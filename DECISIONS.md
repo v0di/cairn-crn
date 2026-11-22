@@ -24,3 +24,9 @@ The Android app sandbox prohibits hard links. Pairing credentials are staged wit
 ## Desktop mining
 
 The previous ten-block limit was a desktop picker bound. The desktop now matches the CLI limit of 100 blocks per job and checks for a stop request between bounded batches. SHA-256, network targets, template checks and reward rules follow protocol 1. The wgpu worker reuses fixed-size buffers, validates a known header on setup and verifies a reported nonce with the CPU. The ordinary node submission path still validates the block. [SHA-256 standard](https://csrc.nist.gov/pubs/fips/180-4/upd1/final) [wgpu device API](https://docs.rs/wgpu/30.0.2/wgpu/struct.Device.html)
+
+## Wallet appearance and authentication in version 0.3.8
+
+The source artwork is branding/mountain.svg. tools/render-brand.ps1 produces native launcher and in-app assets, including dark-mode artwork. A shared palette distinguishes available funds, warnings and errors. Wide desktop headers and compact phone tabs use separate layouts. Financial cards keep balance amounts and CRN together where platform layout permits and adapt the amount size.
+
+The mobile Rust bridge starts locked. It verifies the encrypted wallet password on unlock and drops the decrypted key after authentication. The mobile user must still authorize payments with the password. Locking clears any pending transfer approval and hides wallet addresses, balance and history. Connection settings remain available so a locked wallet can pair or disconnect. The animation reports a completed lock or successful unlock.

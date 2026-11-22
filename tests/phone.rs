@@ -278,8 +278,40 @@ fn phone_pairing_reports_failed_storage_and_can_be_retried() -> RunResult<()> {
         &[],
     )?;
     let mut reopened = MobileWallet::open(&root, "regtest")?;
+    let initial = call(&mut reopened, json!({"op":"wallet"}), &[])?;
+    assert_eq!(initial["locked"], true);
+    assert_eq!(initial["hasWallet"], true);
+    assert!(initial["address"].is_null());
+    assert!(
+        call(
+            &mut reopened,
+            json!({"op":"unlock"}),
+            b"Wrong fixture password"
+        )
+        .is_err()
+    );
+    for operation in [
+        "balance",
+        "history",
+        "backup",
+        "prepare",
+        "send",
+        "intents",
+        "rebroadcast",
+    ] {
+        let error = call(&mut reopened, json!({"op":operation}), &[]).unwrap_err();
+        assert_eq!(error.to_string(), "wallet-locked", "{operation}");
+    }
     assert_eq!(
-        call(&mut reopened, json!({"op":"wallet"}), &[])?["address"],
+        call(&mut reopened, json!({"op":"unlock"}), password)?["address"],
+        receiving
+    );
+    let locked = call(&mut reopened, json!({"op":"lock"}), &[])?;
+    assert_eq!(locked["locked"], true);
+    assert!(locked["address"].is_null());
+    assert_eq!(locked["endpoint"], initial["endpoint"]);
+    assert_eq!(
+        call(&mut reopened, json!({"op":"unlock"}), password)?["address"],
         receiving
     );
     assert_eq!(
@@ -333,6 +365,7 @@ fn phone_wallet_restores_persists_pairing_reviews_sends_and_reads_activity() -> 
     call(&mut alice, json!({"op":"pair","invitation":invite}), &[])?;
     drop(alice);
     let mut alice = MobileWallet::open(&temp.0.join("alice"), "regtest")?;
+    call(&mut alice, json!({"op":"unlock"}), password)?;
     call(
         &mut bob,
         json!({"op":"pair","invitation":node.phone.issue()?}),
