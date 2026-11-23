@@ -142,3 +142,4 @@ Windows packaging and native startup passed. Android 0.5.0 installed in place wi
 
 - The desktop sidebar wallet silhouette is shared by the header, wallet dialogs, and Android wallet controls. The eye uses one centered opening, Activity uses a receipt silhouette, and Copy uses two overlapping sheets.
 - The header displays a read-only network name and connection status. Its dot follows connection health. Network changes are made on the Network page.
+- The Desktop shortcut selects 0.6.3. The private GitHub source, checksum manifest and native startup verification refer to release revision a6fd1157182120db49460b5495607b33070dbe67.
