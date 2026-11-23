@@ -17,9 +17,9 @@ pub enum Command {
     Restore(String, PathBuf, Zeroizing<Vec<u8>>),
     Backup(PathBuf, Zeroizing<Vec<u8>>),
     LocalNode(String, PathBuf),
-    ScanImage(PathBuf),
     StartNode(Box<crate::operator::Launch>),
-    StopNode,
+    ConfigureNode(String, String, String),
+    StopNode(String),
     Mine(
         std::sync::Arc<crate::mining::Job>,
         String,
@@ -91,23 +91,53 @@ fn perform(
     use cairn_rust::{rpc, store};
     if let Command::Open(network) = job {
         let mut next = Workspace::open(path, &network, true)?;
+        next.select_local_profiles();
         let profile = next.execute(json!({"op":"workspace"}), &[])?;
         *active = Some(next);
         return Ok(profile);
     }
-    if let Command::ScanImage(image) = job {
-        return Ok(json!({"payload":crate::qr::read(&image)?}));
-    }
     let core = active.as_mut().ok_or("workspace-unavailable")?;
     match job {
-        Command::Call(input, secret) => core.execute(input, &secret),
+        Command::Call(input, secret) => {
+            let include_states = matches!(input["op"].as_str(), Some("node-status" | "reconnect"));
+            let mut response = core.execute(input, &secret)?;
+            if include_states {
+                response["savedStates"] = core.saved_local_states();
+            }
+            Ok(response)
+        }
         Command::LocalNode(name, path) => core.attach_local(&name, &path),
         Command::StartNode(launch) => {
+            let net = cairn_rust::consensus::Network::named(&launch.network)?;
+            let same_network = core.network().id == net.id;
+            let mut other = if same_network {
+                None
+            } else {
+                let mut next = Workspace::open(path, &launch.network, true)?;
+                next.select_local_profiles();
+                Some(next)
+            };
+            let target = other.as_mut().unwrap_or(core);
             launch.run()?;
-            core.attach_local(&launch.name, &launch.directory)
-                .map_err(|_| "node-started-not-attached".into())
+            let result = launch
+                .save_settings()
+                .and_then(|()| target.attach_local(&launch.name, &launch.directory));
+            if result.is_err() {
+                rpc::stop_profile(&launch.directory, net)
+                    .map_err(|_| "node-started-not-attached")?;
+                return Err("node-start-registration".into());
+            }
+            if let Some(other) = other {
+                *active = Some(other);
+            }
+            result
         }
-        Command::StopNode => core.local_endpoint()?.call("shutdown", json!({})),
+        Command::ConfigureNode(id, name, network) => {
+            let directory = core.local_profile(&id)?;
+            let settings = crate::operator::NodeOptions::saved(&name, directory, &network)?;
+            Ok(serde_json::to_value(settings)?)
+        }
+        Command::StopNode(id) => core.stop_local_node(&id),
         Command::Mine(job, address, count, engine, done) => {
             let endpoint = core.local_endpoint()?;
             let net = endpoint.network();
@@ -134,7 +164,7 @@ fn perform(
             store::write_new(&path, &STANDARD.decode(envelope)?)?;
             Ok(json!({"saved":true}))
         }
-        Command::Open(_) | Command::ScanImage(_) => unreachable!(),
+        Command::Open(_) => unreachable!(),
     }
 }
 

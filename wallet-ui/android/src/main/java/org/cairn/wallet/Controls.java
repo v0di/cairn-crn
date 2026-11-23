@@ -102,7 +102,7 @@ final class Controls {
                 button(ui,panel,active?"Unlock wallet":"Switch wallet",WALLET,false,()->owner.selectWallet(row.optString("id")));
             button(ui,panel,"Rename",null,false,()->owner.rename(row,true));
             if(active && !owner.isLocked()) {
-                button(ui,panel,"Lock wallet",LOCK,false,owner::lock);
+                button(ui,panel,"Lock wallet",LOCK_OPEN,false,owner::lock);
                 button(ui,panel,"Back up",null,false,owner::backup);
             }
             button(ui,panel,"Remove from list",null,false,()->owner.removeWallet(row));
@@ -235,7 +235,7 @@ final class Controls {
         var connection=box(ui,body,"Network");
         button(ui,connection,"Network settings",NETWORK,false,()->owner.navigate(WalletPane.Screen.NETWORK));
         var about=box(ui,body,"About CAIRN");
-        description(ui,about,"Wallet 0.6.4 · Rust core 0.3.0");
+        description(ui,about,"Wallet 0.6.5 · Rust core 0.3.0");
     }
 
     private void activity(Ink ui,LinearLayout body){

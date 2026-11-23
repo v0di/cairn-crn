@@ -133,7 +133,8 @@ fn publish_private(
     Ok(())
 }
 
-pub(crate) fn replace_private(path: &Path, bytes: &[u8]) -> RunResult<()> {
+/// Replace a local application file using the same durable staging as workspace metadata.
+pub fn replace_private(path: &Path, bytes: &[u8]) -> RunResult<()> {
     path.parent()
         .filter(|parent| !parent.as_os_str().is_empty())
         .ok_or("private-file-parent")?;

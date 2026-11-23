@@ -26,6 +26,48 @@ use crate::{
 
 const RPC_FILE: &str = "rust-rpc.token";
 
+// The storage lease remains held while node workers drain and redb closes.
+pub(crate) fn idle_profile(profile: &Path) -> RunResult<Option<fs::File>> {
+    let lease = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(profile.join("rust-profile.lock"))?;
+    match lease.try_lock() {
+        Ok(()) => Ok(Some(lease)),
+        Err(fs::TryLockError::WouldBlock) => Ok(None),
+        Err(fs::TryLockError::Error(error)) => Err(error.into()),
+    }
+}
+
+/// Request authenticated shutdown and wait for exclusive access to the profile.
+pub fn stop_profile(profile: &Path, net: Network) -> RunResult<Option<fs::File>> {
+    match idle_profile(profile) {
+        Ok(Some(lease)) => return Ok(Some(lease)),
+        Ok(None) => {}
+        Err(error)
+            if error
+                .downcast_ref::<io::Error>()
+                .is_some_and(|err| err.kind() == io::ErrorKind::NotFound) =>
+        {
+            if profile.join(RPC_FILE).try_exists()? {
+                return Err("node-profile-lock-missing".into());
+            }
+            return Ok(None);
+        }
+        Err(error) => return Err(error),
+    }
+    let endpoint = Endpoint::for_profile(profile, net)?;
+    endpoint.call("shutdown", json!({}))?;
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while Instant::now() < deadline {
+        if let Some(lease) = idle_profile(profile)? {
+            return Ok(Some(lease));
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    Err("node-shutdown-timeout".into())
+}
+
 pub struct Endpoint {
     connection: Connection,
     net: Network,

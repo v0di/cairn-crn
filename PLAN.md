@@ -96,3 +96,10 @@
 2. Validate desktop formatting, strict lint, amount presentation, layout and PNG input. Run `cargo fmt --manifest-path clients/desktop/Cargo.toml --check` and `cargo test --locked --release --manifest-path clients/desktop/Cargo.toml`.
 3. Build Android and iOS using [the candidate commands](clients/README.md). Test Android with isolated app storage. Run the iOS simulator build on macOS.
 4. Package and verify the artifacts. Use the platform results in the validation report to decide when to activate the new entry points.
+
+## Wallet 0.6.5 node and mining checks
+
+1. Format and run strict Clippy for the core and the primary desktop client. Run both release test suites and explicitly run the isolated desktop operator test with the freshly built CLI.
+2. Run tools/verify-networks.ps1 against the release CLI. Verify two peers per chain, cross-network rejection, clean shutdown, supply, and chain replay. Run the five-node payment demo and peer-churn test.
+3. Run the parser and validation campaign, storage and wallet measurements, Android native builds, tests, lint, and artifact checks. Verify that the test APK matches the previous signing certificate before attempting installation.
+4. Render the desktop Network, create-node, Mining, and lock views. Install the verified release and retain one supported package per platform in dist.

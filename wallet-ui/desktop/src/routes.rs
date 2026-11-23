@@ -6,15 +6,9 @@ pub(super) struct Forms {
     wallet_mode: Option<Setup>,
     wallet_file: Option<PathBuf>,
     wallet_name: String,
-    node_name: String,
-    invitation: String,
-    examined_code: Zeroizing<String>,
-    examined_node: Value,
     pub(super) recipient: String,
     pub(super) amount: String,
     pub(super) outgoing: Value,
-    scan: String,
-    scan_node: bool,
     pub(super) detail: Value,
     pub(super) direction: usize,
     pub(super) search: String,
@@ -43,10 +37,6 @@ impl Forms {
         self.detail = Value::Null;
         self.detail_open = false;
         self.search.zeroize();
-        self.scan.zeroize();
-        self.invitation.zeroize();
-        self.examined_code.zeroize();
-        self.examined_node = Value::Null;
         self.sensitive = None;
     }
 }
@@ -100,6 +90,8 @@ impl Wallet {
         if network == self.network || self.busy.is_some() {
             return;
         }
+        self.cancel_mining();
+        self.saved_nodes = Value::Null;
         self.generation = self.generation.wrapping_add(1);
         self.clear_private();
         self.profile = Value::Null;
@@ -159,8 +151,17 @@ impl Wallet {
                 self.forms.outgoing["state"] = json!("mempool");
                 self.profile["uncertain"] = Value::Null;
             }
-            "inspect-invitation" => self.forms.examined_node = value,
-            "start-local-node" | "pair-node" | "local-node" | "use-node" | "remove-node" => {
+            "configure-local-node" => match serde_json::from_value::<NodeOptions>(value) {
+                Ok(form) => self.node_options = Some(form.for_restart()),
+                Err(_) => self.fail("node-launch-settings"),
+            },
+            "start-local-node" | "local-node" | "use-node" | "remove-node" => {
+                let network = str_field(&value, "network").to_owned();
+                if !network.is_empty() && network != self.network {
+                    self.clear_private();
+                    self.network = network;
+                    self.saved_nodes = Value::Null;
+                }
                 let next = value["nodes"]
                     .as_array()
                     .into_iter()
@@ -181,26 +182,18 @@ impl Wallet {
                 self.refresh_node = true;
                 self.node_options = None;
                 self.feedback(match kind {
-                    "pair-node" => "Node paired",
                     "start-local-node" => "Local node started",
                     "local-node" | "use-node" => "Node selected",
                     _ => "Node removed",
                 });
             }
             "shutdown-local-node" => {
+                self.profile = value;
                 self.next_refresh = Instant::now();
                 self.refresh_node = true;
-                self.feedback("Node shutdown requested");
+                self.feedback("Node stopped and database closed");
             }
             "node-test" => self.feedback("Saved node verified"),
-            "scan-file" => self.forms.scan = str_field(&value, "payload").to_owned(),
-            "validate-address" => {
-                self.reviewed = Value::Null;
-                self.forms.recipient = str_field(&value, "address").to_owned();
-                self.forms.scan.zeroize();
-                self.page = Page::Details;
-                self.call("cancel", json!({"op":"cancel"}));
-            }
             "backup" => {
                 self.forms.sensitive = None;
                 self.feedback("Encrypted backup saved");
@@ -229,7 +222,7 @@ impl Wallet {
                     .desired_width(f32::INFINITY)
                     .desired_rows(2)
                     .hint_text(placeholder)
-                    .align(egui::Align2::CENTER_TOP)
+                    .align(egui::Align2::CENTER_CENTER)
                     .font(FontId::monospace(13.)),
             );
         } else {
@@ -242,7 +235,7 @@ impl Wallet {
         }
     }
 
-    fn limited(ui: &mut Ui, width: f32, body: impl FnOnce(&mut Ui)) {
+    pub(super) fn limited(ui: &mut Ui, width: f32, body: impl FnOnce(&mut Ui)) {
         let width = ui.available_width().min(width);
         ui.allocate_ui_with_layout(vec2(width, 0.), Layout::top_down(Align::Min), |ui| {
             ui.set_width(width);
@@ -531,20 +524,6 @@ impl Wallet {
 
     pub(super) fn nodes(&mut self, ui: &mut Ui, t: Theme) {
         Self::limited(ui, 900., |ui| {
-            ui.horizontal(|ui| {
-                ui.label(heading(
-                    format!("{} nodes", network_name(&self.network)),
-                    20.,
-                    t.ink,
-                ));
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if self.active_node().is_some()
-                        && action(ui, t, "Reconnect", None, false, vec2(101., 37.)).clicked()
-                    {
-                        self.call("reconnect", json!({"op":"reconnect"}));
-                    }
-                });
-            });
             ui.horizontal_wrapped(|ui| {
                 for network in ["mainnet", "testnet", "regtest"] {
                     if action(
@@ -553,250 +532,159 @@ impl Wallet {
                         network_name(network),
                         None,
                         self.network == network,
-                        vec2(85., 35.),
+                        vec2(92., 36.),
                     )
                     .clicked()
                     {
                         self.switch(network.into());
                     }
                 }
+                if self.active_node().is_some()
+                    && action(ui, t, "Reconnect", None, false, vec2(104., 36.)).clicked()
+                {
+                    self.call("reconnect", json!({"op":"reconnect"}));
+                }
             });
             self.connection(ui, t);
-            let nodes = self.profile["nodes"]
-                .as_array()
-                .cloned()
-                .unwrap_or_default();
-            for row in &nodes {
-                card(ui, t, 16, |ui| {
-                    ui.label(heading(str_field(row, "name"), 17., t.ink));
-                    ui.label(
-                        RichText::new(format!(
-                            "{} · {}",
-                            str_field(row, "endpoint"),
-                            if row["active"] == true {
-                                "Active node"
-                            } else {
-                                network_name(&self.network)
-                            }
-                        ))
-                        .monospace()
-                        .color(t.quiet),
-                    );
-                    ui.horizontal_wrapped(|ui| {
-                        for (label, op) in [
-                            ("Test connection", "test-node"),
-                            ("Use this node", "use-node"),
-                            ("Remove", "remove-node"),
-                        ] {
-                            if action(ui, t, label, None, false, vec2(110., 35.)).clicked() {
-                                self.call(
-                                    if op == "test-node" {
-                                        "node-test"
-                                    } else if op == "use-node" {
-                                        "use-node"
-                                    } else {
-                                        "remove-node"
-                                    },
-                                    json!({"op":op,"id":row["id"]}),
-                                );
-                            }
-                        }
-                        if row["local"] == true
-                            && row["active"] == true
-                            && action(
-                                ui,
-                                t,
-                                "Pair my phone",
-                                Some(Icon::Scan),
-                                false,
-                                vec2(132., 35.),
-                            )
-                            .clicked()
-                        {
-                            self.begin_pairing();
-                        }
-                    });
-                });
-            }
-            let local = self.active_node().is_some_and(|row| row["local"] == true);
-            self.operator_controls(ui, t, local);
-            card(ui, t, 18, |ui| {
-                ui.label(heading("Add a node", 18., t.ink));
-                Self::edit(
+            if self.node["state"] == "connected" && self.node["chain"]["connections"] == 0 {
+                style::signal(
                     ui,
                     t,
-                    "Node name",
-                    "e.g. Office node",
-                    &mut self.forms.node_name,
-                    false,
+                    "Node running with no peers. To sync, configure a reachable peer on this network.",
+                    t.amber,
+                    13.,
                 );
+            }
+            card(ui, t, 16, |ui| {
+                ui.label(heading("Saved nodes", 18., t.ink));
                 ui.horizontal_wrapped(|ui| {
                     if action(
                         ui,
                         t,
-                        "Pair by QR",
-                        Some(Icon::Scan),
-                        false,
-                        vec2(116., 38.),
+                        "Create node",
+                        Some(Icon::Plus),
+                        true,
+                        vec2(128., 38.),
                     )
                     .clicked()
                     {
-                        self.forms.scan_node = true;
-                        self.forms.scan.zeroize();
-                        self.nav_to(Page::Scan);
+                        self.node_options = Some(NodeOptions::new(&self.root, &self.network));
                     }
                     if action(
                         ui,
                         t,
                         "Choose local profile",
-                        Some(Icon::Wallet),
+                        Some(Icon::Folder),
                         false,
-                        vec2(159., 38.),
+                        vec2(170., 38.),
                     )
                     .clicked()
                         && let Some(path) = rfd::FileDialog::new().pick_folder()
                     {
-                        let name = self.forms.node_name.trim();
-                        self.send(
-                            "local-node",
-                            Command::LocalNode(
-                                if name.is_empty() {
-                                    "Local node".into()
-                                } else {
-                                    name.into()
-                                },
-                                path,
-                            ),
-                        );
+                        let name = path
+                            .file_name()
+                            .and_then(|name| name.to_str())
+                            .filter(|name| {
+                                name.chars().count() <= 48 && !name.chars().any(char::is_control)
+                            })
+                            .unwrap_or("Local node");
+                        self.send("local-node", Command::LocalNode(name.into(), path));
                     }
                 });
-                Self::edit(
-                    ui,
-                    t,
-                    "Pairing invitation",
-                    "Paste an invitation issued by a Cairn node",
-                    &mut self.forms.invitation,
-                    true,
-                );
-                if action(ui, t, "Review node", None, false, vec2(118., 39.)).clicked() {
-                    self.inspect_invite();
-                }
-                if self.forms.examined_node.is_object()
-                    && self.forms.invitation.trim() == self.forms.examined_code.as_str()
-                {
-                    ui.separator();
-                    ui.label(heading("Review node", 17., t.ink));
-                    for (title, key) in [
-                        ("Endpoint", "address"),
-                        ("Network", "network"),
-                        ("Identity fingerprint", "fingerprint"),
-                    ] {
-                        ui.label(RichText::new(title).color(t.quiet));
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(str_field(&self.forms.examined_node, key))
-                                    .monospace(),
-                            )
-                            .wrap()
-                            .selectable(true),
-                        );
-                    }
-                    if action(
-                        ui,
-                        t,
-                        "Pair node",
-                        Some(Icon::Network),
-                        true,
-                        vec2(112., 42.),
-                    )
-                    .clicked()
-                    {
-                        let name = self.forms.node_name.trim();
-                        self.call("pair-node",json!({"op":"pair-node","name":if name.is_empty(){"Paired node"}else{name},"invitation":self.forms.examined_code.as_str()}));
-                    }
-                }
             });
-        });
-    }
-
-    fn inspect_invite(&mut self) {
-        if self.busy.is_some() {
-            return;
-        }
-        self.forms.examined_node = Value::Null;
-        self.forms.examined_code = Zeroizing::new(self.forms.invitation.trim().to_owned());
-        self.call(
-            "inspect-invitation",
-            json!({"op":"inspect-invitation","invitation":self.forms.examined_code.as_str()}),
-        );
-    }
-
-    pub(super) fn scanning(&mut self, ui: &mut Ui, t: Theme) {
-        Self::limited(ui, 690., |ui| {
-            card(ui, t, 24, |ui| {
-                ui.label(heading(
-                    if self.forms.scan_node {
-                        "Pair a node"
-                    } else {
-                        "Scan payment QR"
-                    },
-                    23.,
-                    t.ink,
-                ));
-                ui.label(
-                    RichText::new("Open a PNG or JPEG QR image, or paste the decoded text.")
-                        .color(t.quiet),
-                );
-                if action(
-                    ui,
-                    t,
-                    "Open QR image",
-                    Some(Icon::Scan),
-                    false,
-                    vec2(135., 41.),
-                )
-                .clicked()
-                    && let Some(path) = rfd::FileDialog::new()
-                        .add_filter("QR image", &["png", "jpg", "jpeg"])
-                        .pick_file()
-                {
-                    self.send("scan-file", Command::ScanImage(path));
-                }
-                Self::edit(
-                    ui,
-                    t,
-                    "Decoded text",
-                    "Recipient address or node invitation",
-                    &mut self.forms.scan,
-                    true,
-                );
-                if action(
-                    ui,
-                    t,
-                    if self.forms.scan_node {
-                        "Review node"
-                    } else {
-                        "Use recipient"
-                    },
-                    Some(Icon::Arrow),
-                    true,
-                    vec2(136., 42.),
-                )
-                .clicked()
-                {
-                    if self.forms.scan_node {
-                        self.forms.invitation = self.forms.scan.trim().to_owned();
-                        self.forms.scan.zeroize();
-                        self.page = Page::Network;
-                        self.inspect_invite();
-                    } else {
-                        self.call(
-                            "validate-address",
-                            json!({"op":"validate-address","address":self.forms.scan.trim()}),
-                        );
+            let nodes = self.profile["nodes"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            for row in nodes.iter().filter(|row| row["local"] == true) {
+                let id = str_field(row, "id");
+                let name = str_field(row, "name");
+                let active = row["active"] == true;
+                let state = self.saved_nodes[id].as_str().unwrap_or("checking");
+                let running = state == "running";
+                let stopped = state == "stopped";
+                let (status, hue, glyph) = match state {
+                    "running" if active && self.node["state"] == "disconnected" => {
+                        ("Node unreachable", t.red, Icon::NetworkOff)
                     }
-                }
-            })
+                    "running" => ("Running", t.green, Icon::Network),
+                    "stopped" => ("Stopped", t.red, Icon::NetworkOff),
+                    "busy" => ("Profile busy", t.amber, Icon::NetworkOff),
+                    "unknown" => ("Status unavailable", t.amber, Icon::NetworkOff),
+                    _ => ("Checking status", t.quiet, Icon::NetworkOff),
+                };
+                card(ui, t, 15, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        let (slot, _) =
+                            ui.allocate_exact_size(vec2(28., 28.), egui::Sense::hover());
+                        icon(ui.painter(), slot.center(), 21., glyph, hue);
+                        ui.label(heading(name, 17., t.ink));
+                        if active {
+                            ui.label(heading("Selected", 12., t.teal));
+                        }
+                    });
+                    style::signal(ui, t, status, hue, 13.);
+                    ui.add_enabled_ui(self.busy.is_none(), |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            if running {
+                                if !active
+                                    && action(ui, t, "Use this node", None, true, vec2(104., 35.))
+                                        .clicked()
+                                {
+                                    self.cancel_mining();
+                                    self.call("use-node", json!({"op":"use-node","id":id}));
+                                }
+                                if active
+                                    && action(
+                                        ui,
+                                        t,
+                                        "Pair my phone",
+                                        Some(Icon::Scan),
+                                        false,
+                                        vec2(132., 35.),
+                                    )
+                                    .clicked()
+                                {
+                                    self.begin_pairing();
+                                }
+                                if action(ui, t, "Stop", None, false, vec2(70., 35.)).clicked() {
+                                    self.operator_dialog = Some(OperatorDialog {
+                                        id: id.into(),
+                                        name: name.into(),
+                                        remove: false,
+                                    });
+                                }
+                            } else if stopped
+                                && action(
+                                    ui,
+                                    t,
+                                    "Configure and start",
+                                    Some(Icon::Network),
+                                    true,
+                                    vec2(158., 35.),
+                                )
+                                .clicked()
+                            {
+                                self.send(
+                                    "configure-local-node",
+                                    Command::ConfigureNode(
+                                        id.into(),
+                                        name.into(),
+                                        self.network.clone(),
+                                    ),
+                                );
+                            }
+                            if action(ui, t, "Remove", None, false, vec2(80., 35.)).clicked() {
+                                self.operator_dialog = Some(OperatorDialog {
+                                    id: id.into(),
+                                    name: name.into(),
+                                    remove: true,
+                                });
+                            }
+                        });
+                    });
+                });
+            }
         });
     }
 
@@ -834,20 +722,6 @@ impl Wallet {
                     &mut self.forms.recipient,
                     true,
                 );
-                if action(
-                    ui,
-                    t,
-                    "Scan recipient",
-                    Some(Icon::Scan),
-                    false,
-                    vec2(123., 36.),
-                )
-                .clicked()
-                {
-                    self.forms.scan_node = false;
-                    self.forms.scan.zeroize();
-                    self.nav_to(Page::Scan);
-                }
                 Self::edit(
                     ui,
                     t,

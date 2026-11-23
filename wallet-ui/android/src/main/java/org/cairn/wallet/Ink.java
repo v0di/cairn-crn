@@ -27,9 +27,9 @@ import java.io.IOException;
 final class Ink {
     // Phosphor Web 2.1.2 Fill code points. Desktop uses the same font and map.
     enum Glyph {
-        GRID('\ue464'), LIST('\ue3ec'), WALLET('\ue68a'), NETWORK('\ue2a0'),
+        GRID('\ue464'), LIST('\ue3ec'), WALLET('\ue68a'), NETWORK('\uedde'),
         GEAR('\ue434'), SEND('\ue522'), RECEIVE('\ue51c'), REWARD('\ue1da'), SCAN('\uebb6'),
-        EYE('\ue220'), CLOSED_EYE('\ue224'), LOCK('\ue308'), CHEVRON('\ue136'),
+        EYE('\ue220'), CLOSED_EYE('\ue224'), LOCK('\ue308'), LOCK_OPEN('\ue30a'), CHEVRON('\ue136'),
         COPY('\ue1ca'), BACK('\ue058'), ARROW('\ue06c');
 
         final String character;

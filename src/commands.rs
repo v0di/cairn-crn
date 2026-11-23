@@ -636,9 +636,14 @@ pub fn run(args: &[String]) -> RunResult<Value> {
             let store = Store::open(&directory, net, keep, disk)?;
             store.status()
         }
-        ("node", "status" | "peers" | "shutdown") => {
+        ("node", "status" | "peers") => {
             options.finish()?;
             Endpoint::for_profile(&directory, net)?.call(command, json!({}))
+        }
+        ("node", "shutdown") => {
+            options.finish()?;
+            rpc::stop_profile(&directory, net)?;
+            Ok(json!({"stopped":true}))
         }
         ("wallet", command) => wallet_command(command, &mut options, net, &directory),
         ("phone", command) => phone_command(command, &mut options, net, &directory),

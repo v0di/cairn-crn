@@ -216,6 +216,10 @@ pub enum Icon {
     Activity,
     Wallet,
     Network,
+    NetworkOff,
+    Cpu,
+    Gpu,
+    Folder,
     Settings,
     Send,
     Receive,
@@ -224,6 +228,7 @@ pub enum Icon {
     Eye,
     EyeOff,
     Lock,
+    LockOpen,
     Arrow,
     Copy,
     Back,
@@ -237,16 +242,21 @@ impl Icon {
             Self::Dashboard => '\u{e464}', // squares-four
             Self::Activity => '\u{e3ec}',  // receipt
             Self::Wallet => '\u{e68a}',
-            Self::Network => '\u{e2a0}',  // hard-drives
+            Self::Network => '\u{edde}',
+            Self::NetworkOff => '\u{eddc}', // network-slash
+            Self::Cpu => '\u{e610}',
+            Self::Gpu => '\u{e612}',      // graphics-card
+            Self::Folder => '\u{e256}',   // folder-open
             Self::Settings => '\u{e434}', // sliders-horizontal
             Self::Send => '\u{e522}',     // arrow-fat-line-up
             Self::Receive => '\u{e51c}',  // arrow-fat-line-down
             Self::Reward => '\u{e1da}',   // cube
             Self::Scan => '\u{ebb6}',
             Self::Eye => '\u{e220}',
-            Self::EyeOff => '\u{e224}', // eye-slash
-            Self::Lock => '\u{e308}',   // lock-simple
-            Self::Arrow => '\u{e06c}',  // arrow-right
+            Self::EyeOff => '\u{e224}',   // eye-slash
+            Self::Lock => '\u{e308}',     // lock-simple
+            Self::LockOpen => '\u{e30a}', // lock-simple-open
+            Self::Arrow => '\u{e06c}',    // arrow-right
             Self::Copy => '\u{e1ca}',
             Self::Back => '\u{e058}', // arrow-left
             Self::Plus => '\u{e3d4}',
@@ -364,7 +374,13 @@ pub fn dialog<T>(
     let id = egui::Id::unique(id);
     let width = width.min(ctx.content_rect().width() - 68.).max(220.);
     let height = (ctx.content_rect().height() - 94.).max(180.);
-    egui::Modal::new(id)
+    let modal = egui::Modal::new(id);
+    let modal = if id == egui::Id::unique("wallet-locked") {
+        modal.backdrop_color(theme.canvas)
+    } else {
+        modal
+    };
+    modal
         .area(egui::Modal::default_area(id).default_size(vec2(width + 48., height + 48.)))
         .frame(
             egui::Frame::new()
@@ -430,6 +446,10 @@ mod icon_tests {
             Icon::Activity,
             Icon::Wallet,
             Icon::Network,
+            Icon::NetworkOff,
+            Icon::Cpu,
+            Icon::Gpu,
+            Icon::Folder,
             Icon::Settings,
             Icon::Send,
             Icon::Receive,
@@ -438,6 +458,7 @@ mod icon_tests {
             Icon::Eye,
             Icon::EyeOff,
             Icon::Lock,
+            Icon::LockOpen,
             Icon::Arrow,
             Icon::Copy,
             Icon::Back,

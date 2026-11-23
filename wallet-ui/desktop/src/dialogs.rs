@@ -160,10 +160,15 @@ impl Wallet {
             return;
         };
         let mut exit = false;
-        let response = style::dialog(ctx, t, "wallet-session", 350., |ui| {
+        let modal = if state == AuthDialog::Unlock {
+            "wallet-locked"
+        } else {
+            "wallet-session"
+        };
+        let response = style::dialog(ctx, t, modal, 350., |ui| {
             let label = match state {
                 AuthDialog::Lock => "Lock this wallet?",
-                AuthDialog::Unlock => "Unlock wallet",
+                AuthDialog::Unlock => "Wallet locked",
                 AuthDialog::Switch => "Choose wallet",
             };
             ui.label(heading(label, 23., t.ink));
@@ -203,7 +208,11 @@ impl Wallet {
                             action(
                                 ui,
                                 t,
-                                if unlocking { "Verifying…" } else { "Unlock" },
+                                if unlocking {
+                                    "Verifying…"
+                                } else {
+                                    "Unlock wallet"
+                                },
                                 None,
                                 true,
                                 vec2(ui.available_width(), 42.),
@@ -279,6 +288,9 @@ impl Wallet {
             && !matches!(self.busy, Some("unlock" | "select-wallet" | "lock"))
         {
             self.auth = None;
+            if state == AuthDialog::Unlock && self.page.wallet_required() {
+                self.nav_to(Page::Wallets);
+            }
             self.password.zeroize();
             self.reveal = false;
             self.focus_password = false;

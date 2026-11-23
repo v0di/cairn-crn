@@ -341,6 +341,64 @@ impl Workspace {
         self.endpoint_for(node)
     }
 
+    pub fn network(&self) -> Network {
+        self.net
+    }
+
+    pub fn local_profile(&self, id: &str) -> RunResult<PathBuf> {
+        let row = self.index.nodes.iter().find(|node| node.id == id);
+        let path = row
+            .and_then(|node| node.local.as_ref())
+            .filter(|_| self.local)
+            .ok_or("node-local-unavailable")?;
+        decode_path(path)
+    }
+
+    pub fn select_local_profiles(&mut self) {
+        if self.active_node().is_some_and(|row| row.local.is_none()) {
+            self.index.connected = self
+                .index
+                .nodes
+                .iter()
+                .find(|row| row.local.is_some())
+                .map(|row| row.id.clone());
+            let _ = self.connect_current();
+        }
+    }
+
+    pub fn stop_local_node(&mut self, id: &str) -> RunResult<Value> {
+        let profile = self.local_profile(id)?;
+        rpc::stop_profile(&profile, self.net)?;
+        if self.index.connected.as_deref() == Some(id) {
+            self.wallet.refresh_local_connection(None);
+        }
+        self.wallet_info()
+    }
+
+    pub fn saved_local_states(&self) -> Value {
+        let mut states = serde_json::Map::new();
+        for row in &self.index.nodes {
+            let Some(path) = row.local.as_ref().and_then(|path| decode_path(path).ok()) else {
+                continue;
+            };
+            let state = match rpc::idle_profile(&path) {
+                Ok(Some(_)) => "stopped",
+                Ok(None) if Endpoint::for_profile(&path, self.net).is_ok() => "running",
+                Ok(None) => "busy",
+                Err(error)
+                    if error
+                        .downcast_ref::<std::io::Error>()
+                        .is_some_and(|err| err.kind() == ErrorKind::NotFound) =>
+                {
+                    "stopped"
+                }
+                Err(_) => "unknown",
+            };
+            states.insert(row.id.clone(), json!(state));
+        }
+        Value::Object(states)
+    }
+
     pub fn execute(&mut self, request: Value, password: &[u8]) -> RunResult<Value> {
         if password.len() > 1024 {
             return Err("wallet-password-size".into());
@@ -533,6 +591,7 @@ impl Workspace {
                 let mut connection = None;
                 let mut removed_active = false;
                 let mut removed_pairing = false;
+                let mut _lease = None;
                 match operation {
                     "rename-node" => {
                         wire::fields(&request, &["op", "id", "name"])?;
@@ -540,6 +599,9 @@ impl Workspace {
                     }
                     "remove-node" => {
                         wire::fields(&request, &["op", "id"])?;
+                        if let Some(path) = &row.local {
+                            _lease = rpc::stop_profile(&decode_path(path)?, self.net)?;
+                        }
                         removed_pairing = row.local.is_none();
                         updated.nodes.retain(|n| n.id != id);
                         if updated.connected.as_deref() == Some(id) {

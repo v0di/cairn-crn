@@ -352,7 +352,7 @@ final class WalletPane {
             error.setGravity(Gravity.CENTER);
             ui.add(frame,error,8);
         }
-        ui.add(frame,ui.button(busy?"Verifying password…":"Unlock",null,true,()->{if(!busy)input.unlock(entry);}),12);
+        ui.add(frame,ui.button(busy?"Verifying password…":"Unlock",LOCK,true,()->{if(!busy)input.unlock(entry);}),12);
         var choice=ui.row();
         choice.setGravity(Gravity.CENTER);
         choice.addView(ui.button("Switch wallet",null,false,()->input.action("wallet-picker")));

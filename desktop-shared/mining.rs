@@ -1,7 +1,7 @@
 use std::{
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicU32, Ordering},
+        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
         mpsc,
     },
     time::Duration,
@@ -44,6 +44,7 @@ impl Engine {
 pub(super) struct Job {
     stopped: AtomicBool,
     completed: AtomicU32,
+    attempts: AtomicU64,
 }
 
 impl Job {
@@ -57,6 +58,10 @@ impl Job {
 
     pub(super) fn completed(&self) -> u32 {
         self.completed.load(Ordering::Relaxed)
+    }
+
+    pub(super) fn attempts(&self) -> u64 {
+        self.attempts.load(Ordering::Relaxed)
     }
 
     pub(super) fn run(
@@ -77,10 +82,7 @@ impl Job {
             Engine::Cpu => None,
             Engine::Gpu => Some(GpuScanner::new()?),
         };
-        for _ in 0..count {
-            if self.stopping() {
-                break;
-            }
+        while self.completed() < count && !self.stopping() {
             let template = endpoint.call("template", json!({"address":address}))?;
             let mut raw = wire::from_hex(&template, "raw", MAX_BLOCK)?;
             let mut header = Header::decode(raw.get(..HEADER_BYTES).ok_or("template-header")?)?;
@@ -88,15 +90,15 @@ impl Job {
                 return Err("The node returned a template for a different network or time.".into());
             }
             if !self.solve(&mut header, gpu.as_ref())? || self.stopping() {
-                break;
+                continue;
             }
             raw[..HEADER_BYTES].copy_from_slice(&header.encode());
             let reply = endpoint.call("submit-block", json!({"raw":hex::encode(raw)}))?;
             if reply["selected"] != true {
-                return Err(
-                    "The node kept another chain. Refresh the tip before restarting mining.".into(),
-                );
+                // A peer can advance the tip while this job hashes a candidate.
+                continue;
             }
+            debug_assert!(self.attempts() > 0);
             self.completed.fetch_add(1, Ordering::Relaxed);
         }
         Ok(())
@@ -110,8 +112,17 @@ impl Job {
             }
             let count = batch_size(header.nonce, remaining);
             let nonce = match gpu {
-                Some(gpu) => gpu.find(header, count)?,
-                None => scan(header, count)?.solution.map(|(nonce, _)| nonce),
+                Some(gpu) => {
+                    let nonce = gpu.find(header, count)?;
+                    self.attempts.fetch_add(u64::from(count), Ordering::Relaxed);
+                    nonce
+                }
+                None => {
+                    let result = scan(header, count)?;
+                    self.attempts
+                        .fetch_add(u64::from(result.attempts), Ordering::Relaxed);
+                    result.solution.map(|(nonce, _)| nonce)
+                }
             };
             if let Some(nonce) = nonce {
                 header.nonce = nonce;
@@ -123,10 +134,8 @@ impl Job {
             };
             header.nonce = next;
         }
-        Err(
-            "The nonce search reached its per-block limit. Start another job for a fresh template."
-                .into(),
-        )
+        // Request a fresh template with a fresh coinbase commitment.
+        Ok(false)
     }
 }
 

@@ -9,7 +9,10 @@ use std::{
     thread,
 };
 
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct NodeOptions {
+    network: String,
     name: String,
     directory: PathBuf,
     bind: String,
@@ -20,24 +23,27 @@ pub struct NodeOptions {
     connect_only: bool,
     prune: String,
     disk: String,
-    phone: bool,
     phone_bind: String,
     phone_advertise: String,
     advanced: bool,
+    #[serde(skip)]
+    existing: bool,
 }
 
 pub struct Launch {
     pub name: String,
     pub directory: PathBuf,
-    network: String,
+    pub network: String,
     args: Vec<String>,
     auto_phone: Option<String>,
+    settings: NodeOptions,
 }
 
 impl NodeOptions {
     pub fn new(root: &Path, network: &str) -> Self {
         let port = Network::named(network).expect("supported network").port();
         Self {
+            network: network.into(),
             name: "Local node".into(),
             directory: root.join(network).join("node-v2"),
             bind: "127.0.0.1".into(),
@@ -48,14 +54,39 @@ impl NodeOptions {
             connect_only: false,
             prune: String::new(),
             disk: String::new(),
-            phone: true,
             phone_bind: String::new(),
             phone_advertise: String::new(),
             advanced: false,
+            existing: false,
         }
     }
 
-    fn launch(&self, network: &str) -> Launch {
+    const SETTINGS: &str = "cairn-desktop-node-v1.json";
+
+    pub fn saved(name: &str, directory: PathBuf, network: &str) -> RunResult<Self> {
+        let file = directory.join(Self::SETTINGS);
+        let mut options = if file.try_exists()? {
+            let data = cairn_rust::rpc::bounded(&file, 64 * 1024)?;
+            let stored: Self = serde_json::from_slice(&data)?;
+            if stored.network != network {
+                return Err("node-network".into());
+            }
+            stored
+        } else {
+            Self::new(&directory, network)
+        };
+        options.name = name.into();
+        options.directory = directory;
+        options.existing = true;
+        Ok(options)
+    }
+
+    pub fn for_restart(mut self) -> Self {
+        self.existing = true;
+        self
+    }
+
+    fn launch(&self) -> Launch {
         let mut args = vec![
             "--bind".into(),
             self.bind.trim().into(),
@@ -83,12 +114,12 @@ impl NodeOptions {
                 args.push(flag.into());
             }
         }
-        let auto_phone = if self.phone && self.phone_bind.trim().is_empty() {
+        let auto_phone = if self.phone_bind.trim().is_empty() {
             Some(self.phone_advertise.trim().to_owned())
         } else {
             None
         };
-        if self.phone && auto_phone.is_none() {
+        if auto_phone.is_none() {
             let address = self.phone_bind.trim().to_owned();
             let advertised = if self.phone_advertise.trim().is_empty() {
                 address.as_str()
@@ -105,9 +136,10 @@ impl NodeOptions {
         Launch {
             name: self.name.trim().into(),
             directory: self.directory.clone(),
-            network: network.into(),
+            network: self.network.clone(),
             args,
             auto_phone,
+            settings: self.clone(),
         }
     }
 }
@@ -147,6 +179,12 @@ impl Launch {
             return Err("node-launch-binary".into());
         }
         let net = Network::named(&self.network)?;
+        if !self.settings.existing
+            && self.directory.try_exists()?
+            && std::fs::read_dir(&self.directory)?.next().is_some()
+        {
+            return Err("node-folder-not-empty".into());
+        }
         if let Ok(endpoint) = Endpoint::for_profile(&self.directory, net)
             && endpoint.call("status", json!({})).is_ok()
         {
@@ -211,12 +249,20 @@ impl Launch {
         });
         Ok(())
     }
+
+    pub fn save_settings(&self) -> RunResult<()> {
+        cairn_rust::store::replace_private(
+            &self.directory.join(NodeOptions::SETTINGS),
+            &serde_json::to_vec(&self.settings)?,
+        )
+    }
 }
 
 pub(super) struct MiningRun {
     pub job: Arc<mining::Job>,
     pub finished: mpsc::Receiver<Result<(), String>>,
     pub count: u32,
+    started: Instant,
 }
 
 #[derive(Default)]
@@ -228,6 +274,12 @@ pub(super) struct MiningForm {
 }
 
 impl Wallet {
+    pub(super) fn cancel_mining(&self) {
+        if let Some(run) = &self.mining_form.candidate {
+            run.job.stop();
+        }
+    }
+
     pub(super) fn reset_operator(&mut self) {
         self.mining_form.address.zeroize();
         self.node_options = None;
@@ -264,64 +316,190 @@ impl Wallet {
         }
     }
 
-    pub(super) fn operator_controls(&mut self, ui: &mut Ui, t: Theme, local: bool) {
-        card(ui, t, 18, |ui| {
-            ui.label(heading("Run a node", 19., t.ink));
-            ui.horizontal_wrapped(|ui| {
-                if action(
+    pub(super) fn mining_page(&mut self, ui: &mut Ui, t: Theme) {
+        let available = self.active_node().is_some_and(|row| row["local"] == true)
+            && self.node["state"] == "connected";
+        let running = self.mining_form.candidate.is_some();
+        Self::limited(ui, 830., |ui| {
+            card(ui, t, 18, |ui| {
+                let node = self
+                    .active_node()
+                    .map(|row| str_field(row, "name"))
+                    .unwrap_or("No node selected");
+                self.data_row(ui, t, "Network", network_name(&self.network), false);
+                self.data_row(ui, t, "Local node", node, false);
+                let height = self.node["chain"]["height"]
+                    .as_u64()
+                    .map(|height| height.to_string());
+                self.data_row(
                     ui,
                     t,
-                    "Launch and configure",
-                    Some(Icon::Network),
+                    "Chain height",
+                    height.as_deref().unwrap_or("—"),
                     true,
-                    vec2(176., 40.),
-                )
-                .clicked()
+                );
+                self.data_row(
+                    ui,
+                    t,
+                    "Next block work",
+                    self.node["chain"]["nextBlockWork"].as_str().unwrap_or("—"),
+                    true,
+                );
+                style::signal(
+                    ui,
+                    t,
+                    if running {
+                        "Mining job active"
+                    } else if available {
+                        "Ready"
+                    } else {
+                        "Local node unavailable"
+                    },
+                    if available { t.green } else { t.amber },
+                    13.,
+                );
+                if !available
+                    && action(
+                        ui,
+                        t,
+                        "Open Network",
+                        Some(Icon::Network),
+                        false,
+                        vec2(132., 36.),
+                    )
+                    .clicked()
                 {
-                    self.node_options = Some(NodeOptions::new(&self.root, &self.network));
+                    self.nav_to(Page::Network);
                 }
-                if local
-                    && self.node["state"] == "connected"
-                    && action(ui, t, "Stop local node", None, false, vec2(128., 40.)).clicked()
+            });
+            card(ui, t, 18, |ui| {
+                ui.label(heading("Mining settings", 18., t.ink));
+                ui.add_enabled_ui(!running, |ui| {
+                    ui.horizontal(|ui| {
+                        for engine in [mining::Engine::Cpu, mining::Engine::Gpu] {
+                            if action(
+                                ui,
+                                t,
+                                engine.label(),
+                                Some(if engine == mining::Engine::Cpu {
+                                    Icon::Cpu
+                                } else {
+                                    Icon::Gpu
+                                }),
+                                self.mining_form.engine == engine,
+                                vec2(92., 36.),
+                            )
+                            .clicked()
+                            {
+                                self.mining_form.engine = engine;
+                            }
+                        }
+                    });
+                    Self::edit(
+                        ui,
+                        t,
+                        "Reward address",
+                        "Enter a CRN address on this network",
+                        &mut self.mining_form.address,
+                        false,
+                    );
+                    if !self.locked()
+                        && !str_field(&self.profile, "address").is_empty()
+                        && action(
+                            ui,
+                            t,
+                            "Use wallet address",
+                            Some(Icon::Wallet),
+                            false,
+                            vec2(145., 36.),
+                        )
+                        .clicked()
+                    {
+                        self.mining_form.address = str_field(&self.profile, "address").into();
+                    }
+                    Self::edit(
+                        ui,
+                        t,
+                        "Blocks per job",
+                        "1 to 100",
+                        &mut self.mining_form.count,
+                        false,
+                    );
+                });
+                if let Some(run) = &self.mining_form.candidate {
+                    let accepted = run.job.completed();
+                    let rate =
+                        run.job.attempts() as f64 / run.started.elapsed().as_secs_f64().max(0.2);
+                    self.data_row(ui, t, "Average hash rate", &format!("{rate:.0} H/s"), true);
+                    ui.add(
+                        egui::ProgressBar::new(accepted as f32 / run.count as f32)
+                            .text(format!("{accepted} / {} blocks accepted", run.count)),
+                    );
+                    if action(
+                        ui,
+                        t,
+                        if run.job.stopping() {
+                            "Stopping…"
+                        } else {
+                            "Stop mining"
+                        },
+                        None,
+                        true,
+                        vec2(123., 40.),
+                    )
+                    .clicked()
+                    {
+                        run.job.stop();
+                    }
+                } else if ui
+                    .add_enabled_ui(available && self.busy.is_none(), |ui| {
+                        action(
+                            ui,
+                            t,
+                            "Start mining",
+                            Some(Icon::Cpu),
+                            true,
+                            vec2(140., 42.),
+                        )
+                    })
+                    .inner
+                    .clicked()
                 {
-                    self.operator_dialog = Some(OperatorDialog::Stop);
+                    self.start_mining();
                 }
             });
         });
-        card(ui, t, 18, |ui| {
-            ui.label(heading("Mining", 19., t.ink));
-            if let Some(run) = &self.mining_form.candidate {
-                ui.label(format!(
-                    "{} of {} blocks accepted",
-                    run.job.completed(),
-                    run.count
-                ));
-                if action(
-                    ui,
-                    t,
-                    if run.job.stopping() {
-                        "Stopping…"
-                    } else {
-                        "Stop mining"
-                    },
-                    None,
-                    false,
-                    vec2(115., 40.),
-                )
-                .clicked()
-                {
-                    run.job.stop();
-                }
-            } else if local && self.node["state"] == "connected" {
-                if action(ui, t, "Configure mining", None, false, vec2(136., 40.)).clicked() {
-                    self.mining_form.address.zeroize();
-                    self.mining_form.count = "1".into();
-                    self.operator_dialog = Some(OperatorDialog::Mine);
-                }
-            } else {
-                ui.label(RichText::new("Connect a running local node to mine.").color(t.quiet));
-            }
-        });
+    }
+
+    fn start_mining(&mut self) {
+        let Ok(count) = self.mining_form.count.trim().parse::<u32>() else {
+            self.fail("mining-block-count");
+            return;
+        };
+        if !(1..=mining::MAX_BLOCKS).contains(&count) {
+            self.fail("mining-block-count");
+            return;
+        }
+        let job = Arc::new(mining::Job::default());
+        let (out, finished) = mpsc::sync_channel(1);
+        self.send(
+            "start-mining",
+            Command::Mine(
+                job.clone(),
+                self.mining_form.address.trim().into(),
+                count,
+                self.mining_form.engine,
+                out,
+            ),
+        );
+        if self.busy == Some("start-mining") {
+            self.mining_form.candidate = Some(MiningRun {
+                job,
+                finished,
+                count,
+                started: Instant::now(),
+            });
+        }
     }
 
     pub(super) fn operator_windows(&mut self, ctx: &egui::Context, t: Theme) {
@@ -330,23 +508,77 @@ impl Wallet {
             let mut launch = None;
             let window = style::dialog(ctx, t, "launch-local-node", 490., |ui| {
                 ui.label(heading(
-                    format!("Launch a {} node", network_name(&self.network)),
+                    if form.existing {
+                        "Start saved node"
+                    } else {
+                        "Create a node"
+                    },
                     21.,
                     t.ink,
                 ));
                 ui.add_enabled_ui(!starting, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        for network in ["mainnet", "testnet", "regtest"] {
+                            if action(
+                                ui,
+                                t,
+                                network_name(network),
+                                None,
+                                form.network == network,
+                                vec2(86., 36.),
+                            )
+                            .clicked()
+                                && !form.existing
+                                && form.network != network
+                            {
+                                let old = NodeOptions::new(&self.root, &form.network);
+                                let new = NodeOptions::new(&self.root, network);
+                                if form.directory == old.directory {
+                                    form.directory = new.directory;
+                                }
+                                if form.port == old.port {
+                                    form.port = new.port;
+                                }
+                                if form.allow_local == old.allow_local {
+                                    form.allow_local = new.allow_local;
+                                }
+                                form.network = network.into();
+                            }
+                        }
+                    });
                     Self::edit(ui, t, "Node name", "Local node", &mut form.name, false);
                     ui.label(
                         RichText::new(form.directory.to_string_lossy())
                             .color(t.quiet)
                             .small(),
                     );
-                    if action(ui, t, "Choose data folder", None, false, vec2(150., 36.)).clicked()
+                    if !form.existing
+                        && action(
+                            ui,
+                            t,
+                            "Choose data folder",
+                            Some(Icon::Folder),
+                            false,
+                            vec2(150., 36.),
+                        )
+                        .clicked()
                         && let Some(path) = rfd::FileDialog::new().pick_folder()
                     {
                         form.directory = path;
                     }
-                    style::toggle(ui, t, &mut form.phone, "Enable phone pairing");
+                    ui.label(
+                        RichText::new("Phone pairing is available after the node starts.")
+                            .color(t.quiet),
+                    );
+                    Self::edit(
+                        ui,
+                        t,
+                        "Bootstrap peers",
+                        "host:port separated by spaces",
+                        &mut form.peers,
+                        true,
+                    );
+                    style::toggle(ui, t, &mut form.allow_local, "Allow local peers");
                     if action(
                         ui,
                         t,
@@ -381,15 +613,6 @@ impl Wallet {
                             &mut form.rpc_port,
                             false,
                         );
-                        Self::edit(
-                            ui,
-                            t,
-                            "Bootstrap peers",
-                            "host:port separated by spaces",
-                            &mut form.peers,
-                            true,
-                        );
-                        style::toggle(ui, t, &mut form.allow_local, "Allow local peers");
                         style::toggle(
                             ui,
                             t,
@@ -412,24 +635,22 @@ impl Wallet {
                             &mut form.disk,
                             false,
                         );
-                        if form.phone {
-                            Self::edit(
-                                ui,
-                                t,
-                                "Phone listener",
-                                "Blank selects a local IP and prefers port 39491",
-                                &mut form.phone_bind,
-                                false,
-                            );
-                            Self::edit(
-                                ui,
-                                t,
-                                "Phone endpoint",
-                                "Blank uses the listener address",
-                                &mut form.phone_advertise,
-                                false,
-                            );
-                        }
+                        Self::edit(
+                            ui,
+                            t,
+                            "Phone listener",
+                            "Blank selects a local IP and prefers port 39491",
+                            &mut form.phone_bind,
+                            false,
+                        );
+                        Self::edit(
+                            ui,
+                            t,
+                            "Phone endpoint",
+                            "Blank uses the listener address",
+                            &mut form.phone_advertise,
+                            false,
+                        );
                     }
                 });
                 if ui
@@ -439,8 +660,10 @@ impl Wallet {
                             t,
                             if starting {
                                 "Starting node…"
-                            } else {
+                            } else if form.existing {
                                 "Start node"
+                            } else {
+                                "Create and start"
                             },
                             None,
                             true,
@@ -450,7 +673,7 @@ impl Wallet {
                     .inner
                     .clicked()
                 {
-                    launch = Some(form.launch(&self.network));
+                    launch = Some(form.launch());
                 }
                 action(ui, t, "Cancel", None, false, vec2(94., 36.)).clicked()
             });
@@ -462,124 +685,70 @@ impl Wallet {
             }
             return;
         }
-        let Some(dialog) = self.operator_dialog else {
+        let Some(dialog) = self.operator_dialog.clone() else {
             return;
         };
-        let mut submitted = false;
         let window = style::dialog(ctx, t, "node-action", 405., |ui| {
-            if dialog == OperatorDialog::Stop {
-                ui.label(heading("Stop local node?", 21., t.ink));
-                ui.label("This stops the selected node and disconnects its paired phones.");
+            ui.label(heading(
+                if dialog.remove {
+                    "Remove saved node?"
+                } else {
+                    "Stop node?"
+                },
+                21.,
+                t.ink,
+            ));
+            ui.label(&dialog.name);
+            if dialog.remove {
+                ui.label("Cairn waits for the node to shut down before removing it from the list. The chain data stays in its folder.");
             } else {
-                ui.label(heading(
-                    format!("Mine on {}", network_name(&self.network)),
-                    21.,
-                    t.ink,
-                ));
-                ui.horizontal(|ui| {
-                    for engine in [mining::Engine::Cpu, mining::Engine::Gpu] {
-                        if action(
-                            ui,
-                            t,
-                            engine.label(),
-                            None,
-                            self.mining_form.engine == engine,
-                            vec2(90., 36.),
-                        )
-                        .clicked()
-                        {
-                            self.mining_form.engine = engine;
-                        }
-                    }
-                });
-                Self::edit(
-                    ui,
-                    t,
-                    "Reward address",
-                    "Paste a CRN address for this network",
-                    &mut self.mining_form.address,
-                    true,
-                );
-                if !self.locked()
-                    && !str_field(&self.profile, "address").is_empty()
-                    && action(ui, t, "Use wallet address", None, false, vec2(134., 36.)).clicked()
-                {
-                    self.mining_form.address = str_field(&self.profile, "address").into();
-                }
-                Self::edit(
-                    ui,
-                    t,
-                    "Blocks per job",
-                    "1 to 100",
-                    &mut self.mining_form.count,
-                    false,
+                ui.label(
+                    "The node disconnects its peers and paired phones, then closes its database.",
                 );
             }
-            submitted = ui
+            let confirm = ui
                 .add_enabled_ui(self.busy.is_none(), |ui| {
                     action(
                         ui,
                         t,
-                        if dialog == OperatorDialog::Stop {
-                            "Stop node"
+                        if dialog.remove {
+                            "Stop and remove"
                         } else {
-                            "Start mining"
+                            "Stop node"
                         },
                         None,
                         true,
-                        vec2(140., 42.),
+                        vec2(148., 42.),
                     )
                 })
                 .inner
                 .clicked();
-            action(ui, t, "Cancel", None, false, vec2(94., 36.)).clicked()
+            let cancel = action(ui, t, "Cancel", None, false, vec2(94., 36.)).clicked();
+            (confirm, cancel)
         });
-        if window.inner || window.should_close() {
-            self.operator_dialog = None;
-        }
-        if !submitted {
-            return;
-        }
-        if dialog == OperatorDialog::Stop {
-            if let Some(run) = &self.mining_form.candidate {
+        if window.inner.0 {
+            if self.active_node().is_some_and(|row| row["id"] == dialog.id)
+                && let Some(run) = &self.mining_form.candidate
+            {
                 run.job.stop();
             }
-            self.send("shutdown-local-node", Command::StopNode);
-        } else {
-            let Ok(count) = self.mining_form.count.trim().parse::<u32>() else {
-                self.notice("Enter a block count between 1 and 100.".into(), true);
-                return;
-            };
-            if !(1..=mining::MAX_BLOCKS).contains(&count) {
-                self.notice("Enter a block count between 1 and 100.".into(), true);
-                return;
+            if dialog.remove {
+                self.call("remove-node", json!({"op":"remove-node","id":dialog.id}));
+            } else {
+                self.send("shutdown-local-node", Command::StopNode(dialog.id));
             }
-            let job = Arc::new(mining::Job::default());
-            let (out, finished) = mpsc::sync_channel(1);
-            self.send(
-                "start-mining",
-                Command::Mine(
-                    job.clone(),
-                    self.mining_form.address.trim().into(),
-                    count,
-                    self.mining_form.engine,
-                    out,
-                ),
-            );
-            self.mining_form.candidate = Some(MiningRun {
-                job,
-                finished,
-                count,
-            });
+            self.operator_dialog = None;
+        } else if window.inner.1 || window.should_close() {
+            self.operator_dialog = None;
         }
-        self.operator_dialog = None;
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum OperatorDialog {
-    Stop,
-    Mine,
+#[derive(Clone)]
+pub(super) struct OperatorDialog {
+    pub id: String,
+    pub name: String,
+    pub remove: bool,
 }
 
 #[cfg(test)]
@@ -598,10 +767,15 @@ mod tests {
         let mut config = NodeOptions::new(&root, "regtest");
         config.port = "0".into();
         config.phone_bind = "127.0.0.1:0".into();
-        let launch = config.launch("regtest");
+        let launch = config.launch();
         launch.run_with(Path::new(&cli))?;
         let endpoint = Endpoint::for_profile(&launch.directory, net)?;
         let result = (|| -> RunResult<()> {
+            launch.save_settings()?;
+            let saved = NodeOptions::saved(&launch.name, launch.directory.clone(), "regtest")?;
+            assert!(saved.existing);
+            assert_eq!(saved.port, "0");
+            assert!(saved.launch().args.iter().any(|arg| arg == "--wallet-bind"));
             let invite = endpoint.call("phone-invite", json!({}))?;
             let code = str_field(&invite, "invitation");
             let image = qr::encode(code)?;
@@ -612,12 +786,30 @@ mod tests {
             let job = mining::Job::default();
             job.run(&endpoint, net, &address, 2, mining::Engine::Cpu)?;
             assert_eq!(job.completed(), 2);
+            assert!(job.attempts() >= 2);
             assert_eq!(phone.call("status", json!({}))?["height"], 2);
+            let mut workspace = cairn_rust::wallet_client::Workspace::open(&root, "regtest", true)?;
+            let view = workspace.attach_local("Regtest lifecycle", &launch.directory)?;
+            let id = view["nodes"][0]["id"].as_str().ok_or("node-selection")?;
+            assert_eq!(workspace.saved_local_states()[id], "running");
+            workspace.stop_local_node(id)?;
+            assert_eq!(workspace.saved_local_states()[id], "stopped");
+            saved.launch().run_with(Path::new(&cli))?;
+            assert_eq!(workspace.saved_local_states()[id], "running");
+            let result = workspace.execute(json!({"op":"remove-node","id":id}), &[])?;
+            assert_eq!(result["nodes"], json!([]));
             Ok(())
         })();
-        let shutdown = endpoint.call("shutdown", json!({}));
+        let shutdown = cairn_rust::rpc::stop_profile(&launch.directory, net);
         result?;
-        shutdown?;
+        drop(shutdown?);
+        let store = cairn_rust::store::Store::open(
+            &launch.directory,
+            net,
+            None,
+            cairn_rust::store::DEFAULT_DISK,
+        )?;
+        assert_eq!(store.status()?["height"], 2);
         Ok(())
     }
 }

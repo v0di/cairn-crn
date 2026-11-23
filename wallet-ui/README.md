@@ -1,6 +1,6 @@
-# CAIRN Wallet 0.6.4 interface
+# CAIRN Wallet 0.6.5 interface
 
-This folder contains the desktop and Android interfaces used by the Wallet 0.6.4 package. Both use the existing Rust wallet and node implementation. An iOS build of this interface is outstanding.
+This folder contains the desktop and Android interfaces used by the Wallet 0.6.5 package. Both use the existing Rust wallet and node implementation. An iOS build of this interface is outstanding.
 
 ## Windows
 
@@ -13,9 +13,11 @@ cargo run --locked --release --manifest-path wallet-ui/desktop/Cargo.toml
 
 Use `-- --data-dir "C:\path\to\an\isolated\profile"` for a separate profile. The normal launch uses the existing encrypted wallet data location.
 
-To launch a node from a source build, place the matching `cairn-rust` executable beside `cairn-wallet-desktop`. The wallet's **Network** page starts it as a separate process and waits for its authenticated local API. The process stays running when the wallet closes. **Stop local node** requests shutdown. The default peer listener binds to loopback. Phone access is selected by default and prefers the local IPv4 interface and port 39491, with a free port if 39491 is occupied. The advanced form accepts an explicit phone listener and advertised endpoint.
+To launch a node from a source build, place the matching `cairn-rust` executable beside `cairn-wallet-desktop`. In **Network**, choose **Create node**, select the chain and an empty data folder, and set peer, storage, and phone endpoint options as needed. **Choose local profile** attaches a running node on the selected chain. **Configure and start** starts a saved profile and restores the settings from its previous desktop launch. For a profile first started outside this release, review the defaults and use the storage settings originally used to open that database.
 
-**Configure mining** accepts a reward address for the selected network and up to 100 blocks in each cancellable job. Both CPU and GPU use the same authenticated local API. The miner sends candidates to the full node for validation.
+The node process stays running when the wallet closes. **Stop** issues authenticated shutdown and waits for the database lease. **Remove** also waits before removing the entry. Chain files remain in their data folder. The default peer listener binds to loopback. Each desktop-created node starts a phone listener that prefers a local IPv4 address and port 39491. Advanced settings can specify a listener and advertised address. **Pair my phone** generates the QR for Android. Desktop wallet connections use local profiles.
+
+The **Mining** page uses the selected running local node. Choose CPU or GPU, supply a reward address for its network, and select up to 100 blocks per job. The page shows accepted blocks and average hash rate and lets you cancel. The miner obtains fresh work when a batch finds no solution or the node selects another chain.
 
 ## Android
 
@@ -42,13 +44,13 @@ The desktop fixture uses the app's own renderer. Normal builds omit the fixture 
 cargo run --release --locked --features visual-fixtures --manifest-path wallet-ui/desktop/Cargo.toml -- --fixture overview light 1440 900 overview-light.png
 ```
 
-Use `overview`, `review`, `locked`, `password`, `network`, `pairing`, `wallets`, `transaction`, `launch`, or `settings` as the desktop screen. Choose `light` or `dark`. The Android preview uses `home`, `review`, `locked`, or `password` as the `screen` extra. Set the `theme` extra to `light` or `dark`. Its optional integer `width` extra limits the layout width in dp.
+Use `overview`, `mining`, `review`, `locked`, `password`, `network`, `pairing`, `wallets`, `transaction`, `launch`, or `settings` as the desktop screen. Choose `light` or `dark`. The Android preview uses `home`, `review`, `locked`, or `password` as the `screen` extra. Set the `theme` extra to `light` or `dark`. Its optional integer `width` extra limits the layout width in dp.
 
 See [DESIGN.md](DESIGN.md) for the visual system and [asset notices](assets/NOTICES.md) for the official mountain and fonts.
 
 ## Connecting to Testnet
 
-Selecting Testnet opens its own wallet and saved nodes. Desktop users can select the data folder of an existing Testnet node. Start that node if it is stopped, then select **Reconnect** to refresh immediately. Android uses a Testnet wallet pairing invitation. A Testnet P2P address can connect full nodes, while wallet access uses the authenticated pairing service.
+Selecting Testnet opens its own wallet and saved nodes. Desktop users can select the data folder of an existing Testnet node. Start that node if it is stopped, then select **Reconnect** to refresh immediately. Android uses a Testnet wallet pairing invitation. For desktop sync, enter a reachable Testnet P2P endpoint in the node's bootstrap peers. Enable **Allow local peers** when using LAN or loopback peers. A running node with zero peers can serve its local chain while awaiting peers.
 
 ## Packaging
 

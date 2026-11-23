@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![cfg_attr(all(target_os = "windows", not(test)), windows_subsystem = "windows")]
 
 mod dialogs;
 #[path = "../../../desktop-shared/mining.rs"]
@@ -30,38 +31,46 @@ enum Page {
     Activity,
     Wallets,
     Network,
+    Mining,
     Settings,
     Details,
     Review,
     Authorize,
     Result,
     Receive,
-    Scan,
 }
 
 impl Page {
+    fn wallet_required(self) -> bool {
+        !matches!(
+            self,
+            Self::Wallets | Self::Network | Self::Mining | Self::Settings
+        )
+    }
+
     fn name(self) -> &'static str {
         match self {
             Self::Overview => "Overview",
             Self::Activity => "Activity",
             Self::Wallets => "Wallets",
             Self::Network => "Network",
+            Self::Mining => "Mining",
             Self::Settings => "Settings",
             Self::Details => "Send CRN",
             Self::Review => "Review payment",
             Self::Authorize => "Authorize payment",
             Self::Result => "Payment status",
             Self::Receive => "Receive CRN",
-            Self::Scan => "Read a QR code",
         }
     }
 }
 
-const NAVIGATION: [(Page, Icon); 5] = [
+const NAVIGATION: [(Page, Icon); 6] = [
     (Page::Overview, Icon::Dashboard),
     (Page::Activity, Icon::Activity),
     (Page::Wallets, Icon::Wallet),
     (Page::Network, Icon::Network),
+    (Page::Mining, Icon::Cpu),
     (Page::Settings, Icon::Settings),
 ];
 
@@ -93,6 +102,7 @@ struct Wallet {
     balance: Value,
     activity: Value,
     node: Value,
+    saved_nodes: Value,
     reviewed: Value,
     page: Page,
     hidden: bool,
@@ -160,6 +170,7 @@ impl Wallet {
             balance: Value::Null,
             activity: Value::Null,
             node: Value::Null,
+            saved_nodes: Value::Null,
             reviewed: Value::Null,
             page: Page::Overview,
             hidden: false,
@@ -278,7 +289,10 @@ impl Wallet {
                         self.feedback("Wallet unlocked");
                         self.next_refresh = Instant::now();
                     }
-                    "node-status" | "reconnect" => update_node(&mut self.node, value),
+                    "node-status" | "reconnect" => {
+                        self.saved_nodes = value["savedStates"].clone();
+                        update_node(&mut self.node, value);
+                    }
                     "issue-invitation" => {
                         if self.pairing
                             && let Some(image) = reply.qr
@@ -446,7 +460,6 @@ impl Wallet {
                     Page::Review => "Review",
                     Page::Authorize => "Authorize",
                     Page::Result => "Payment",
-                    Page::Scan => "Scan",
                     Page::Receive => "Receive",
                     _ => self.page.name(),
                 }
@@ -473,7 +486,11 @@ impl Wallet {
                         self.toolbar_icon(
                             ui,
                             theme,
-                            Icon::Lock,
+                            if self.locked() {
+                                Icon::Lock
+                            } else {
+                                Icon::LockOpen
+                            },
                             if self.locked() {
                                 "Unlock wallet"
                             } else {
@@ -644,7 +661,6 @@ impl Wallet {
             for (page, name, glyph) in [
                 (Page::Details, "Send", Icon::Send),
                 (Page::Receive, "Receive", Icon::Receive),
-                (Page::Scan, "Scan", Icon::Scan),
             ] {
                 if action(
                     ui,
@@ -666,7 +682,7 @@ impl Wallet {
         self.profile["nodes"]
             .as_array()?
             .iter()
-            .find(|row| row["active"] == true)
+            .find(|row| row["active"] == true && row["local"] == true)
     }
 
     fn connection(&mut self, ui: &mut Ui, theme: Theme) {
@@ -1223,32 +1239,14 @@ impl Wallet {
             }
             return;
         }
-        if self.locked()
-            && !matches!(
-                self.page,
-                Page::Wallets | Page::Network | Page::Settings | Page::Scan
-            )
-        {
-            ui.vertical_centered(|ui| {
-                ui.add_space(40.);
-                ui.label(heading("Wallet locked", 24., theme.ink));
-                if action(
-                    ui,
-                    theme,
-                    "Unlock wallet",
-                    Some(Icon::Lock),
-                    true,
-                    vec2(144., 42.),
-                )
-                .clicked()
-                {
-                    self.open_auth(AuthDialog::Unlock);
-                }
-            });
+        if self.locked() && self.page.wallet_required() {
+            if self.auth.is_none() {
+                self.open_auth(AuthDialog::Unlock);
+            }
             return;
         }
         if self.profile["hasWallet"] != true
-            && !matches!(self.page, Page::Network | Page::Settings | Page::Scan)
+            && !matches!(self.page, Page::Network | Page::Mining | Page::Settings)
         {
             self.setup(ui, theme);
             return;
@@ -1258,13 +1256,13 @@ impl Wallet {
             Page::Activity => self.history(ui, theme, false),
             Page::Review => self.review(ui, theme),
             Page::Network => self.nodes(ui, theme),
+            Page::Mining => self.mining_page(ui, theme),
             Page::Wallets => self.wallet_management(ui, theme),
             Page::Settings => self.settings(ui, theme),
             Page::Details => self.send_details(ui, theme),
             Page::Authorize => self.confirm_send(ui, theme),
             Page::Result => self.result(ui, theme),
             Page::Receive => self.receive(ui, theme),
-            Page::Scan => self.scanning(ui, theme),
         }
     }
 }
@@ -1337,6 +1335,16 @@ fn public_error(code: &str) -> &str {
         "local-pairing-required" | "phone-listener-disabled" => {
             "Launch or select a local node with phone pairing enabled."
         }
+        "node-folder-not-empty" => {
+            "Choose an empty folder to create a node, or start an existing saved profile."
+        }
+        "node-shutdown-timeout" => {
+            "The node has not released its database. Its saved profile is still available."
+        }
+        "node-start-registration" => {
+            "The node stopped because Cairn could not save its profile or settings."
+        }
+        "mining-block-count" => "Enter a block count between 1 and 100.",
         "node-launch-profile" => "Enter a node name and choose an absolute data folder.",
         "node-launch-binary" => "Place cairn-rust beside the desktop wallet executable.",
         "node-already-running" => {
@@ -1433,6 +1441,11 @@ impl Wallet {
         });
         app.balance = json!({"spendable":"42507318649275","confirmed":"42791818649275","unconfirmed":"286501000000","immature":"5000000000","reserved":"75000000000"});
         app.node = json!({"state":"connected","chain":{"height":1248460,"bytes":2341580,"connections":5,"nextBlockWork":"256"},"lastContact":cairn_rust::now()-180});
+        app.saved_nodes = json!({"fixture-node":"running","fixture-stopped":"stopped"});
+        app.profile["nodes"] = json!([
+            {"id":"fixture-node","active":true,"local":true,"name":"Harbor Test Node"},
+            {"id":"fixture-stopped","active":false,"local":true,"name":"Backup Test Node"}
+        ]);
         app.contact = Some(cairn_rust::now() - 180);
         app.activity = json!({"entries":[
             {"time":1795342080u64,"net":"185000000000","status":"pending","confirmations":0,
@@ -1448,6 +1461,7 @@ impl Wallet {
             "transaction" => Page::Activity,
             "network" | "pairing" | "launch" => Page::Network,
             "wallets" => Page::Wallets,
+            "mining" => Page::Mining,
             "settings" => Page::Settings,
             _ => Page::Overview,
         };

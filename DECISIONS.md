@@ -51,3 +51,9 @@ The desktop lists wallet sections in a left sidebar and keeps the account overvi
 - Keep payments and node selection outside the view layer. Require the password at signing, hold a single review, and store the transaction intent and a submission marker before contacting the node. Uncertain results can be checked and retried with the same transaction.
 - Date history using the active block header timestamp when supplied by the node. Older nodes show block height. Show real confirmation data from the current chain and use the transaction ID when the input and output addresses are unavailable.
 - Stage legacy and workspace binaries side by side during validation. The iOS archive is source, and the Android debug APK is only suitable for matching development signing.
+
+## Wallet 0.6.5 node lifecycle
+
+Desktop wallet connections use local profiles. The desk app can still issue an authenticated Android pairing invitation through the selected local node. Creating a node requires an empty folder and gives it an explicit network. The desktop launch settings live in a versioned local JSON file beside the chain database. Imported profiles can be started with reviewed settings. Removal drops the wallet's saved entry. The profile's chain data is retained.
+
+Shutdown goes through the authenticated local endpoint and waits for the exclusive storage lease. The wallet keeps the lease while it removes the saved entry from its workspace. A timeout leaves the entry available for inspection and retry. Mining retries with a fresh template after a bounded nonce batch or a competing tip and stays cancellable between batches.
