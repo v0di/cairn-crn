@@ -506,12 +506,33 @@ impl Wallet {
                     _ if self.active_node().is_some() => ("Checking", theme.amber),
                     _ => ("No node", theme.quiet),
                 };
-                ui.vertical(|ui| {
-                    ui.set_min_width(85.);
-                    ui.spacing_mut().item_spacing.y = 2.;
-                    ui.label(heading(network_name(&self.network), 12., theme.ink));
-                    style::signal(ui, theme, status, color, 11.);
+                let (bounds, info) = ui.allocate_exact_size(vec2(87., 37.), egui::Sense::hover());
+                let network = network_name(&self.network);
+                info.widget_info(|| {
+                    egui::WidgetInfo::labeled(
+                        egui::Role::Label,
+                        true,
+                        format!("{network}, {status}"),
+                    )
                 });
+                let left = bounds.left() + 4.;
+                let middle = bounds.center().y;
+                ui.painter().text(
+                    pos2(left, middle - 7.),
+                    egui::Align2::LEFT_CENTER,
+                    network,
+                    FontId::new(12., egui::FontFamily::Name("heading".into())),
+                    theme.ink,
+                );
+                ui.painter()
+                    .circle_filled(pos2(left + 3.2, middle + 8.), 3.2, color);
+                ui.painter().text(
+                    pos2(left + 12., middle + 8.),
+                    egui::Align2::LEFT_CENTER,
+                    status,
+                    FontId::proportional(11.),
+                    theme.ink,
+                );
                 let name = str_field(&self.profile, "name").to_owned();
                 let wallet = if compact {
                     self.toolbar_icon(ui, theme, Icon::Wallet, "Choose wallet")
