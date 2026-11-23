@@ -837,6 +837,43 @@ mod tests {
                     .ok_or("peer-port-missing")?;
                 assert!(peer_ports.insert(peer_port));
             }
+            assert!(
+                model::perform(
+                    &root,
+                    &mut active,
+                    Command::UseNode("missing".into(), "mainnet".into())
+                )
+                .is_err()
+            );
+            let workspace = active.as_ref().ok_or("workspace-missing")?;
+            assert_eq!(workspace.network().name(), "testnet");
+            let catalog = workspace.local_node_catalog();
+            for network in ["mainnet", "regtest"] {
+                let row = catalog["nodes"]
+                    .as_array()
+                    .ok_or("catalog-missing")?
+                    .iter()
+                    .find(|row| row["network"] == network)
+                    .ok_or("node-missing")?;
+                let id = str_field(row, "id");
+                let view = model::perform(
+                    &root,
+                    &mut active,
+                    Command::UseNode(id.into(), network.into()),
+                )?;
+                assert_eq!(view["network"], network);
+                let nodes = view["savedCatalog"]["nodes"]
+                    .as_array()
+                    .ok_or("catalog-missing")?;
+                assert!(nodes.iter().all(|node| node["state"] == "running"));
+                assert_eq!(
+                    nodes.iter().filter(|node| node["active"] == true).count(),
+                    1
+                );
+                assert!(nodes.iter().any(|node| node["network"] == network
+                    && node["id"] == id
+                    && node["active"] == true));
+            }
             Ok(())
         })();
         let shutdowns = profiles

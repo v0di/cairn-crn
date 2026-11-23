@@ -1,6 +1,6 @@
-# CAIRN Wallet 0.6.6 interface
+# CAIRN Wallet 0.6.7 interface
 
-The Wallet 0.6.6 package contains the Windows 0.6.6 wallet and Android 0.6.5. Both use the existing Rust wallet and node implementation. An iOS build of this interface is outstanding.
+The Wallet 0.6.7 package contains the Windows 0.6.7 wallet and Android 0.6.5. Both use the existing Rust wallet and node implementation. An iOS build of this interface is outstanding.
 
 ## Windows
 
@@ -13,7 +13,7 @@ cargo run --locked --release --manifest-path wallet-ui/desktop/Cargo.toml
 
 Use `-- --data-dir "C:\path\to\an\isolated\profile"` for a separate profile. The normal launch uses the existing encrypted wallet data location.
 
-To launch a node from a source build, place the matching `cairn-rust` executable beside `cairn-wallet-desktop`. In **Network**, choose **Create node**, select the chain and an empty data folder, and set peer, storage, and phone endpoint options as needed. **Choose local profile** reads the network from an existing node folder and adds the profile to Saved nodes. The folder may belong to a running or stopped node. Saving leaves the current node selected and preserves both node processes. The wallet checks the node connection when you select it. **Configure and start** starts a saved profile and restores the settings from its previous desktop launch. Starting a node leaves the wallet network and selection alone. New nodes default to automatic peer and admin ports. Click a saved card for its folder, status, chain details, and the ports recorded at its last desktop launch. For a profile first started outside this release, review the defaults and use the storage settings originally used to open that database.
+To launch a node from a source build, place the matching `cairn-rust` executable beside `cairn-wallet-desktop`. In **Network**, choose **Create node**, select the chain and an empty data folder, and set peer, storage, and phone endpoint options as needed. **Choose local profile** reads the network from an existing node folder and adds the profile to Saved nodes. The folder may belong to a running or stopped node. Saving leaves the current node selected and preserves both node processes. The wallet checks the node connection when you select it. **Configure and start** starts a saved profile and restores the settings from its previous desktop launch. Starting a node leaves the wallet network and selection alone. **Use this node** connects to a running node and opens the wallet context for its chain. **Settings → Wallet network** switches the wallet when no node is running. New nodes default to automatic peer and admin ports. Click a saved card for its folder, status, chain details, and the ports recorded at its last desktop launch. For a profile first started outside this release, review the defaults and use the storage settings originally used to open that database.
 
 The node process stays running when the wallet closes. **Stop** issues authenticated shutdown and waits for the database lease. **Remove** also waits before removing the entry. Chain files remain in their data folder. The default peer listener binds to loopback. Each desktop-created node starts a phone listener that prefers a local IPv4 address and port 39491. Advanced settings can specify a listener and advertised address. **Pair my phone** generates the QR for Android. Desktop wallet connections use local profiles.
 

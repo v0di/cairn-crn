@@ -172,14 +172,23 @@ impl Wallet {
             }
             "inspect-local-node" => self.node_detail = Some(value),
             "use-node" | "remove-node" => {
+                let network = str_field(&value, "network");
+                let switched = !network.is_empty() && network != self.network;
+                if switched {
+                    self.clear_private();
+                    self.network = network.into();
+                    self.auth = None;
+                }
                 let next = value["nodes"]
                     .as_array()
                     .into_iter()
                     .flatten()
                     .find(|row| row["active"] == true);
-                if self.active_node().and_then(|row| row["id"].as_str())
-                    != next.and_then(|row| row["id"].as_str())
+                if switched
+                    || self.active_node().and_then(|row| row["id"].as_str())
+                        != next.and_then(|row| row["id"].as_str())
                 {
+                    self.cancel_mining();
                     self.forms.clear_private();
                     self.reviewed = Value::Null;
                     self.balance = Value::Null;
@@ -530,20 +539,6 @@ impl Wallet {
     pub(super) fn nodes(&mut self, ui: &mut Ui, t: Theme) {
         Self::limited(ui, 900., |ui| {
             ui.horizontal_wrapped(|ui| {
-                for network in ["mainnet", "testnet", "regtest"] {
-                    if action(
-                        ui,
-                        t,
-                        network_name(network),
-                        None,
-                        self.network == network,
-                        vec2(92., 36.),
-                    )
-                    .clicked()
-                    {
-                        self.switch(network.into());
-                    }
-                }
                 if self.active_node().is_some()
                     && action(ui, t, "Reconnect", None, false, vec2(104., 36.)).clicked()
                 {
@@ -720,12 +715,17 @@ impl Wallet {
             ui.add_enabled_ui(available, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     if state == "running" {
-                        if !active
-                            && network == self.network
-                            && action(ui, t, "Use this node", None, true, vec2(104., 35.)).clicked()
-                        {
-                            self.cancel_mining();
-                            self.call("use-node", json!({"op":"use-node","id":id}));
+                        if !active {
+                            let hint = format!(
+                                "Connect the {} wallet to this node",
+                                network_name(network)
+                            );
+                            if action(ui, t, "Use this node", None, true, vec2(104., 35.))
+                                .on_hover_text(hint)
+                                .clicked()
+                            {
+                                self.send("use-node", Command::UseNode(id.into(), network.into()));
+                            }
                         }
                         if active
                             && action(
@@ -1140,6 +1140,22 @@ impl Wallet {
 
     pub(super) fn settings(&mut self, ui: &mut Ui, t: Theme) {
         Self::limited(ui, 710., |ui| {
+            card(ui, t, 20, |ui| {
+                ui.label(heading("Wallet network", 18., t.ink));
+                let mut selected = self.network.as_str();
+                ui.add_enabled_ui(self.busy.is_none(), |ui| {
+                    egui::ComboBox::from_id_salt("wallet-network")
+                        .selected_text(network_name(selected))
+                        .show_ui(ui, |ui| {
+                            for network in ["mainnet", "testnet", "regtest"] {
+                                ui.selectable_value(&mut selected, network, network_name(network));
+                            }
+                        });
+                });
+                if selected != self.network {
+                    self.switch(selected.into());
+                }
+            });
             card(ui, t, 20, |ui| {
                 ui.label(heading("Appearance", 18., t.ink));
                 ui.horizontal_wrapped(|ui| {

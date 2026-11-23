@@ -1466,6 +1466,8 @@ impl Wallet {
         app.saved_nodes = json!({"nodes":[
             {"id":"fixture-node","name":"Harbor Test Node","network":"testnet","state":"running","active":true,
                 "bytes":2341580,"folder":"C:/CAIRN/testnet/harbor"},
+            {"id":"fixture-mainnet","name":"Mainnet relay","network":"mainnet","state":"running","active":false,
+                "bytes":5024000,"folder":"C:/CAIRN/mainnet/relay"},
             {"id":"fixture-stopped","name":"Regtest Sandbox","network":"regtest","state":"stopped","active":false,
                 "bytes":450560,"folder":"C:/CAIRN/regtest/sandbox"}
         ]});

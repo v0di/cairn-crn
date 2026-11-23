@@ -21,6 +21,7 @@ pub enum Command {
     ConfigureNode(String, String, String),
     StopNode(String, String),
     RemoveNode(String, String),
+    UseNode(String, String),
     InspectNode(String, String),
     Mine(
         std::sync::Arc<crate::mining::Job>,
@@ -146,6 +147,23 @@ pub(super) fn perform(
             })?;
             let mut profile = core.execute(json!({"op":"workspace"}), &[])?;
             profile["savedCatalog"] = core.local_node_catalog();
+            Ok(profile)
+        }
+        Command::UseNode(id, network) => {
+            let mut next = if core.network().name() == network {
+                None
+            } else {
+                let mut target = Workspace::open(path, &network, true)?;
+                target.select_local_profiles();
+                Some(target)
+            };
+            let target = next.as_mut().unwrap_or(core);
+            target.local_profile(&id)?;
+            let mut profile = target.execute(json!({"op":"use-node","id":id}), &[])?;
+            profile["savedCatalog"] = target.local_node_catalog();
+            if let Some(next) = next {
+                *active = Some(next);
+            }
             Ok(profile)
         }
         Command::InspectNode(id, network) => with_network(core, path, &network, |target| {
