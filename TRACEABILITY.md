@@ -67,3 +67,14 @@
 | Run saved nodes concurrently across networks | `wallet-ui/desktop/src/operator.rs`, `model.rs` | `starts_multiple_nodes_without_switching_the_wallet` runs three real node processes while the wallet remains on Testnet |
 | Show one saved-node list and select any running profile | `wallet-ui/desktop/src/routes.rs`, `model.rs`, `dialogs.rs` | Native 420 px and 1280 px fixtures, explicit Mainnet and Regtest selection, and a failed selection that preserves the original context |
 | Keep offline network selection and inspect saved profiles | `wallet-ui/desktop/src/routes.rs`, `dialogs.rs` | Settings and details fixtures, with local catalog persistence tests |
+
+## Wallet 0.6.8 engineering review
+
+| Requirement | Implementation | Verification |
+| --- | --- | --- |
+| Retry a payment after incorrect credentials with the same review | `src/phone_wallet.rs` | `workspace_pairs_and_authorizes_an_exact_payment_through_the_existing_gateway` reproduces the old failure, authorizes one payment on retry, and rejects duplicate authorization |
+| Drop old Android payment views on node changes and report the result of backup close | `wallet-ui/android/src/main/java/org/cairn/wallet/WalletActivity.java` | Native build, strict lint, and core context tests. Provider and physical phone interaction remain unverified |
+| Check the primary release version and maintain separate legacy metadata | `wallet-release.json`, `tools/check-wallet-release.ps1` | Positive and negative manifest checks, 0.6.8 build 24 APK metadata, and exact candidate package hashes |
+| Verify profile compatibility and operate under local load | `tools/test-profile-migration.ps1`, `tools/test-peer-churn.ps1`, `tools/demo.ps1` | Same-format replay and restore, two bounded churn runs, and two five-node payment workloads |
+
+The remaining rows and platform boundaries are in [the engineering review](ENGINEERING_REVIEW.md).

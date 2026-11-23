@@ -1,0 +1,1208 @@
+{
+  "source": "cc6fbb0e2471d2f8fffde8d89e9219f17b06e1a6",
+  "compatibilitySource": "57bc83e1f0a7a9ec055129decfc6b383c53594e5",
+  "baseline": "470072d6ad1ec7922749bd6294d258468fd49093",
+  "installedDesktopWallet": "0.6.7",
+  "baselinePayloadsVerified": 737,
+  "baselineUncommittedGitChanges": 0,
+  "testedAt": "2026-11-23T23:40:54.3075427+00:00",
+  "testCounts": {
+    "core": 26,
+    "desktopPrimary": 7,
+    "desktopOperatorAndGpu": 3,
+    "desktopCompatibility": 21,
+    "workspaceDesktop": 3,
+    "hostNativeBridge": 2,
+    "androidJvm": 2,
+    "compatibilityAndroidJvm": 5
+  },
+  "formatAndLintExitCodes": {
+    "final-core-format": 0,
+    "final-core-clippy": 0,
+    "final-core-suite": 0,
+    "final-desktop-format": 0,
+    "final-desktop-clippy": 0,
+    "final-desktop-suite": 0,
+    "final-desktop-operator-gpu": 0,
+    "desktop-fmt": 0,
+    "desktop-clippy": 0,
+    "desktop-tests": 0,
+    "clients-desktop-fmt": 0,
+    "clients-desktop-clippy": 0,
+    "clients-desktop-tests": 0,
+    "mobile-rust-fmt": 0,
+    "mobile-rust-clippy": 0,
+    "mobile-rust-tests": 0
+  },
+  "platformTooling": {
+    "parsedXml": 6,
+    "parsedPowerShell": 19,
+    "errors": []
+  },
+  "sourcePrivacy": {
+    "revision": "cc6fbb0e2471d2f8fffde8d89e9219f17b06e1a6",
+    "files": 337,
+    "matchedFiles": []
+  },
+  "runtimeSourceBinding": {
+    "packageSource": "cc6fbb0e2471d2f8fffde8d89e9219f17b06e1a6",
+    "runtimeSourceFilesCompared": 62,
+    "differences": 0
+  },
+  "disposableNodeCleanup": {
+    "reviewOwnedLeftoverNodes": 0,
+    "stoppedByAuthenticatedShutdown": 0
+  },
+  "releaseMetadata": {
+    "matchingMetadataAccepted": true,
+    "mismatchedAndroidBuildRejected": true
+  },
+  "queuesAndIdleResources": {
+    "network": "regtest",
+    "loopbackOnly": true,
+    "stalledConnectionsAttempted": 40,
+    "stalledConnectionsOpened": 40,
+    "connectionsCompleted": 1500,
+    "churnConnectionTimeouts": 0,
+    "sampledPrivateBytes": [
+      1249280,
+      1249280,
+      1249280,
+      1249280,
+      1191936,
+      1191936,
+      1191936,
+      1191936,
+      1191936,
+      1191936,
+      1191936,
+      1191936,
+      1191936,
+      1191936,
+      1191936
+    ],
+    "privateBytesAfterIdle": 1191936,
+    "sampledHandles": [
+      104,
+      104,
+      104,
+      104,
+      104,
+      104,
+      104,
+      104,
+      104,
+      104,
+      104,
+      104,
+      104,
+      104,
+      104
+    ],
+    "handlesAfterIdle": 104,
+    "sampledThreads": [
+      4,
+      4,
+      4,
+      4,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2
+    ],
+    "threadsAfterIdle": 2,
+    "elapsedSeconds": 82.83,
+    "tipUnchanged": true,
+    "orderlyShutdown": true,
+    "replayVerified": true
+  },
+  "baselineChurnRerun": {
+    "network": "regtest",
+    "loopbackOnly": true,
+    "stalledConnectionsAttempted": 40,
+    "stalledConnectionsOpened": 40,
+    "connectionsCompleted": 1500,
+    "churnConnectionTimeouts": 0,
+    "sampledPrivateBytes": [
+      1310720,
+      1310720,
+      1306624,
+      1302528,
+      1302528,
+      1302528,
+      1302528,
+      1212416,
+      1245184,
+      1241088,
+      1245184,
+      1269760,
+      1323008,
+      1212416,
+      1216512
+    ],
+    "privateBytesAfterIdle": 1216512,
+    "sampledHandles": [
+      106,
+      106,
+      106,
+      104,
+      104,
+      104,
+      104,
+      105,
+      107,
+      107,
+      106,
+      108,
+      112,
+      104,
+      104
+    ],
+    "handlesAfterIdle": 104,
+    "sampledThreads": [
+      6,
+      6,
+      6,
+      5,
+      5,
+      5,
+      5,
+      2,
+      3,
+      3,
+      3,
+      4,
+      6,
+      2,
+      2
+    ],
+    "threadsAfterIdle": 2,
+    "elapsedSeconds": 61.6,
+    "tipUnchanged": true,
+    "orderlyShutdown": true,
+    "replayVerified": true
+  },
+  "previousProfileAndBackup": {
+    "blocks": 5,
+    "verified": true,
+    "legacyProfileReadProtected": false,
+    "existingProfileReplayed": true,
+    "walletAddressMatches": true,
+    "confirmedHistory": 4,
+    "spendableGrains": "10000000000",
+    "cliInvitation": true
+  },
+  "threeChainChecks": [
+    {
+      "network": "regtest",
+      "genesis": "09658fb01b4949f8a2c6e799689fc683efaebc3610691a4fd6d8d54648b47b95",
+      "height": 1,
+      "firstBlockTarget": "0fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "firstBlockWork": "16",
+      "mineCommandMs": 518,
+      "subsidyGrains": "5000000000",
+      "crossNetworkRejected": true,
+      "replayed": true,
+      "followerSyncMs": 1852,
+      "followerReplayed": true
+    },
+    {
+      "network": "testnet",
+      "genesis": "00afc1a8f2108d8f4c79755431c1b6402eaba1fc3743d43641a5edcca760ac11",
+      "height": 1,
+      "firstBlockTarget": "00ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "firstBlockWork": "256",
+      "mineCommandMs": 707,
+      "subsidyGrains": "5000000000",
+      "crossNetworkRejected": true,
+      "replayed": true,
+      "followerSyncMs": 804,
+      "followerReplayed": true
+    },
+    {
+      "network": "mainnet",
+      "genesis": "0000bf2bdfb22079b98210c03a4f09df14a5cf43e2c00a88b2e1869cf53c46a6",
+      "height": 1,
+      "firstBlockTarget": "0000ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "firstBlockWork": "65536",
+      "mineCommandMs": 345,
+      "subsidyGrains": "5000000000",
+      "crossNetworkRejected": true,
+      "replayed": true,
+      "followerSyncMs": 67,
+      "followerReplayed": true
+    }
+  ],
+  "fiveNodeBaseline": {
+    "network": "regtest",
+    "nodes": 5,
+    "height": 28,
+    "tip": "5ee20f2563e99ad8722c0e3acdafd3efa4d7442d8f290c2bb104f1837d715299",
+    "transferRounds": 24,
+    "receiverSpendableGrains": "2400000000",
+    "historyEntries": 24,
+    "backupRestored": true,
+    "allProfilesReplayed": true,
+    "workloadSeconds": 548.81,
+    "peerRelayPollMs": [
+      7836.61,
+      7105.57,
+      21209.16,
+      7944.23,
+      11216.04,
+      8854.12,
+      12615.86,
+      7317.23,
+      7598.33,
+      6859.08,
+      7509.98,
+      2075.11,
+      7391.03,
+      3508.61,
+      3338.9,
+      4422.33,
+      6870.47,
+      4814.65,
+      5468.94,
+      1692.99,
+      4477.63,
+      4316.5,
+      3156.05,
+      4342.17
+    ],
+    "blockConvergencePollMs": [
+      7781.29,
+      14161.88,
+      13037.94,
+      12142.94,
+      6492.38,
+      14294.05,
+      14045.35,
+      13793.55,
+      12043.82,
+      6666.98,
+      6477.7,
+      7492.82,
+      3550.68,
+      5547.39,
+      16716.03,
+      6269.3,
+      8112.46,
+      7251.41,
+      5865.39,
+      4805.85,
+      4644.18,
+      9002.48,
+      5558.74,
+      4340.79
+    ],
+    "aggregateWorkingSetSamplesBytes": [
+      41930752,
+      41930752,
+      41955328,
+      41984000,
+      41967616,
+      42012672,
+      42082304,
+      42119168,
+      42725376,
+      42782720,
+      42893312,
+      42860544,
+      42889216,
+      43188224,
+      43331584,
+      43429888,
+      43483136,
+      43487232,
+      43446272,
+      43487232,
+      43499520,
+      43511808,
+      43638784,
+      43683840
+    ],
+    "aggregatePrivateMemorySamplesBytes": [
+      8200192,
+      8151040,
+      8175616,
+      8204288,
+      8237056,
+      8282112,
+      8331264,
+      8364032,
+      8683520,
+      8736768,
+      8851456,
+      8888320,
+      8921088,
+      9256960,
+      9269248,
+      9273344,
+      9322496,
+      9322496,
+      9281536,
+      9330688,
+      9330688,
+      9338880,
+      9478144,
+      9510912
+    ],
+    "sampledPeakAggregateWorkingSetBytes": 43683840,
+    "aggregateDatabaseBytes": 1413120.0,
+    "aggregateDatabaseGrowthBytes": 696320.0
+  },
+  "fiveNodeCandidate": {
+    "network": "regtest",
+    "nodes": 5,
+    "height": 28,
+    "tip": "30c78c2dde9711a6c368037008b588294afdf62482d82774251a65993c461eaf",
+    "transferRounds": 24,
+    "receiverSpendableGrains": "2400000000",
+    "historyEntries": 24,
+    "backupRestored": true,
+    "allProfilesReplayed": true,
+    "workloadSeconds": 549.63,
+    "peerRelayPollMs": [
+      6327.33,
+      6636.79,
+      5002.02,
+      4838.06,
+      5379.55,
+      3989.11,
+      6342.0,
+      10507.77,
+      11034.12,
+      10123.77,
+      10113.72,
+      10341.31,
+      9697.17,
+      6801.3,
+      4611.85,
+      3309.72,
+      3993.76,
+      5096.53,
+      4758.68,
+      3478.55,
+      10505.28,
+      11451.35,
+      11996.54,
+      11138.49
+    ],
+    "blockConvergencePollMs": [
+      6472.87,
+      6001.52,
+      5780.41,
+      7501.02,
+      4551.32,
+      5214.33,
+      6611.26,
+      14646.08,
+      13859.82,
+      13239.67,
+      11974.29,
+      13702.72,
+      10480.74,
+      4435.19,
+      4200.95,
+      4855.35,
+      4746.3,
+      4083.14,
+      4502.76,
+      4276.69,
+      14826.3,
+      13260.95,
+      14325.71,
+      14318.19
+    ],
+    "aggregateWorkingSetSamplesBytes": [
+      42143744,
+      41906176,
+      41955328,
+      41975808,
+      42033152,
+      42053632,
+      42119168,
+      42156032,
+      42209280,
+      42221568,
+      42250240,
+      42250240,
+      42852352,
+      43397120,
+      43749376,
+      43814912,
+      43843584,
+      43872256,
+      43843584,
+      43741184,
+      43761664,
+      43786240,
+      43823104,
+      43929600
+    ],
+    "aggregatePrivateMemorySamplesBytes": [
+      8691712,
+      8208384,
+      8253440,
+      8278016,
+      8314880,
+      8327168,
+      8372224,
+      8404992,
+      8462336,
+      8470528,
+      8499200,
+      8499200,
+      8814592,
+      9416704,
+      9687040,
+      9719808,
+      9744384,
+      9773056,
+      9711616,
+      9478144,
+      9498624,
+      9531392,
+      9568256,
+      9732096
+    ],
+    "sampledPeakAggregateWorkingSetBytes": 43929600,
+    "aggregateDatabaseBytes": 1413120.0,
+    "aggregateDatabaseGrowthBytes": 696320.0
+  },
+  "performanceHost": {
+    "cpu": "Intel(R) Core(TM) i5-8265U CPU @ 1.60GHz",
+    "logicalProcessors": 8,
+    "windows": "10.0.26200.0",
+    "rust": "1.100.0",
+    "scope": "isolated workload, Windows GNU release artifacts"
+  },
+  "blockStorage": {
+    "blocks": 500,
+    "blocksPerSecond": 9.304672193756087,
+    "databaseBytes": 1118208,
+    "elapsedMs": 53736.4444,
+    "rawBytes": 95624,
+    "reopenMs": 191.8476,
+    "scope": "single store, serial empty Regtest block construction and PoW, validation and durable commit",
+    "utxos": 500
+  },
+  "walletView": {
+    "coins": 64,
+    "historyRows": 50,
+    "network": "regtest",
+    "samplesPerMode": 100,
+    "singleRequestMedianUs": 10813,
+    "singleRequestP95Us": 11213,
+    "threeRequestMedianUs": 31604,
+    "threeRequestP95Us": 32250
+  },
+  "parserFuzz": {
+    "actualMs": 60000,
+    "blockInputs": 3293925,
+    "campaign": "seeded parser and validation mutation",
+    "invitationInputs": 3297036,
+    "statefulSpendAndFraming": false,
+    "transactionInputs": 3292678,
+    "wireInputs": 3291533
+  },
+  "fundedStateFuzz": {
+    "actualMs": 60000,
+    "blockInputs": 861582,
+    "campaign": "seeded parser and validation mutation",
+    "invitationInputs": 862843,
+    "statefulSpendAndFraming": true,
+    "transactionInputs": 862554,
+    "wireInputs": 861265
+  },
+  "visualFixtures": [
+    {
+      "screen": "overview",
+      "theme": "light",
+      "width": 1280,
+      "height": 980,
+      "captureMs": 6062,
+      "file": "overview-light-1280-980.png"
+    },
+    {
+      "screen": "overview",
+      "theme": "dark",
+      "width": 420,
+      "height": 840,
+      "captureMs": 3005,
+      "file": "overview-dark-420-840.png"
+    },
+    {
+      "screen": "locked",
+      "theme": "light",
+      "width": 420,
+      "height": 840,
+      "captureMs": 3138,
+      "file": "locked-light-420-840.png"
+    },
+    {
+      "screen": "review",
+      "theme": "dark",
+      "width": 1280,
+      "height": 960,
+      "captureMs": 3097,
+      "file": "review-dark-1280-960.png"
+    },
+    {
+      "screen": "network",
+      "theme": "dark",
+      "width": 420,
+      "height": 840,
+      "captureMs": 3387,
+      "file": "network-dark-420-840.png"
+    },
+    {
+      "screen": "mining",
+      "theme": "light",
+      "width": 1280,
+      "height": 980,
+      "captureMs": 2805,
+      "file": "mining-light-1280-980.png"
+    }
+  ],
+  "linuxArchive": {
+    "sha256": "63daf749949d5f7812170f67340fe2da4f16b71b2d85d32525dcf9a0de77cd81",
+    "guestPassed": true,
+    "diskFullTested": true
+  },
+  "android": {
+    "gradleBuildPassed": true,
+    "jvmTests": 2,
+    "artifactInspection": {
+      "artifacts": [
+        {
+          "artifact": "Cairn-Wallet-rustdev.apk",
+          "entries": 457,
+          "abis": [
+            "arm64-v8a",
+            "x86_64"
+          ],
+          "nativeLibraries": [
+            "arm64-v8a/libcairn_mobile.so",
+            "arm64-v8a/libimage_processing_util_jni.so",
+            "arm64-v8a/libsurface_util_jni.so",
+            "x86_64/libcairn_mobile.so",
+            "x86_64/libimage_processing_util_jni.so",
+            "x86_64/libsurface_util_jni.so"
+          ],
+          "sha256": "112456fe11d4843e538dadadb78441848ea1d519696cb0c01bbd9dd983e76171"
+        },
+        {
+          "artifact": "Cairn-Wallet-unsigned.aab",
+          "entries": 461,
+          "abis": [
+            "arm64-v8a",
+            "x86_64"
+          ],
+          "nativeLibraries": [
+            "arm64-v8a/libcairn_mobile.so",
+            "arm64-v8a/libimage_processing_util_jni.so",
+            "arm64-v8a/libsurface_util_jni.so",
+            "x86_64/libcairn_mobile.so",
+            "x86_64/libimage_processing_util_jni.so",
+            "x86_64/libsurface_util_jni.so"
+          ],
+          "sha256": "dee060d7cb6f1f8dd188036e101b30bef9a7d6c68dfee1c29d45720d1bee3d1b"
+        }
+      ],
+      "apkSignature": true,
+      "alignment16K": true,
+      "bundletoolValidated": true
+    },
+    "testSigning": {
+      "matchesPreviousTestSigningCertificate": true,
+      "apkSha256": "112456fe11d4843e538dadadb78441848ea1d519696cb0c01bbd9dd983e76171"
+    },
+    "exactNativeLibraries": [
+      {
+        "artifact": "CairnNativeWallet-live-debug.apk",
+        "abi": "arm64-v8a",
+        "sha256": "fd6f9a18d27d3198cd38017f727cd650272dc0d9e47e21653e3ce863028bf152",
+        "matchesBuild": true
+      },
+      {
+        "artifact": "CairnNativeWallet-live-debug.apk",
+        "abi": "x86_64",
+        "sha256": "dbe4ebf8384381097883d9a744534edb4bc20d03a8970d0735523b44a2fd5258",
+        "matchesBuild": true
+      },
+      {
+        "artifact": "CairnNativeWallet-live-release-unsigned.aab",
+        "abi": "arm64-v8a",
+        "sha256": "fd6f9a18d27d3198cd38017f727cd650272dc0d9e47e21653e3ce863028bf152",
+        "matchesBuild": true
+      },
+      {
+        "artifact": "CairnNativeWallet-live-release-unsigned.aab",
+        "abi": "x86_64",
+        "sha256": "dbe4ebf8384381097883d9a744534edb4bc20d03a8970d0735523b44a2fd5258",
+        "matchesBuild": true
+      }
+    ],
+    "freshAvd": {
+      "booted": false,
+      "elapsedSeconds": 161.85,
+      "exit": null
+    },
+    "physicalInstall": false
+  },
+  "compatibilityAndroid": {
+    "gradleBuildPassed": true,
+    "jvmTests": 5,
+    "androidTestApkBuilt": true,
+    "androidTestApkRun": false,
+    "advisoriesBefore": [
+      {
+        "name": "com.google.guava:guava",
+        "version": "33.3.1-jre",
+        "id": "GHSA-xxph-c9ww-hj94",
+        "scopes": [
+          "build"
+        ]
+      },
+      {
+        "name": "io.netty:netty-codec",
+        "version": "4.1.110.Final",
+        "id": "GHSA-3p8m-j85q-pgmj",
+        "scopes": [
+          "build"
+        ]
+      },
+      {
+        "name": "io.netty:netty-codec",
+        "version": "4.1.110.Final",
+        "id": "GHSA-558v-64gr-wgg4",
+        "scopes": [
+          "build"
+        ]
+      },
+      {
+        "name": "io.netty:netty-codec",
+        "version": "4.1.110.Final",
+        "id": "GHSA-mj4r-2hfc-f8p6",
+        "scopes": [
+          "build"
+        ]
+      },
+      {
+        "name": "io.netty:netty-codec-http",
+        "version": "4.1.110.Final",
+        "id": "GHSA-38f8-5428-x5cv",
+        "scopes": [
+          "build"
+        ]
+      },
+      {
+        "name": "io.netty:netty-codec-http",
+        "version": "4.1.110.Final",
+        "id": "GHSA-4mp9-239f-g9hg",
+        "scopes": [
+          "build"
+        ]
+      },
+      {
+        "name": "io.netty:netty-codec-http",
+        "version": "4.1.110.Final",
+        "id": "GHSA-57rv-r2g8-2cj3",
+        "scopes": [
+          "build"
+        ]
+      },
+      {
+        "name": "io.netty:netty-codec-http",
+        "version": "4.1.110.Final",
+        "id": "GHSA-6cqp-g7gg-8hr5",
+        "scopes": [
+          "build"
+        ]
+      },
+      {
+        "name": "io.netty:netty-codec-http",
+        "version": "4.1.110.Final",
+        "id": "GHSA-6jqx-86gh-f27w",
+        "scopes": [
+          "build"
+        ]
+      },
+      {
+        "name": "io.netty:netty-codec-http",
+        "version": "4.1.110.Final",
+        "id": "GHSA-84h7-rjj3-6jx4",
+        "scopes": [
+          "build"
+        ]
+      },
+      {
+        "name": "io.netty:netty-codec-http",
+        "version": "4.1.110.Final",
+        "id": "GHSA-8c42-7qj2-3j46",
+        "scopes": [
+          "build"
+        ]
+      },
+      {
+        "name": "io.netty:netty-codec-http",
+        "version": "4.1.110.Final",
+        "id": "GHSA-f6hv-jmp6-3vwv",
+        "scopes": [
+          "build"
+        ]
+      },
+      {
+        "name": "io.netty:netty-codec-http",
+        "version": "4.1.110.Final",
+        "id": "GHSA-fghv-69vj-qj49",
+        "scopes": [
+          "build"
+        ]
+      },
+      {
+        "name": "io.netty:netty-codec-http",
+        "version": "4.1.110.Final",
+        "id": "GHSA-gcjf-9mgh-3p7g",
+        "scopes": [
+          "build"
+        ]
+      },
+      {
+        "name": "io.netty:netty-codec-http",
+        "version": "4.1.110.Final",
+        "id": "GHSA-hvcg-qmg6-jm4c",
+        "scopes": [
+          "build"
+        ]
+      },
+      {
+        "name": "io.netty:netty-codec-http",
+        "version": "4.1.110.Final",
+        "id": "GHSA-jppx-w49h-x2qq",
+        "scopes": [
+          "build"
+        ]
+      },
+      {
+        "name": "io.netty:netty-codec-http",
+        "version": "4.1.110.Final",
+        "id": "GHSA-m4cv-j2px-7723",
+        "scopes": [
+          "build"
+        ]
+      },
+      {
+        "name": "io.netty:netty-codec-http",
+        "version": "4.1.110.Final",
+        "id": "GHSA-mvh2-crg5-v77c",
+        "scopes": [
+          "build"
+        ]
+      },
+      {
+        "name": "io.netty:netty-codec-http",
+        "version": "4.1.110.Final",
+        "id": "GHSA-pwqr-wmgm-9rr8",
+        "scopes": [
+          "build"
+        ]
+      },
+      {
+        "name": "io.netty:netty-codec-http",
+        "version": "4.1.110.Final",
+        "id": "GHSA-q4f6-jm68-57ww",
+        "scopes": [
+          "build"
+        ]
+      },
+      {
+        "name": "io.netty:netty-codec-http",
+        "version": "4.1.110.Final",
+        "id": "GHSA-v8h7-rr48-vmmv",
+        "scopes": [
+          "build"
+        ]
+      },
+      {
+        "name": "io.netty:netty-codec-http",
+        "version": "4.1.110.Final",
+        "id": "GHSA-xxqh-mfjm-7mv9",
+        "scopes": [
+          "build"
+        ]
+      },
+      {
+        "name": "io.netty:netty-codec-http2",
+        "version": "4.1.110.Final",
+        "id": "GHSA-563q-j3cm-6jxm",
+        "scopes": [
+          "build"
+        ]
+      },
+      {
+        "name": "io.netty:netty-codec-http2",
+        "version": "4.1.110.Final",
+        "id": "GHSA-5x3r-wrvg-rp6q",
+        "scopes": [
+          "build"
+        ]
+      },
+      {
+        "name": "io.netty:netty-codec-http2",
+        "version": "4.1.110.Final",
+        "id": "GHSA-93wv-jw9v-4972",
+        "scopes": [
+          "build"
+        ]
+      },
+      {
+        "name": "io.netty:netty-codec-http2",
+        "version": "4.1.110.Final",
+        "id": "GHSA-c2gf-v879-257j",
+        "scopes": [
+          "build"
+        ]
+      },
+      {
+        "name": "io.netty:netty-codec-http2",
+        "version": "4.1.110.Final",
+        "id": "GHSA-c69g-56f8-xwqj",
+        "scopes": [
+          "build"
+        ]
+      },
+      {
+        "name": "io.netty:netty-codec-http2",
+        "version": "4.1.110.Final",
+        "id": "GHSA-f6hv-jmp6-3vwv",
+        "scopes": [
+          "build"
+        ]
+      },
+      {
+        "name": "io.netty:netty-codec-http2",
+        "version": "4.1.110.Final",
+        "id": "GHSA-prj3-ccx8-p6x4",
+        "scopes": [
+          "build"
+        ]
+      },
+      {
+        "name": "io.netty:netty-codec-http2",
+        "version": "4.1.110.Final",
+        "id": "GHSA-w9fj-cfpg-grvv",
+        "scopes": [
+          "build"
+        ]
+      },
+      {
+        "name": "io.netty:netty-common",
+        "version": "4.1.110.Final",
+        "id": "GHSA-389x-839f-4rhx",
+        "scopes": [
+          "build"
+        ]
+      },
+      {
+        "name": "io.netty:netty-common",
+        "version": "4.1.110.Final",
+        "id": "GHSA-xq3w-v528-46rv",
+        "scopes": [
+          "build"
+        ]
+      },
+      {
+        "name": "io.netty:netty-handler",
+        "version": "4.1.110.Final",
+        "id": "GHSA-3qp7-7mw8-wx86",
+        "scopes": [
+          "build"
+        ]
+      },
+      {
+        "name": "io.netty:netty-handler",
+        "version": "4.1.110.Final",
+        "id": "GHSA-4g8c-wm8x-jfhw",
+        "scopes": [
+          "build"
+        ]
+      },
+      {
+        "name": "io.netty:netty-handler",
+        "version": "4.1.110.Final",
+        "id": "GHSA-c4c3-7fpv-j4q5",
+        "scopes": [
+          "build"
+        ]
+      },
+      {
+        "name": "io.netty:netty-handler",
+        "version": "4.1.110.Final",
+        "id": "GHSA-c653-97m9-rcg9",
+        "scopes": [
+          "build"
+        ]
+      },
+      {
+        "name": "io.netty:netty-handler",
+        "version": "4.1.110.Final",
+        "id": "GHSA-fccg-mwvh-qqg4",
+        "scopes": [
+          "build"
+        ]
+      },
+      {
+        "name": "io.netty:netty-handler",
+        "version": "4.1.110.Final",
+        "id": "GHSA-x4gw-5cx5-pgmh",
+        "scopes": [
+          "build"
+        ]
+      },
+      {
+        "name": "io.netty:netty-handler-proxy",
+        "version": "4.1.110.Final",
+        "id": "GHSA-45q3-82m4-75jr",
+        "scopes": [
+          "build"
+        ]
+      },
+      {
+        "name": "org.apache.commons:commons-compress",
+        "version": "1.21",
+        "id": "GHSA-4265-ccf5-phj5",
+        "scopes": [
+          "build"
+        ]
+      },
+      {
+        "name": "org.apache.commons:commons-compress",
+        "version": "1.21",
+        "id": "GHSA-4g9r-vxhx-9pgx",
+        "scopes": [
+          "build"
+        ]
+      },
+      {
+        "name": "org.bitbucket.b_c:jose4j",
+        "version": "0.9.5",
+        "id": "GHSA-3677-xxcr-wjqv",
+        "scopes": [
+          "build"
+        ]
+      },
+      {
+        "name": "org.bouncycastle:bcpkix-jdk18on",
+        "version": "1.79",
+        "id": "GHSA-wg6q-6289-32hp",
+        "scopes": [
+          "build"
+        ]
+      },
+      {
+        "name": "org.bouncycastle:bcprov-jdk18on",
+        "version": "1.79",
+        "id": "GHSA-574f-3g2m-x479",
+        "scopes": [
+          "build"
+        ]
+      },
+      {
+        "name": "org.bouncycastle:bcprov-jdk18on",
+        "version": "1.79",
+        "id": "GHSA-9pwp-9qqc-pr26",
+        "scopes": [
+          "build"
+        ]
+      },
+      {
+        "name": "org.bouncycastle:bcprov-jdk18on",
+        "version": "1.79",
+        "id": "GHSA-c3fc-8qff-9hwx",
+        "scopes": [
+          "build"
+        ]
+      },
+      {
+        "name": "org.bouncycastle:bcprov-jdk18on",
+        "version": "1.79",
+        "id": "GHSA-p93r-85wp-75v3",
+        "scopes": [
+          "build"
+        ]
+      },
+      {
+        "name": "org.bouncycastle:bcprov-jdk18on",
+        "version": "1.79",
+        "id": "GHSA-qp49-qgx5-5m26",
+        "scopes": [
+          "build"
+        ]
+      },
+      {
+        "name": "org.jdom:jdom2",
+        "version": "2.0.6",
+        "id": "GHSA-2363-cqg2-863c",
+        "scopes": [
+          "build"
+        ]
+      }
+    ],
+    "advisoriesAfter": [],
+    "checkedAt": "2026-11-23T20:35:07.4915789-03:00",
+    "graphRows": 205,
+    "verifiedNewArtifacts": 41
+  },
+  "dependencyAudit": [
+    {
+      "target": "candidate-osv-wallet-windows",
+      "checkedAt": "2026-11-23T19:47:55.0255246-03:00",
+      "graphRows": 240,
+      "advisories": []
+    },
+    {
+      "target": "osv-wallet-linux",
+      "checkedAt": "2026-11-23T19:33:54.2672595-03:00",
+      "graphRows": 327,
+      "advisories": [
+        {
+          "name": "zbus_names",
+          "version": "4.3.5",
+          "id": "RUSTSEC-2026-0371"
+        },
+        {
+          "name": "zvariant",
+          "version": "5.15.1",
+          "id": "RUSTSEC-2026-0370"
+        },
+        {
+          "name": "zvariant_derive",
+          "version": "5.15.1",
+          "id": "RUSTSEC-2026-0372"
+        }
+      ]
+    },
+    {
+      "target": "osv-wallet-macos",
+      "checkedAt": "2026-11-23T19:34:02.6272546-03:00",
+      "graphRows": 248,
+      "advisories": []
+    },
+    {
+      "target": "osv-core-windows",
+      "checkedAt": "2026-11-23T19:33:31.7556741-03:00",
+      "graphRows": 97,
+      "advisories": []
+    },
+    {
+      "target": "osv-core-linux",
+      "checkedAt": "2026-11-23T19:33:34.5294881-03:00",
+      "graphRows": 96,
+      "advisories": []
+    },
+    {
+      "target": "osv-bridge-android",
+      "checkedAt": "2026-11-23T19:34:06.5482532-03:00",
+      "graphRows": 111,
+      "advisories": []
+    },
+    {
+      "target": "osv-bridge-ios",
+      "checkedAt": "2026-11-23T19:34:08.1534784-03:00",
+      "graphRows": 95,
+      "advisories": []
+    },
+    {
+      "target": "osv-wallet-android",
+      "checkedAt": "2026-11-23T19:36:19.6422784-03:00",
+      "graphRows": 263,
+      "advisories": [
+        {
+          "name": "org.jetbrains.kotlin:kotlin-gradle-plugin",
+          "version": "2.2.10",
+          "id": "GHSA-r937-wjx7-w2jp",
+          "scopes": [
+            "build"
+          ]
+        }
+      ]
+    }
+  ],
+  "candidate": {
+    "source": "cc6fbb0e2471d2f8fffde8d89e9219f17b06e1a6",
+    "payloads": 738,
+    "checksumManifestSha256": "d3e5fb6fb77f4710cd4c7aa46b9c946855daaa62832318ca4a31411e3e862c21",
+    "startupMs": 472,
+    "windowsGui": true,
+    "isolatedStartup": true,
+    "cleanClose": true,
+    "androidDeviceInstalled": false
+  },
+  "hostedCi": {
+    "url": "https://github.com/v0di/cairn-crn/actions/runs/45283228780",
+    "status": "completed",
+    "jobs": [
+      {
+        "name": "desktop (macos-latest)",
+        "status": "completed",
+        "conclusion": "failure"
+      },
+      {
+        "name": "desktop (windows-latest)",
+        "status": "completed",
+        "conclusion": "failure"
+      },
+      {
+        "name": "core (ubuntu-latest)",
+        "status": "completed",
+        "conclusion": "failure"
+      },
+      {
+        "name": "ios",
+        "status": "completed",
+        "conclusion": "failure"
+      },
+      {
+        "name": "core (windows-latest)",
+        "status": "completed",
+        "conclusion": "failure"
+      },
+      {
+        "name": "core (macos-latest)",
+        "status": "completed",
+        "conclusion": "failure"
+      },
+      {
+        "name": "android",
+        "status": "completed",
+        "conclusion": "failure"
+      },
+      {
+        "name": "linux-package",
+        "status": "completed",
+        "conclusion": "failure"
+      },
+      {
+        "name": "desktop (ubuntu-latest)",
+        "status": "completed",
+        "conclusion": "failure"
+      },
+      {
+        "name": "wallet-release",
+        "status": "completed",
+        "conclusion": "skipped"
+      }
+    ],
+    "runnerFailure": "The job was not started because recent account payments have failed or your spending limit needs to be increased. Please check the 'Billing & plans' section in your settings"
+  }
+}

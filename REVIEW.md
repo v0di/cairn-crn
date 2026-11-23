@@ -74,3 +74,7 @@ The seeded fuzz harness exercises ordinary signed-input validation against a mat
 - `src/store.rs` and `src/rpc.rs` read the stopped profile's network under its storage lease or use the running node's bounded local descriptor. Registration performs no network request. Selection still uses the authenticated RPC path and checks the selected network.
 - `src/wallet_client.rs` applies the index size limit before writing a new revision. The catalog reads bounded per-network indexes and reports unreadable catalogs. The desktop worker handles profile operations off the rendering thread.
 - `wallet-ui/desktop/src/model.rs`, `operator.rs`, `routes.rs`, and `dialogs.rs` scope lifecycle actions to the named profile's actual network. Selection switches to a different wallet workspace only after the target node responds. The view then clears previous balances, history, pairing information, and payment drafts. The tested operator uses isolated local profiles and closes their database leases on shutdown.
+
+## Wallet 0.6.8 engineering review
+
+The [engineering review](ENGINEERING_REVIEW.md) tracks verified bugs, changes, platform evidence, and remaining gaps. The shared payment authorization change retains the review on failed credentials, keeps the existing mismatch and expiry checks, and consumes the review before intent persistence and broadcast. No consensus parameters or file formats changed.
