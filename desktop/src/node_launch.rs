@@ -1,7 +1,9 @@
 use std::{
-    net::{IpAddr, Ipv4Addr, SocketAddrV4, UdpSocket},
+    io::{self, BufRead, BufReader, Read},
+    net::{IpAddr, Ipv4Addr, SocketAddrV4, TcpListener, UdpSocket},
     path::Path,
     process::{Command, Stdio},
+    sync::mpsc,
     thread,
     time::Duration,
 };
@@ -48,38 +50,55 @@ pub(super) fn start(
 ) -> RunResult<Update> {
     // Retry with an OS-assigned port if the first child exits during startup,
     // including when another Cairn node already owns the preferred port.
-    'attempt: for port in [preferred_port, 0] {
-        let address = SocketAddrV4::new(phone_ip, port).to_string();
+    for port in [preferred_port, 0] {
+        let bind = SocketAddrV4::new(phone_ip, port);
+        if port != 0 && TcpListener::bind(bind).is_err() {
+            continue;
+        }
+        let address = bind.to_string();
         let mut child = command()?
             .args(["--wallet-bind", &address, "--wallet-advertise", &address])
-            .stdout(Stdio::null())
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()?;
-        for _ in 0..30 {
-            thread::sleep(Duration::from_millis(100));
-            if child.try_wait()?.is_some() {
-                continue 'attempt;
-            }
-            if let Ok(endpoint) = Endpoint::for_profile(directory, net)
-                && let Ok(status) = endpoint.call("status", json!({}))
-            {
-                thread::spawn(move || {
-                    let _ = child.wait();
-                });
-                let notice = if phone_ip.is_loopback() {
-                    Notice::Warning(
-                        "Node started. To pair over Wi-Fi, connect this computer to a local network and restart the node."
-                            .into(),
-                    )
-                } else {
-                    Notice::Success("Node started. Phone pairing is available.".into())
-                };
-                return Ok(Update::NodeStatus(status, notice));
-            }
+        let stdout = child.stdout.take().ok_or("node-launch-output")?;
+        let (notify, ready) = mpsc::sync_channel(1);
+        thread::spawn(move || {
+            let mut stdout = BufReader::new(stdout);
+            let mut line = String::new();
+            let message = (&mut stdout)
+                .take(2048)
+                .read_line(&mut line)
+                .ok()
+                .and_then(|_| serde_json::from_str::<serde_json::Value>(&line).ok());
+            let _ = notify.send(message);
+            let _ = io::copy(&mut stdout, &mut io::sink());
+        });
+        let outcome = ready.recv_timeout(Duration::from_secs(20));
+        let announced = matches!(&outcome, Ok(Some(value))
+            if value["ready"] == true && value["network"] == net.name()
+                && value["walletPort"].as_u64().is_some_and(|port| (1..=65535).contains(&port)));
+        if child.try_wait()?.is_some() {
+            continue;
         }
         thread::spawn(move || {
             let _ = child.wait();
         });
+        if announced
+            && let Ok(endpoint) = Endpoint::for_profile(directory, net)
+            && let Ok(status) = endpoint.call("status", json!({}))
+        {
+            let notice = if phone_ip.is_loopback() {
+                Notice::Warning(
+                    "Node started. To pair over Wi-Fi, connect this computer to a local network and restart the node."
+                        .into(),
+                )
+            } else {
+                Notice::Success("Node started. Phone pairing is available.".into())
+            };
+            return Ok(Update::NodeStatus(status, notice));
+        }
         return Ok(Update::Notice(Notice::Info(
             "Node is starting. Use Check connection to see when it is ready.".into(),
         )));
@@ -91,7 +110,7 @@ pub(super) fn start(
 mod tests {
     use super::*;
     use cairn_rust::phone::PhoneClient;
-    use std::{fs, net::TcpListener, path::PathBuf};
+    use std::{fs, path::PathBuf};
 
     #[test]
     fn phone_access_selects_a_local_ipv4_address() {

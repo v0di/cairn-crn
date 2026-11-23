@@ -4598,5 +4598,174 @@
             <sha256 value="c243f45f9590c12694a4142ed3f07fc70dfb71e4daebd05ae234bf92a2da92a6" origin="M15: matched Maven Central HTTPS SHA256 sidecar"/>
          </artifact>
       </component>
+      <component group="commons-codec" name="commons-codec" version="1.17.0">
+         <artifact name="commons-codec-1.17.0.jar">
+            <sha256 value="f700de80ac270d0344fdea7468201d8b9c805e5c648331c3619f2ee067ccfc59" origin="Review 0.6.8: Maven Central HTTPS artifact"/>
+         </artifact>
+         <artifact name="commons-codec-1.17.0.pom">
+            <sha256 value="c01c4cda5e408f41ed1d83e4a0a170cf53801b6338aba49f0f904786bc1214fc" origin="Review 0.6.8: Maven Central HTTPS artifact"/>
+         </artifact>
+      </component>
+      <component group="io.netty" name="netty-buffer" version="4.1.137.Final">
+         <artifact name="netty-buffer-4.1.137.Final.jar">
+            <sha256 value="f474b14c7734f15e0540394cb6f39d67777b7581a42919e4ac89d253d4efd929" origin="Review 0.6.8: Maven Central HTTPS SHA-256 sidecar"/>
+         </artifact>
+         <artifact name="netty-buffer-4.1.137.Final.pom">
+            <sha256 value="5ea302272928331a37743c30f166bfbbe6c1f27e268d2c8b3e73c1e06702abf3" origin="Review 0.6.8: Maven Central HTTPS SHA-256 sidecar"/>
+         </artifact>
+      </component>
+      <component group="io.netty" name="netty-codec-http" version="4.1.137.Final">
+         <artifact name="netty-codec-http-4.1.137.Final.jar">
+            <sha256 value="0535bb5a736472bef5c948d15eb273c4ab9f796656fc7c5d6b982ad92bddbd49" origin="Review 0.6.8: Maven Central HTTPS SHA-256 sidecar"/>
+         </artifact>
+         <artifact name="netty-codec-http-4.1.137.Final.pom">
+            <sha256 value="8b20d9e9a4b59ef8b58136e6a6d936299168960e46d66a00f2d60123f6307447" origin="Review 0.6.8: Maven Central HTTPS SHA-256 sidecar"/>
+         </artifact>
+      </component>
+      <component group="io.netty" name="netty-codec-http2" version="4.1.137.Final">
+         <artifact name="netty-codec-http2-4.1.137.Final.jar">
+            <sha256 value="576ddcfb51b78e86f145c9a52b60e500b1a1d5a257cafec8aa5416ffba044b49" origin="Review 0.6.8: Maven Central HTTPS SHA-256 sidecar"/>
+         </artifact>
+         <artifact name="netty-codec-http2-4.1.137.Final.pom">
+            <sha256 value="02d3f7e352077e3663bd188bf53a944a1434e410ea582e5731edac4f96a70d58" origin="Review 0.6.8: Maven Central HTTPS SHA-256 sidecar"/>
+         </artifact>
+      </component>
+      <component group="io.netty" name="netty-codec-socks" version="4.1.137.Final">
+         <artifact name="netty-codec-socks-4.1.137.Final.jar">
+            <sha256 value="4a6190e08988c058bfeef2b5965e71946439c771abf721c68f4039b4e7b023e8" origin="Review 0.6.8: Maven Central HTTPS SHA-256 sidecar"/>
+         </artifact>
+         <artifact name="netty-codec-socks-4.1.137.Final.pom">
+            <sha256 value="cdf7b6e497dce98fe6c3a0fee65e7db9697fbe5d6095e789caaa26c800e7f823" origin="Review 0.6.8: Maven Central HTTPS SHA-256 sidecar"/>
+         </artifact>
+      </component>
+      <component group="io.netty" name="netty-codec" version="4.1.137.Final">
+         <artifact name="netty-codec-4.1.137.Final.jar">
+            <sha256 value="9987b6a660b0a6b1f0d791485dae33180b3d1c63687c006fe6d3fd025e9e3798" origin="Review 0.6.8: Maven Central HTTPS SHA-256 sidecar"/>
+         </artifact>
+         <artifact name="netty-codec-4.1.137.Final.pom">
+            <sha256 value="6d389cab868344dfe7299f5aa24f82fc0a2cac0e43fd207dd178b334c27601d8" origin="Review 0.6.8: Maven Central HTTPS SHA-256 sidecar"/>
+         </artifact>
+      </component>
+      <component group="io.netty" name="netty-common" version="4.1.137.Final">
+         <artifact name="netty-common-4.1.137.Final.jar">
+            <sha256 value="d31926b01adcc07af86f5e27b81b6d6c115df17d366e835d1fc3f5a1924e7e52" origin="Review 0.6.8: Maven Central HTTPS SHA-256 sidecar"/>
+         </artifact>
+         <artifact name="netty-common-4.1.137.Final.pom">
+            <sha256 value="143b18644fb2e533b661f97113d58e1810dc5aff8549f867f85643f267e964cc" origin="Review 0.6.8: Maven Central HTTPS SHA-256 sidecar"/>
+         </artifact>
+      </component>
+      <component group="io.netty" name="netty-handler-proxy" version="4.1.137.Final">
+         <artifact name="netty-handler-proxy-4.1.137.Final.jar">
+            <sha256 value="843de10c4cef34cbc1a5344090f1b57db532fbebf141559862da675f6b656df4" origin="Review 0.6.8: Maven Central HTTPS SHA-256 sidecar"/>
+         </artifact>
+         <artifact name="netty-handler-proxy-4.1.137.Final.pom">
+            <sha256 value="09c22131eae983bff6f67f2b926ae326faa330d1b29049dc792ce4ded49255aa" origin="Review 0.6.8: Maven Central HTTPS SHA-256 sidecar"/>
+         </artifact>
+      </component>
+      <component group="io.netty" name="netty-handler" version="4.1.137.Final">
+         <artifact name="netty-handler-4.1.137.Final.jar">
+            <sha256 value="d0e4c6ee4779f59f6ab2fb5d388e4f57147c82270164b37945764bb9bda96a44" origin="Review 0.6.8: Maven Central HTTPS SHA-256 sidecar"/>
+         </artifact>
+         <artifact name="netty-handler-4.1.137.Final.pom">
+            <sha256 value="4af68c10b23bdc576ec83615b3004a5433c3dfffece5891886e06bdc84bcae48" origin="Review 0.6.8: Maven Central HTTPS SHA-256 sidecar"/>
+         </artifact>
+      </component>
+      <component group="io.netty" name="netty-parent" version="4.1.137.Final">
+         <artifact name="netty-parent-4.1.137.Final.pom">
+            <sha256 value="27e3f74480fdc4bff6469ab9e9983f4a1e42fa1589a37e13b5ec290e2a913e6b" origin="Review 0.6.8: Maven Central HTTPS SHA-256 sidecar"/>
+         </artifact>
+      </component>
+      <component group="io.netty" name="netty-resolver" version="4.1.137.Final">
+         <artifact name="netty-resolver-4.1.137.Final.jar">
+            <sha256 value="b4cf2aeedd9fc7c8c439bbfe574f63cfe5b83392e88bbc07ca0e8424b7cff955" origin="Review 0.6.8: Maven Central HTTPS SHA-256 sidecar"/>
+         </artifact>
+         <artifact name="netty-resolver-4.1.137.Final.pom">
+            <sha256 value="c53455466bbfcae8b8694020adffe9bcf3c80522c488a35a518e0a8971c1f2aa" origin="Review 0.6.8: Maven Central HTTPS SHA-256 sidecar"/>
+         </artifact>
+      </component>
+      <component group="io.netty" name="netty-transport-native-unix-common" version="4.1.137.Final">
+         <artifact name="netty-transport-native-unix-common-4.1.137.Final.jar">
+            <sha256 value="8056e7637f9948f953314894cf995ab664711b66c73c4cd5b593ae84f0b1048c" origin="Review 0.6.8: Maven Central HTTPS SHA-256 sidecar"/>
+         </artifact>
+         <artifact name="netty-transport-native-unix-common-4.1.137.Final.pom">
+            <sha256 value="7c0b866bf08c1a00c7b9dba7810344f8aaa24e548af34f2292681e0a4cbcabf9" origin="Review 0.6.8: Maven Central HTTPS SHA-256 sidecar"/>
+         </artifact>
+      </component>
+      <component group="io.netty" name="netty-transport" version="4.1.137.Final">
+         <artifact name="netty-transport-4.1.137.Final.jar">
+            <sha256 value="6251adc2a2921572382732a2db188d4f4f2251fd6ebb49c5d44bbf33d6bfb1a7" origin="Review 0.6.8: Maven Central HTTPS SHA-256 sidecar"/>
+         </artifact>
+         <artifact name="netty-transport-4.1.137.Final.pom">
+            <sha256 value="d78debcdc4e5de346f8ea6ccae493c6fc0a95608b902b0a20d0f5860d864cc1c" origin="Review 0.6.8: Maven Central HTTPS SHA-256 sidecar"/>
+         </artifact>
+      </component>
+      <component group="org.apache" name="apache" version="40">
+         <artifact name="apache-40.pom">
+            <sha256 value="9c79f575a59ab5b622f591169411a4fdcfab71f8dc0440beaed87ac6b9b941f7" origin="Review 0.6.8: Maven Central HTTPS artifact"/>
+         </artifact>
+      </component>
+      <component group="org.apache.commons" name="commons-compress" version="1.26.2">
+         <artifact name="commons-compress-1.26.2.jar">
+            <sha256 value="9168a03141d8fc7eda21a2360d83cc0412bcbb1d6204d992bd48c2573cb3c6b8" origin="Review 0.6.8: Maven Central HTTPS artifact"/>
+         </artifact>
+         <artifact name="commons-compress-1.26.2.pom">
+            <sha256 value="1428719895cd0a913aee33e2424b9a804b10f1197e5d35a9ce99cf2a1174cb0e" origin="Review 0.6.8: Maven Central HTTPS artifact"/>
+         </artifact>
+      </component>
+      <component group="org.apache.commons" name="commons-lang3" version="3.22.0">
+         <artifact name="commons-lang3-3.22.0.jar">
+            <sha256 value="2ea88052c8662bf51874f4159467ba24b040b22dfd54d2596e11936896c76192" origin="Review 0.6.8: Maven Central HTTPS artifact"/>
+         </artifact>
+         <artifact name="commons-lang3-3.22.0.pom">
+            <sha256 value="f2d1b011aa010af1b40c7c7ac3067914ca101f13da7f9cf6fc6771c8a9e82518" origin="Review 0.6.8: Maven Central HTTPS artifact"/>
+         </artifact>
+      </component>
+      <component group="org.apache.commons" name="commons-parent" version="107">
+         <artifact name="commons-parent-107.pom">
+            <sha256 value="3b38ba6b152b096162e883b3f10ef1c40a8f37cf9d9392a34cab8fd580a98ffa" origin="Review 0.6.8: Maven Central HTTPS artifact"/>
+         </artifact>
+      </component>
+      <component group="org.bitbucket.b_c" name="jose4j" version="0.9.6">
+         <artifact name="jose4j-0.9.6.jar">
+            <sha256 value="7314af50cde9c99e8eaf43eee617a23edcc6bb43036221064355094999d837ef" origin="Review 0.6.8: Maven Central HTTPS artifact"/>
+         </artifact>
+         <artifact name="jose4j-0.9.6.pom">
+            <sha256 value="3fb7fa713e89d42784bdf4d192ece217400040bda7e933886a9f45ce8b9b557e" origin="Review 0.6.8: Maven Central HTTPS artifact"/>
+         </artifact>
+      </component>
+      <component group="org.bouncycastle" name="bcpkix-jdk18on" version="1.85">
+         <artifact name="bcpkix-jdk18on-1.85.jar">
+            <sha256 value="c9f82b2d4e99c4bbdfccf684e52cc06ea06a0b567bfd0d08f9c5a3f417055996" origin="Review 0.6.8: Maven Central HTTPS SHA-256 sidecar"/>
+         </artifact>
+         <artifact name="bcpkix-jdk18on-1.85.pom">
+            <sha256 value="9b052b0cb85cb7d8bb0956afcc74f31c814f1c67e03498e1ca74f8fe8611d957" origin="Review 0.6.8: Maven Central HTTPS SHA-256 sidecar"/>
+         </artifact>
+      </component>
+      <component group="org.bouncycastle" name="bcprov-jdk18on" version="1.85">
+         <artifact name="bcprov-jdk18on-1.85.jar">
+            <sha256 value="20af26bf6060bb8005cc2389916812c1e0e998dc48d2ced7131b89461b54cff7" origin="Review 0.6.8: Maven Central HTTPS SHA-256 sidecar"/>
+         </artifact>
+         <artifact name="bcprov-jdk18on-1.85.pom">
+            <sha256 value="a48e978d6b24c183c4832f5c49d71c1f84156b99c6fa9a410aafb373a254be7c" origin="Review 0.6.8: Maven Central HTTPS SHA-256 sidecar"/>
+         </artifact>
+      </component>
+      <component group="org.bouncycastle" name="bcutil-jdk18on" version="1.85">
+         <artifact name="bcutil-jdk18on-1.85.jar">
+            <sha256 value="590f55ed5d68529239898a4a5c4f730b6e37f45d1cfa3fbe51f8485abe32c42d" origin="Review 0.6.8: Maven Central HTTPS SHA-256 sidecar"/>
+         </artifact>
+         <artifact name="bcutil-jdk18on-1.85.pom">
+            <sha256 value="9f1c79a12a7c03d78860e05750dcc44e855e20205c7af7cffbf29a69448d85ea" origin="Review 0.6.8: Maven Central HTTPS SHA-256 sidecar"/>
+         </artifact>
+      </component>
+      <component group="org.junit" name="junit-bom" version="5.14.4">
+         <artifact name="junit-bom-5.14.4.pom">
+            <sha256 value="5706e8f29a0a07f56efbbea4a0670793414194bb8d24d8143ba1e787a2f32856" origin="Review 0.6.8: Maven Central HTTPS SHA-256 sidecar"/>
+         </artifact>
+      </component>
+      <component group="org.mockito" name="mockito-bom" version="4.11.0">
+         <artifact name="mockito-bom-4.11.0.pom">
+            <sha256 value="d8531a746c988f7f68ed5f188cdea945006aea993ec5df9e524e0d27d61491da" origin="Review 0.6.8: Maven Central HTTPS SHA-256 sidecar"/>
+         </artifact>
+      </component>
    </components>
 </verification-metadata>

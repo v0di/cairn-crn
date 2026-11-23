@@ -3,4 +3,26 @@ buildscript {
     dependencies {
         classpath 'com.android.tools.build:gradle:8.13.0'
     }
+    // Keep the Gradle plugin pair and update the build-only transitive components flagged by OSV.
+    def fixedBuildVersions = [
+        'com.google.guava:guava': '33.7.2-jre',
+        'org.apache.commons:commons-compress': '1.26.2',
+        'org.apache.commons:commons-lang3': '3.22.0',
+        'org.bitbucket.b_c:jose4j': '0.9.6',
+        'org.bouncycastle:bcpkix-jdk18on': '1.85',
+        'org.bouncycastle:bcprov-jdk18on': '1.85',
+        'org.bouncycastle:bcutil-jdk18on': '1.85',
+        'org.jdom:jdom2': '2.0.6.1'
+    ]
+    configurations.classpath.resolutionStrategy.eachDependency { dependency ->
+        def request = dependency.requested
+        def version = fixedBuildVersions["${request.group}:${request.name}"]
+        if (request.group == 'io.netty' && request.version?.startsWith('4.1.')) {
+            version = '4.1.137.Final'
+        }
+        if (version != null) {
+            dependency.useVersion(version)
+            dependency.because('Use the patched version from the Cairn Android build inventory')
+        }
+    }
 }

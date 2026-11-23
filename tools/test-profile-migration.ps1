@@ -1,6 +1,7 @@
 param(
     [Parameter(Mandatory)][string]$Before,
-    [Parameter(Mandatory)][string]$After
+    [Parameter(Mandatory)][string]$After,
+    [switch]$SameDiskFormat
 )
 $ErrorActionPreference = 'Stop'
 $old = (Resolve-Path -LiteralPath $Before).Path
@@ -55,9 +56,16 @@ try {
     Stop-Cairn $running $old $profileOld
     $null = Call-Cairn $old @('chain','export','--network','regtest','--dir',$profileOld,'--out',$archive)
     $null = Call-Cairn $old @('wallet','backup','--network','regtest','--wallet',$file,'--out',$backup)
-    $refused = & $new node init --network regtest --dir $profileOld 2>&1
-    if ($LASTEXITCODE -eq 0 -or ($refused -join ' ') -notmatch 'database-network-format-or-policy') {
-        throw 'Current version failed to reject the previous database format'
+    if ($SameDiskFormat) {
+        $inPlace = Call-Cairn $new @('chain','verify','--network','regtest','--dir',$profileOld)
+        if (!$inPlace.verified -or $inPlace.tip -cne $oldTip.tip) {
+            throw 'Existing profile did not replay to the expected tip after upgrade'
+        }
+    } else {
+        $refused = & $new node init --network regtest --dir $profileOld 2>&1
+        if ($LASTEXITCODE -eq 0 -or ($refused -join ' ') -notmatch 'database-network-format-or-policy') {
+            throw 'Current version failed to reject the previous database format'
+        }
     }
     $import = Call-Cairn $new @('chain','import','--network','regtest','--dir',$profileNew,'--file',$archive)
     if ($import.state.tip -cne $oldTip.tip) { throw 'Imported tip differs from the original' }
@@ -74,7 +82,8 @@ try {
     $null = Call-Cairn $new @('phone','invite','--network','regtest','--dir',$profileNew,'--out',$invitation)
     if (!(Get-Content -LiteralPath $invitation -Raw).StartsWith('cairn-wallet:1:')) { throw 'Invalid invitation file' }
     Stop-Cairn $running $new $profileNew
-    [ordered]@{blocks=$import.blocks;verified=$true;legacyProfileReadProtected=$true;walletAddressMatches=$true;
+    [ordered]@{blocks=$import.blocks;verified=$true;legacyProfileReadProtected=!$SameDiskFormat;
+        existingProfileReplayed=[bool]$SameDiskFormat;walletAddressMatches=$true;
         confirmedHistory=$history.entries.Count;spendableGrains=$balance.spendable;cliInvitation=$true} | ConvertTo-Json
 } finally {
     $pass = $null
