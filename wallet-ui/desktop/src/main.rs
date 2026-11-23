@@ -1513,6 +1513,8 @@ impl Wallet {
             "node-detail" => {
                 let mut detail = app.saved_nodes["nodes"][0].clone();
                 detail["chain"] = app.node["chain"].clone();
+                detail["chain"]["mempool"] = json!(2);
+                detail["lastPorts"] = json!({"peer":40467,"phone":39491});
                 app.node_detail = Some(detail);
             }
             "launch" => {

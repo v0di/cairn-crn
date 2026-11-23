@@ -562,7 +562,7 @@ impl Wallet {
             }
             card(ui, t, 16, |ui| {
                 ui.label(heading("Saved nodes", 18., t.ink));
-                ui.horizontal_wrapped(|ui| {
+                let controls = |ui: &mut Ui| {
                     if action(
                         ui,
                         t,
@@ -602,7 +602,12 @@ impl Wallet {
                             Command::SaveLocalProfile(name.into(), path),
                         );
                     }
-                });
+                };
+                if ui.available_width() < 322. {
+                    ui.vertical(controls);
+                } else {
+                    ui.horizontal_wrapped(controls);
+                }
             });
             if let Some(unavailable) = self.saved_nodes["unavailable"].as_array()
                 && !unavailable.is_empty()
