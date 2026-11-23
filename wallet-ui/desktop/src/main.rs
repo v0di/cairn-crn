@@ -270,6 +270,15 @@ impl Wallet {
                     "open" | "lock" | "select-wallet" | "create-wallet" | "restore-wallet"
                     | "open-file" | "remove-wallet" => {
                         self.clear_private();
+                        // An auto-lock can be queued behind creation on a different network.
+                        // Read the network from the workspace that actually handled the lock.
+                        if let Some(network) = value["network"].as_str()
+                            && network != self.network
+                        {
+                            self.network = network.into();
+                            self.node = Value::Null;
+                            self.saved_nodes = Value::Null;
+                        }
                         self.profile = value;
                         self.forms.reset_setup();
                         self.forms.add_wallet = false;
