@@ -122,3 +122,10 @@ Windows packaging and native startup passed. Android 0.5.0 installed in place wi
 - The Windows and Android interfaces in [wallet-ui](wallet-ui/README.md) use a centered credential form and switch screens when the wallet session changes. The project mountain remains the lock screen mark.
 - The shared workspace refreshes a local node's authenticated endpoint after startup or restart. Connection errors distinguish a stopped local node, network mismatch, and an expired phone pairing.
 - `mine status` reports the next target and next block's work. [ECONOMICS.md](ECONOMICS.md) records the initial targets and the easiest targets on each network.
+
+## Wallet 0.6.1 distribution candidate
+
+- The app icon comes from the official mountain. Password fields, backup and remove dialogs, and Android wallet and network pickers share the wallet themes. Payment review and the balance retain the CRN unit on narrow layouts.
+- An unsuccessful connection check leaves the active saved node selected. Temporarily inadmissible blocks wait until the next sync cycle. Indexed coin reads and block transitions detect owner-index disagreements and report the failure.
+- All 25 Windows core tests passed, including the new network and database regressions. The five-node 24-transfer run restored the wallet backup and independently replayed all five profiles. The churn test passed 1,500 connections plus 40 stalled sockets. The 60-second fuzz run processed 1,458,041 inputs. The current builds, screenshots, and package checks are recorded in the validation report after qualification.
+- The Windows package and the Android candidate share version 0.6.1. Android strict lint, JVM tests, and the shipped dependency advisory check passed. The upstream Kotlin Gradle plugin advisory is tracked separately in the build graph. Physical Android verification and iOS advancement are open. Use the CLI for node commands and CPU mining. Graphical CPU/GPU mining and node lifecycle controls are available in the separate operator client.

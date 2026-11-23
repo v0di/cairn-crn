@@ -20,11 +20,20 @@ public final class FixtureActivity extends Activity {
                 new WalletPane.Entry("Received CRN","tcrn1…a285","Nov 21","1500000000000","Confirmed",true)),
             "64725100365","1000","64725101365",
             "tcrn1qq4zaz5e6cvt780vv4ea6deu3x9t63c0s739gtaphy8ykqvm25g49n3h2zghfhsw8s","");
-        WalletPane pane=new WalletPane(this,dark,example,new WalletPane.Input(){
+        Ink ink=new Ink(this,dark);
+        WalletPane pane=new WalletPane(this,ink,example,new WalletPane.Input(){
             @Override public void action(String operation){}
             @Override public void unlock(EditText entry){entry.setText("");}
         },false,false,width);
         var page="locked".equals(screen)?WalletPane.Screen.LOCKED:"review".equals(screen)?WalletPane.Screen.REVIEW:WalletPane.Screen.HOME;
         setContentView(pane.build(page));
+        if("password".equals(screen)){
+            var prompt=new WalletDialog(this,ink,"Export encrypted backup","You will need this password to restore the backup.");
+            var entry=ink.password(prompt.content,"Wallet password",true);
+            prompt.action("Continue",true,()->prompt.window.dismiss());
+            prompt.action("Cancel",false,()->prompt.window.dismiss());
+            prompt.window.getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
+            prompt.show(entry);
+        }
     }
 }

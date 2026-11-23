@@ -427,15 +427,24 @@ fn apply(
         if current != expected {
             return Err("corrupt-undo-state".into());
         }
-        if let Some(coin) = expected {
-            owners.remove(owner_key(coin.output.owner, key).as_slice())?;
+        if let Some(coin) = expected
+            && owners
+                .remove(owner_key(coin.output.owner, key).as_slice())?
+                .is_none_or(|stored| stored.value() != coin_bytes(coin))
+        {
+            return Err("corrupt-owner-index".into());
         }
         if let Some(coin) = next {
             coins.insert(key.as_slice(), coin_bytes(coin).as_slice())?;
-            owners.insert(
-                owner_key(coin.output.owner, key).as_slice(),
-                coin_bytes(coin).as_slice(),
-            )?;
+            if owners
+                .insert(
+                    owner_key(coin.output.owner, key).as_slice(),
+                    coin_bytes(coin).as_slice(),
+                )?
+                .is_some()
+            {
+                return Err("corrupt-owner-index".into());
+            }
         } else {
             coins.remove(key.as_slice())?;
         }
@@ -927,6 +936,7 @@ impl Store {
     ) -> RunResult<Vec<(Outpoint, Coin)>> {
         let read = self.db.begin_read()?;
         let owners = read.open_table(OWNERS)?;
+        let coins = read.open_table(COINS)?;
         let low = owner_key(owner, [0; 36]);
         let high = owner_key(owner, [255; 36]);
         let mut result = Vec::new();
@@ -937,6 +947,12 @@ impl Store {
         {
             let (key, coin) = item?;
             let raw = key.value().get(32..).ok_or("corrupt-owner-key")?;
+            if coins
+                .get(raw)?
+                .is_none_or(|stored| stored.value() != coin.value())
+            {
+                return Err("corrupt-owner-index".into());
+            }
             let coin = read_coin(coin.value())?;
             if coin.output.owner != owner {
                 return Err("corrupt-owner".into());

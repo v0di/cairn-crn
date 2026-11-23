@@ -8,44 +8,32 @@ Cairn is a SHA-256 Proof-of-Work payment network. The Rust implementation includ
 
 ```sh
 cargo build --release --locked
-cargo build --release --locked --manifest-path desktop/Cargo.toml
+cargo build --release --locked --manifest-path wallet-ui/desktop/Cargo.toml
 ```
 
-Use the Rust version in `rust-toolchain.toml`. On Windows open `cairn-wallet.exe` with `cairn-rust.exe` alongside it. The default Windows wallet directory is `%LOCALAPPDATA%\CairnRust`. Wallet files stay on the device. Node operations use a separate authenticated service bound to loopback. See the [native phone app guide](mobile/README.md) for setup and builds.
+Use the Rust version in `rust-toolchain.toml`. In the Wallet 0.6.1 package, open `Windows/cairn-wallet-desktop.exe`. `Windows/cairn-rust.exe` provides the node, CLI wallet, and miner. On Windows the wallet uses the existing encrypted wallet workspace by default. Node administration uses a separate authenticated loopback service. [Wallet builds and packaging](wallet-ui/README.md)
 
-The Windows wallet update is under `dist/cairn-wallet-windows-x64-banking-041`. Open `cairn-wallet.exe` with the companion node executable in the same folder. `wallet-release.json` ties the Windows release to the Android APK, Android App Bundle and iOS source archive. [Phone app builds](mobile/README.md)
+Use **Wallets** to create, open, restore, or back up a wallet. Enter the wallet password to unlock it or perform sensitive operations. Use **Overview** to send, receive, or scan a QR image. The balance card separates available and pending funds. **Activity** shows transaction statuses, amounts, confirmations and copyable IDs. **Settings** offers System, Light, and Dark appearances and an option to hide amounts.
 
-The wallet opens on Overview. The account panel shows the spendable balance. The Funds breakdown shows confirmed, pending, immature and reserved funds in one place. Use the left sidebar for wallet overview, transfers, activity, backup, node controls and phone pairing. The sidebar adapts to icons in a narrow window. The overview also offers quick actions for payments and activity. Choose **Receive** to display the receiving QR or copy the address. Choose **Connect my phone** to show a time-limited pairing QR for the selected node with phone access enabled. The top bar switches networks, refreshes the wallet, hides balances, and switches between light and dark appearances.
+In **Network**, select the chain and choose an existing local node profile or a paired node. **Reconnect** refreshes the selected endpoint. When the active local node has phone access configured, **Pair my phone** displays a time-limited invitation. The Android app can scan and review the invitation before pairing. [Node pairing and Android setup](wallet-ui/README.md)
 
-The wallet starts locked. In **Wallet & backup**, select a file from **Saved wallets** or choose **Browse wallets…**, then enter its password and select **Unlock wallet**. The animated status confirms when the wallet locks or an unlock succeeds. The app remembers successfully unlocked wallets on the selected network. **Remove shortcut** removes a location from the list and keeps the wallet file.
-
-Click **Your wallet** in the top bar to open the same saved wallets for the current network. The chooser can also browse wallet files, open the creation form, or start restoring a backup by asking for its destination.
-
-Choose **Create wallet…** to select Regtest, Testnet, or Mainnet, review or change the destination, and confirm a password. The app switches to the new wallet's network after creation succeeds.
-
-**Save backup…** saves an encrypted copy of an unlocked wallet. To restore, choose **Set restore location…**, enter the backup password, and select your encrypted copy with **Restore backup…**.
-
-In **Node & mining**, use **Browse…** under **Node data folder** to select or create a folder. **Start node** enables phone access on the local network. Use **Connect my phone** to pair an Android or iOS wallet on the same Wi-Fi. **Check connection** checks the selected profile for a running node. Small notifications appear near the bottom and fade automatically. Errors stay visible longer than confirmations. [Phone pairing guide](mobile/README.md)
-
-Desktop wallet password fields include a show and hide button. In **Node & mining**, choose **CPU** or **GPU**, an unlocked wallet's reward address, and up to 100 blocks per job. **Stop mining** stops the job between batches. GPU mode requires graphics compute support. The app verifies every returned nonce on the CPU before ordinary node validation.
-
-**Activity** shows a card per transaction with its net amount, block, confirmations and a copyable ID. **Send** shows the total spendable balance and checks how much fits in one payment. If enough funds exist across the wallet and the 128-input limit prevents the payment, **Split this payment** shows the maximum for that transfer including the fee.
+Start and stop nodes and mine from the CLI. The separately maintained `desktop/Cargo.toml` operator client also offers graphical node controls and a CPU or GPU mining selector. GPU mode requires graphics compute support and independently verifies every solution before submission.
 
 See [Linux CLI setup](LINUX.md) for the x86-64 archive. The CLI package runs directly. The desktop build has separate system library requirements.
 
-The desktop refreshes the selected node and unlocked wallet in the background. The phone refreshes the visible wallet or activity tab while in the foreground, and marks stale values when it loses contact with its paired node. Both use green for successful or positive states, red for failures or outgoing activity, and yellow for warnings or unsettled balances. See [Validation](VALIDATION_REPORT.md), [Economics](ECONOMICS.md), and the [release checklist](RELEASE_CHECKLIST.md) for platform and public-operation evidence.
+See [Validation](VALIDATION_REPORT.md), [Economics](ECONOMICS.md), and the [release checklist](RELEASE_CHECKLIST.md) for platform and public-operation evidence.
 
 ## Local demo
 
 From PowerShell 7 in the project directory, run the two-node Regtest demo. It mines, relays a payment, restores the receiver’s backup, checks the exact balance, and verifies both chains.
 
 ```powershell
-./tools/demo.ps1 -Exe dist/cairn-wallet-windows-x64-banking-041/cairn-rust.exe
+./tools/demo.ps1 -Exe dist/Cairn-Wallet-0.6.1/Windows/cairn-rust.exe
 ```
 
 Add `-Nodes 5 -TransferRounds 24` for a longer loopback run with five isolated nodes. It reports peer relay and convergence poll times, sampled process memory, database growth, and the final restored balance.
 
-Set `$exe = (Resolve-Path 'dist/cairn-wallet-windows-x64-banking-041/cairn-rust.exe').Path` in two PowerShell terminals. For a local build use `target/release/cairn-rust.exe`. Start a fresh isolated node:
+Set `$exe = (Resolve-Path 'dist/Cairn-Wallet-0.6.1/Windows/cairn-rust.exe').Path` in two PowerShell terminals. For a local build use `target/release/cairn-rust.exe`. Start a fresh isolated node.
 
 ```powershell
 & $exe node start --network regtest --dir var/rust-demo --bind 127.0.0.1 --port 39771 --rpc-port 39772 --allow-local
@@ -94,6 +82,3 @@ Run the Windows loopback peer-churn check with `./tools/test-peer-churn.ps1 -Exe
 See [Windows GNU build and packaging instructions](BUILD.md), [validation results](VALIDATION_REPORT.md) and the [source review](REVIEW.md) for the tested scope and platform limitations. Use isolated Regtest profiles for demonstrations and migration rehearsals.
 
 The [release checklist](RELEASE_CHECKLIST.md) tracks platform verification and public operation separately.
-## New wallet workspace preview
-
-The CAIRN 0.5.0 candidate has new desktop, Android, and iOS clients. See [candidate builds and compatibility](clients/README.md) for setup, wallet recovery, and node pairing.

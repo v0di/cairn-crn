@@ -16,6 +16,7 @@ use cairn_rust::{
     wallet, wire,
 };
 use ed25519_dalek::SigningKey;
+use redb::{Database, ReadableTable, TableDefinition};
 use serde_json::{Value, json};
 
 const BIN: &str = env!("CARGO_BIN_EXE_cairn-rust");
@@ -335,6 +336,79 @@ fn make_block(
     };
     header.nonce = scan(&header, 250_000)?.solution.ok_or("test-nonce")?.0;
     Ok(encode_block(&header, &[&coin])?)
+}
+
+#[test]
+fn corrupted_wallet_index_fails_reads_and_cannot_be_silently_repaired_by_a_fork() -> RunResult<()> {
+    let area = Temp::new()?;
+    let net = Network::named("regtest")?;
+    let profile = area.0.join("index-corruption");
+    let alice = [13; 32];
+    let bob = [14; 32];
+    let store = Store::open(&profile, net, None, DEFAULT_DISK)?;
+    let raw = make_block(net, &net.genesis(), GENESIS_TIME + 600, alice, subsidy(1))?;
+    let old = store.add(&raw, GENESIS_TIME + 900)?.id;
+    drop(store);
+
+    let db = Database::open(profile.join("chain.redb"))?;
+    let write = db.begin_write()?;
+    {
+        let mut owners = write.open_table(TableDefinition::<&[u8], &[u8]>::new("owners"))?;
+        let (key, mut row) = {
+            let (key, row) = owners.iter()?.next().ok_or("test-coin")??;
+            (key.value().to_vec(), row.value().to_vec())
+        };
+        row[7] ^= 1;
+        owners.insert(key.as_slice(), row.as_slice())?;
+    }
+    write.commit()?;
+    drop(db);
+
+    let store = Store::open(&profile, net, None, DEFAULT_DISK)?;
+    assert_eq!(
+        store.owner_coins(alice, 0, 1).unwrap_err().to_string(),
+        "corrupt-owner-index"
+    );
+    let candidate = make_block(net, &net.genesis(), GENESIS_TIME + 1, bob, subsidy(1))?;
+    let before = store.integrity_digest()?;
+    assert_eq!(
+        store
+            .add(&candidate, GENESIS_TIME + 900)
+            .unwrap_err()
+            .to_string(),
+        "corrupt-owner-index"
+    );
+    assert_eq!(store.integrity_digest()?, before);
+    assert_eq!(store.tip()?.0, old);
+    Ok(())
+}
+
+#[test]
+fn peer_retries_a_future_block_when_its_timestamp_becomes_acceptable() -> RunResult<()> {
+    let area = Temp::new()?;
+    let ahead = area.0.join("ahead");
+    let net = Network::named("regtest")?;
+    let time = cairn_rust::now() + 130;
+    let store = Store::open(&ahead, net, None, DEFAULT_DISK)?;
+    let raw = make_block(net, &net.genesis(), time, [22; 32], subsidy(1))?;
+    let block = store.add(&raw, time)?.id;
+    drop(store);
+    let mut source = Node::start(&ahead, &[], false)?;
+    let mut follower = Node::start(&area.0.join("follower"), &[source.port], false)?;
+    wait("future-block-peer-connected", || {
+        let status = follower.cli(&["node", "status"], false)?;
+        Ok((status["connections"] == 1).then_some(()))
+    })?;
+    if cairn_rust::now() + 120 < time {
+        assert_eq!(follower.cli(&["node", "status"], false)?["height"], 0);
+    }
+    assert_eq!(
+        converge(&[&source, &follower], 1)?["tip"],
+        hex::encode(block)
+    );
+    follower.stop()?;
+    source.stop()?;
+    Ok(())
 }
 
 #[test]

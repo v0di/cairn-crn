@@ -1,0 +1,19 @@
+gradle.projectsEvaluated { graph ->
+    graph.rootProject.tasks.register('walletDependencyAudit') {
+        doLast {
+            def scopes = [
+                runtime: project.configurations.getByName('liveReleaseRuntimeClasspath'),
+                test: project.configurations.getByName('liveDebugUnitTestRuntimeClasspath'),
+                build: project.buildscript.configurations.getByName('classpath')
+            ]
+            scopes.each { label, configuration ->
+                configuration.incoming.resolutionResult.allComponents.each { component ->
+                    def module = component.moduleVersion
+                    if (module != null && module.group && module.version != 'unspecified') {
+                        println "CAIRN_DEP|${label}|${module.group}:${module.name}|${module.version}"
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,6 +1,6 @@
 # Build and release
 
-The core requires Rust 1.100.0, Cargo, and the platform's standard linker. The desktop uses native OpenGL and platform accessibility. The standard Linux build needs Wayland, X11, XKB and OpenGL development packages as documented by the CI job.
+The core requires Rust 1.100.0, Cargo, and the platform's standard linker. The desktop wallet manifest is `wallet-ui/desktop/Cargo.toml`. The wallet uses native OpenGL and platform accessibility. The standard Linux build needs Wayland, X11, XKB and OpenGL development packages as documented by the CI job.
 
 The Windows and macOS desktop pickers use the operating system dialogs. On Linux, the desktop app uses the XDG Desktop Portal with the downstream picker fallback documented by its dependency. The CLI can perform backup and restoration on headless systems. [Native picker documentation](https://docs.rs/rfd/latest/rfd/)
 
@@ -12,7 +12,7 @@ Install the pinned Windows GNU toolchain and its licence documentation:
 rustup toolchain install 1.100.0-x86_64-pc-windows-gnu --profile minimal --component rustfmt --component clippy --component rust-docs
 $env:RUSTUP_TOOLCHAIN = '1.100.0-x86_64-pc-windows-gnu'
 cargo fetch --locked
-cargo fetch --locked --manifest-path desktop/Cargo.toml
+cargo fetch --locked --manifest-path wallet-ui/desktop/Cargo.toml
 ```
 
 The tested host needed additional GNU assembler and DLL import-library tools. Install the checksum-verified w64devkit release in a local build-tools directory. The x64 v2.10.0 release used in this candidate had SHA-256 `18d0a4c71a166f8401ab6305781bec5882b40b5e06ba9807c61cb5f3b3c6325e`. Verify against the asset digest before extraction. Use the toolchain's bundled linker and provide a full path to the w64devkit DLL tool. Replace the example path below with your own extracted build-tools path. [w64devkit release](https://github.com/skeeto/w64devkit/releases/tag/v2.10.0)
@@ -25,7 +25,8 @@ $env:CC_x86_64_pc_windows_gnu = Join-Path $kitBin 'gcc.exe'
 $env:CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER = Join-Path $builtIn 'x86_64-w64-mingw32-gcc.exe'
 $env:CARGO_ENCODED_RUSTFLAGS = @('-C','link-self-contained=yes','-C',('dlltool='+(Join-Path $kitBin 'dlltool.exe'))) -join [char]31
 cargo test --release --locked --offline
-cargo test --release --locked --offline --manifest-path desktop/Cargo.toml
+cargo test --release --locked --offline --manifest-path wallet-ui/desktop/Cargo.toml
+cargo build --release --locked --offline --manifest-path wallet-ui/desktop/Cargo.toml
 ```
 
 The initial build hit a missing GNU assembler. Explicitly selecting the verified external DLL tool while keeping the bundled Rust linker resolved this. A separate clean build hit the legacy Windows path length ceiling inside the DLL tool. The packaging script uses short scratch paths.

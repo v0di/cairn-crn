@@ -3,7 +3,6 @@ package org.cairn.wallet;
 import static org.cairn.wallet.Ink.Glyph.*;
 import android.app.Activity;
 import android.graphics.Color;
-import android.text.InputType;
 import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
@@ -49,10 +48,11 @@ final class WalletPane {
     private final int widthCap;
     private LinearLayout root, content;
     private FrameLayout surface;
+    private View notice;
     private final boolean busy;
 
-    WalletPane(Activity activity,boolean dark,Account account,Input input,boolean hidden,boolean busy,int widthCap){
-        this.activity=activity;ui=new Ink(activity,dark);a=account;this.input=input;this.hidden=hidden;this.widthCap=widthCap;this.busy=busy;
+    WalletPane(Activity activity,Ink ink,Account account,Input input,boolean hidden,boolean busy,int widthCap){
+        this.activity=activity;ui=ink;a=account;this.input=input;this.hidden=hidden;this.widthCap=widthCap;this.busy=busy;
     }
 
     View build(Screen screen) {
@@ -94,14 +94,17 @@ final class WalletPane {
 
     void notice(String message){
         if(surface==null)return;
+        clearNotice();
         var panel=ui.card(12);
         ui.add(panel,ui.signal(message,ui.p.green(),13),0);
         panel.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         var placement=new FrameLayout.LayoutParams(-2,-2,Gravity.BOTTOM|Gravity.CENTER_HORIZONTAL);
         placement.bottomMargin=ui.dp(82);placement.leftMargin=ui.dp(16);placement.rightMargin=ui.dp(16);
         surface.addView(panel,placement);
+        notice=panel;
     }
 
+    void clearNotice(){if(notice!=null){surface.removeView(notice);notice=null;}}
 
     private void header() {
         var bar=ui.row();bar.setPadding(ui.dp(16),ui.dp(5),ui.dp(14),ui.dp(6));
@@ -119,7 +122,7 @@ final class WalletPane {
         ui.clickable(account,"Choose wallet. "+a.name,ui.p.paper(),0,()->input.action("wallet-picker"));
         ui.expand(bar,account);
         var network=ui.button(a.network,null,false,()->input.action("network-picker"));
-        var chip=new LinearLayout.LayoutParams(-2,ui.dp(44));
+        var chip=new LinearLayout.LayoutParams(-2,-2);
         chip.setMarginStart(ui.dp(8));chip.setMarginEnd(ui.dp(7));
         bar.addView(network,chip);
         bar.addView(ui.iconButton(BELL,"Notifications",()->input.action("notifications")),new LinearLayout.LayoutParams(ui.dp(44),ui.dp(44)));
@@ -172,13 +175,7 @@ final class WalletPane {
         iconHolder.addView(ui.icon(hidden?CLOSED_EYE:EYE,ui.p.balanceInk()),new FrameLayout.LayoutParams(ui.dp(20),ui.dp(20),Gravity.CENTER));
         heading.addView(toggle,new LinearLayout.LayoutParams(ui.dp(44),ui.dp(44)));
         ui.add(body,heading,0);
-        var amount=ui.row();
-        var value=ui.figures(hidden?"••••••":money(a.available),38,ui.p.balanceInk(),true);
-        value.setAutoSizeTextTypeUniformWithConfiguration(22,38,1,android.util.TypedValue.COMPLEX_UNIT_SP);
-        value.setMaxLines(1);
-        ui.expand(amount,value);
-        var ticker=ui.label("CRN",13,ui.p.balanceQuiet(),true);ticker.setPadding(ui.dp(8),0,0,0);amount.addView(ticker);
-        ui.add(body,amount,1);
+        ui.add(body,amountRow(display(a.available),38,ui.p.balanceInk(),ui.p.balanceQuiet()),1);
         ui.add(body,ui.label(a.freshness,12,ui.p.balanceQuiet(),false),8);
         var divider=new View(activity);divider.setBackgroundColor(ui.p.balanceRule());
         var line=new LinearLayout.LayoutParams(-1,ui.dp(1));line.topMargin=ui.dp(13);line.bottomMargin=ui.dp(10);body.addView(divider,line);
@@ -279,7 +276,7 @@ final class WalletPane {
         ui.add(content,steps,4);
         var totals=ui.card(16);
         ui.add(totals,ui.label("Amount",13,ui.p.quiet(),true),0);
-        ui.add(totals,ui.figures(display(a.amount)+" CRN",30,ui.p.text(),true),9);
+        ui.add(totals,amountRow(display(a.amount),30,ui.p.text(),ui.p.quiet()),9);
         ui.rule(totals,13);
         pair(totals,"Network fee",display(a.fee)+" CRN",true);
         pair(totals,"Total debit",display(a.total)+" CRN",true);
@@ -297,6 +294,19 @@ final class WalletPane {
         ui.add(content,ui.button("Edit details",BACK,false,()->input.action("SEND")),8);
     }
 
+    private LinearLayout amountRow(String amount,int size,int foreground,int unitColor){
+        var row=ui.row();
+        var value=ui.figures(amount,size,foreground,true);
+        value.setMaxLines(1);
+        value.setAutoSizeTextTypeUniformWithConfiguration(16,size,1,android.util.TypedValue.COMPLEX_UNIT_SP);
+        ui.expand(row,value);
+        var ticker=ui.label("CRN",13,unitColor,true);
+        ticker.setSingleLine(true);
+        ticker.setPaddingRelative(ui.dp(8),0,0,0);
+        row.addView(ticker);
+        return row;
+    }
+
     void pair(LinearLayout panel,String key,String value,boolean financial){
         var row=ui.row();
         ui.expand(row,ui.label(key,13,ui.p.quiet(),false));
@@ -307,7 +317,7 @@ final class WalletPane {
     }
 
     private void locked(){
-        content.setGravity(Gravity.CENTER_HORIZONTAL);
+        content.setGravity(Gravity.CENTER);
         var frame=ui.card(20);
         var brand=ui.row();
         brand.setGravity(Gravity.CENTER);
@@ -330,48 +340,24 @@ final class WalletPane {
         choice.setGravity(Gravity.CENTER);
         choice.addView(ui.button("Switch wallet",null,false,()->input.action("wallet-picker")));
         ui.add(frame,choice,8);
-        ui.add(content,frame,20);
+        boolean wide=widthCap<=0&&activity.getResources().getConfiguration().screenWidthDp>=480;
+        var size=new LinearLayout.LayoutParams(wide?ui.dp(420):-1,-2);
+        content.addView(frame,size);
     }
 
     private TextView centered(String text,float size,int color,boolean strong){
-        var label=ui.label(text,size,color,strong);
-        label.setGravity(Gravity.CENTER);
-        return label;
+        return ui.centered(text,size,color,strong);
     }
 
     EditText password(LinearLayout parent,String name){return password(parent,name,false);}
 
     private EditText password(LinearLayout parent,String name,boolean center) {
-        ui.add(parent,center?centered(name,13,ui.p.text(),true):ui.label(name,13,ui.p.text(),true),13);
-        var field=new EditText(activity);
-        field.setSingleLine(true);field.setTextSize(15);field.setTextColor(ui.p.text());field.setHintTextColor(ui.p.quiet());
-        field.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        field.setHint("Enter your password");field.setImeOptions(EditorInfo.IME_ACTION_GO);
-        field.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
-        field.setSaveEnabled(false);field.setMinimumHeight(ui.dp(46));field.setPadding(ui.dp(10),0,ui.dp(10),0);
-        var eye=ui.iconButton(EYE,"Show or hide password",()->{
-            int type=field.getInputType() & InputType.TYPE_MASK_VARIATION;
-            field.setInputType(InputType.TYPE_CLASS_TEXT|(type==InputType.TYPE_TEXT_VARIATION_PASSWORD?InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD:InputType.TYPE_TEXT_VARIATION_PASSWORD));
-            field.setSelection(field.length());
+        var field=ui.password(parent,name,center);
+        if(center)field.setOnEditorActionListener((text,id,event)->{
+            if(id!=EditorInfo.IME_ACTION_GO||busy)return false;
+            input.unlock(field);
+            return true;
         });
-        field.setOnEditorActionListener((text,id,event)->{if(id==EditorInfo.IME_ACTION_GO && !busy){input.unlock(field);return true;}return false;});
-        if(center){
-            var surface=new FrameLayout(activity);
-            surface.setBackground(ui.surface(ui.p.paper(),8,ui.p.line()));
-            field.setBackgroundColor(Color.TRANSPARENT);
-            field.setGravity(Gravity.CENTER);
-            field.setPadding(ui.dp(46),0,ui.dp(46),0);
-            surface.addView(field,new FrameLayout.LayoutParams(-1,ui.dp(46)));
-            surface.addView(eye,new FrameLayout.LayoutParams(ui.dp(44),ui.dp(44),Gravity.END|Gravity.CENTER_VERTICAL));
-            ui.add(parent,surface,7);
-        }else{
-            var row=ui.row();
-            field.setBackground(ui.surface(ui.p.paper(),8,ui.p.line()));
-            ui.expand(row,field);
-            var place=new LinearLayout.LayoutParams(ui.dp(44),ui.dp(44));
-            place.setMarginStart(ui.dp(6));row.addView(eye,place);
-            ui.add(parent,row,7);
-        }
         return field;
     }
 

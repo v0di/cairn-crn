@@ -119,6 +119,8 @@ impl Wallet {
             self.error.clear();
             self.password.zeroize();
             self.reveal = false;
+            self.forms.sensitive = None;
+            self.focus_password = false;
         }
         self.page = page;
         if page == Page::Inbox {
@@ -193,7 +195,10 @@ impl Wallet {
                 self.page = Page::Details;
                 self.call("cancel", json!({"op":"cancel"}));
             }
-            "backup" => self.feedback("Encrypted backup saved"),
+            "backup" => {
+                self.forms.sensitive = None;
+                self.feedback("Encrypted backup saved");
+            }
             "rename-wallet" | "rename-node" => {
                 self.profile = value;
                 self.feedback("Name saved");
@@ -297,7 +302,7 @@ impl Wallet {
                             ui.label(file.file_name().unwrap_or_default().to_string_lossy());
                         }
                     }
-                    self.secret_field(ui, t);
+                    let enter = self.secret_field(ui, t);
                     if mode == Setup::Create {
                         ui.label(
                             RichText::new(
@@ -308,8 +313,10 @@ impl Wallet {
                     }
                     self.inline_error(ui, t);
                     ui.horizontal_wrapped(|ui| {
-                        if action(ui, t, "Continue", Some(Icon::Arrow), true, vec2(107., 42.))
+                        if (action(ui, t, "Continue", Some(Icon::Arrow), true, vec2(107., 42.))
                             .clicked()
+                            || enter)
+                            && self.busy.is_none()
                         {
                             let name = self.forms.wallet_name.trim().to_owned();
                             if mode == Setup::Create {
@@ -336,6 +343,7 @@ impl Wallet {
                         if action(ui, t, "Back", Some(Icon::Back), false, vec2(84., 42.)).clicked()
                         {
                             self.password.zeroize();
+                            self.reveal = false;
                             self.forms.wallet_mode = None;
                             self.forms.wallet_file = None;
                             self.error.clear();
@@ -437,8 +445,7 @@ impl Wallet {
                     }
                     if row["active"] == true && !self.locked() {
                         if action(ui, t, "Back up", None, false, vec2(87., 39.)).clicked() {
-                            self.forms.sensitive =
-                                Some((id.into(), str_field(row, "name").into(), false));
+                            self.begin_wallet_dialog(id, str_field(row, "name"), false);
                         }
                         if action(ui, t, "Lock", Some(Icon::Lock), false, vec2(78., 39.)).clicked()
                         {
@@ -446,40 +453,56 @@ impl Wallet {
                         }
                     }
                     if action(ui, t, "Remove from list", None, false, vec2(126., 39.)).clicked() {
-                        self.forms.sensitive =
-                            Some((id.into(), str_field(row, "name").into(), true));
+                        self.begin_wallet_dialog(id, str_field(row, "name"), true);
                     }
                 });
             });
         }
-        if let Some((id, name, remove)) = self.forms.sensitive.clone() {
-            card(ui, t, 18, |ui| {
-                ui.label(heading(
-                    if remove {
-                        format!("Remove {name}?")
-                    } else {
-                        format!("Back up {name}")
-                    },
-                    18.,
-                    if remove { t.red } else { t.ink },
-                ));
-                ui.label(RichText::new(if remove{"The encrypted file stays on this device. Use Open existing wallet to add it again."}
-                    else{"Keep the encrypted file and its password to restore this wallet."}).color(t.quiet));
-                self.secret_field(ui, t);
-                if action(
-                    ui,
-                    t,
-                    if remove {
-                        "Remove wallet"
-                    } else {
-                        "Choose backup destination"
-                    },
-                    None,
-                    !remove,
-                    vec2(163., 40.),
-                )
-                .clicked()
-                {
+        ui.separator();
+        self.setup(ui, t);
+        self.inline_error(ui, t);
+    }
+
+    pub(super) fn begin_wallet_dialog(&mut self, id: &str, name: &str, remove: bool) {
+        self.password.zeroize();
+        self.reveal = false;
+        self.error.clear();
+        self.focus_password = true;
+        self.forms.sensitive = Some((id.into(), name.into(), remove));
+    }
+
+    pub(super) fn wallet_dialog(&mut self, ctx: &egui::Context, t: Theme) {
+        let Some((id, name, remove)) = self.forms.sensitive.clone() else {
+            return;
+        };
+        let modal = egui::Modal::new(egui::Id::unique("wallet authorization")).frame(
+            egui::Frame::new()
+                .fill(t.paper)
+                .stroke(Stroke::new(1., t.line))
+                .corner_radius(12)
+                .inner_margin(24),
+        );
+        let mut cancel = false;
+        let response = modal.show(ctx, |ui| {
+            t.apply(ui);
+            ui.set_width((ctx.content_rect().width() - 80.).clamp(220., 360.));
+            ui.vertical_centered(|ui| {
+                let title = if remove { format!("Remove {name}?") } else { format!("Back up {name}") };
+                ui.label(heading(title, 20., if remove {t.red} else {t.ink}));
+                ui.label(RichText::new(if remove {
+                    "The encrypted file stays on this device. Use Open existing wallet to add it again."
+                } else {
+                    "You will need this password to restore the encrypted backup."
+                }).color(t.quiet));
+                ui.add_space(4.);
+                let enter = self.password_field(ui, t, true);
+                self.inline_error(ui, t);
+                let label = if remove { "Remove wallet" } else { "Choose backup destination" };
+                let enabled = self.busy.is_none() && !self.password.is_empty();
+                let submit = ui.add_enabled_ui(enabled, |ui| {
+                    action(ui, t, label, None, !remove, vec2(ui.available_width(), 44.))
+                }).inner.clicked();
+                if enabled && (submit || enter) {
                     if remove {
                         self.authorize("remove-wallet", json!({"op":"remove-wallet","id":id}));
                     } else if let Some(path) = rfd::FileDialog::new()
@@ -492,15 +515,18 @@ impl Wallet {
                         self.send("backup", Command::Backup(path, secret));
                     }
                 }
-                if action(ui, t, "Cancel", None, false, vec2(75., 34.)).clicked() {
-                    self.forms.sensitive = None;
-                    self.password.zeroize();
-                }
+                cancel = action(ui, t, "Cancel", None, false, vec2(85., 38.)).clicked();
             });
+        });
+        if (cancel || response.should_close())
+            && !matches!(self.busy, Some("backup" | "remove-wallet"))
+        {
+            self.forms.sensitive = None;
+            self.password.zeroize();
+            self.reveal = false;
+            self.focus_password = false;
+            self.error.clear();
         }
-        ui.separator();
-        self.setup(ui, t);
-        self.inline_error(ui, t);
     }
 
     pub(super) fn nodes(&mut self, ui: &mut Ui, t: Theme) {

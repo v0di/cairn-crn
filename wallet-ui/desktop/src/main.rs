@@ -84,6 +84,7 @@ struct Wallet {
     hidden: bool,
     reveal: bool,
     password: String,
+    focus_password: bool,
     error: String,
     contact: Option<u64>,
     mark: egui::TextureHandle,
@@ -138,6 +139,7 @@ impl Wallet {
             hidden: false,
             reveal: false,
             password: String::new(),
+            focus_password: false,
             error: String::new(),
             contact: None,
             mark,
@@ -171,6 +173,9 @@ impl Wallet {
     }
 
     fn authorize(&mut self, kind: &'static str, value: Value) {
+        if self.busy.is_some() {
+            return;
+        }
         let password = Zeroizing::new(self.password.as_bytes().to_vec());
         self.password.zeroize();
         self.reveal = false;
@@ -185,6 +190,7 @@ impl Wallet {
         self.forms.clear_private();
         self.password.zeroize();
         self.reveal = false;
+        self.focus_password = false;
         self.balance = Value::Null;
         self.activity = Value::Null;
         self.reviewed = Value::Null;
@@ -244,6 +250,16 @@ impl Wallet {
                         self.node["state"] = json!("disconnected");
                     } else {
                         self.error = error;
+                        self.focus_password = matches!(
+                            reply.kind,
+                            "unlock"
+                                | "create-wallet"
+                                | "restore-wallet"
+                                | "open-file"
+                                | "send"
+                                | "backup"
+                                | "remove-wallet"
+                        );
                     }
                 }
             }
@@ -350,9 +366,16 @@ impl Wallet {
     fn header(&mut self, ui: &mut Ui, theme: Theme, compact: bool) {
         ui.horizontal(|ui| {
             if compact {
+                let title = match self.page {
+                    Page::Review => "Review",
+                    Page::Authorize => "Authorize",
+                    Page::Transaction => "Transaction",
+                    Page::Result => "Payment",
+                    _ => self.page.name(),
+                };
                 ui.add_sized(
                     vec2(99., 29.),
-                    egui::Label::new(heading(self.page.name(), 16., theme.ink)).truncate(),
+                    egui::Label::new(heading(title, 16., theme.ink)).truncate(),
                 );
             } else {
                 ui.label(heading(self.page.name(), 22., theme.ink));
@@ -535,21 +558,13 @@ impl Wallet {
             } else {
                 format_amount(self.balance["spendable"].as_str())
             };
-            let default_size = if narrow { 40. } else { 48. };
-            let measured = ui
-                .painter()
-                .layout_no_wrap(
-                    value.clone(),
-                    FontId::new(default_size, egui::FontFamily::Name("heading".into())),
-                    theme.balance_ink,
-                )
-                .size()
-                .x;
-            let size = (default_size * ((body.width() - 47.) / measured.max(1.)).min(1.)).max(17.);
-            ui.horizontal_wrapped(|ui| {
-                ui.label(heading(value, size, theme.balance_ink));
-                ui.label(heading("CRN", 15., theme.balance_quiet));
-            });
+            style::amount(
+                ui,
+                value,
+                if narrow { 40. } else { 48. },
+                theme.balance_ink,
+                theme.balance_quiet,
+            );
             let freshness = if self.balance.is_null() {
                 if self.busy == Some("wallet-view") {
                     "Loading wallet data".into()
@@ -1051,10 +1066,12 @@ impl Wallet {
             ui.add_space(10.);
             card(ui, theme, 24, |ui| {
                 ui.label(heading("Amount", 14., theme.quiet));
-                ui.label(
-                    RichText::new(format!("{} CRN", self.money(&self.reviewed, "amount")))
-                        .size(37.)
-                        .color(theme.ink),
+                style::amount(
+                    ui,
+                    self.money(&self.reviewed, "amount"),
+                    37.,
+                    theme.ink,
+                    theme.quiet,
                 );
                 ui.add_space(8.);
                 self.data_row(
@@ -1177,7 +1194,7 @@ impl Wallet {
                             12.,
                         );
                         ui.add_space(9.);
-                        let submitted = self.lock_password(ui, theme);
+                        let submitted = self.password_field(ui, theme, true);
                         if !self.error.is_empty() {
                             style::signal(ui, theme, public_error(&self.error), theme.red, 13.);
                         }
@@ -1216,29 +1233,46 @@ impl Wallet {
         });
     }
 
-    fn lock_password(&mut self, ui: &mut Ui, theme: Theme) -> bool {
-        ui.label(heading("Wallet password", 13., theme.ink));
+    fn password_field(&mut self, ui: &mut Ui, theme: Theme, centered: bool) -> bool {
+        let label = ui.label(heading("Wallet password", 13., theme.ink));
         let (bounds, _) =
             ui.allocate_exact_size(vec2(ui.available_width(), 44.), egui::Sense::hover());
-        let input_box = bounds.shrink2(vec2(43., 0.));
+        let input_box = Rect::from_min_max(
+            pos2(
+                bounds.left() + if centered { 43. } else { 12. },
+                bounds.top(),
+            ),
+            pos2(bounds.right() - 43., bounds.bottom()),
+        );
         let mut input = ui.new_child(
             UiBuilder::new()
-                .id_salt("centered password")
+                .id_salt("wallet password")
                 .max_rect(input_box)
                 .layout(Layout::top_down(Align::Center)),
         );
         let background = ui.painter().add(egui::Shape::Noop);
-        let field = input.add_sized(
-            input_box.size(),
-            egui::TextEdit::singleline(&mut self.password)
-                .password(!self.reveal)
-                .hint_text("Enter your password")
-                .align(egui::Align2::CENTER_CENTER)
-                .frame(egui::Frame::NONE)
-                .margin(egui::Margin::ZERO),
+        let field = input
+            .add_sized(
+                input_box.size(),
+                egui::TextEdit::singleline(&mut self.password)
+                    .password(!self.reveal)
+                    .hint_text("Enter your password")
+                    .align(if centered {
+                        egui::Align2::CENTER_CENTER
+                    } else {
+                        egui::Align2::LEFT_CENTER
+                    })
+                    .frame(egui::Frame::NONE)
+                    .margin(egui::Margin::ZERO),
+            )
+            .labelled_by(label.id);
+        if std::mem::take(&mut self.focus_password) {
+            field.request_focus();
+        }
+        ui.painter().set(
+            background,
+            egui::Shape::rect_filled(bounds, 8, theme.canvas),
         );
-        ui.painter()
-            .set(background, egui::Shape::rect_filled(bounds, 8, theme.paper));
         ui.painter().rect_stroke(
             bounds,
             8,
@@ -1282,28 +1316,7 @@ impl Wallet {
     }
 
     fn secret_field(&mut self, ui: &mut Ui, theme: Theme) -> bool {
-        ui.label(heading("Wallet password", 13., theme.ink));
-        ui.horizontal(|ui| {
-            let field = ui.add_sized(
-                vec2((ui.available_width() - 49.).max(90.), 42.),
-                egui::TextEdit::singleline(&mut self.password)
-                    .password(!self.reveal)
-                    .hint_text("Enter your password"),
-            );
-            if self
-                .toolbar_icon(
-                    ui,
-                    theme,
-                    if self.reveal { Icon::EyeOff } else { Icon::Eye },
-                    "Show or hide password",
-                )
-                .clicked()
-            {
-                self.reveal = !self.reveal;
-            }
-            field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter))
-        })
-        .inner
+        self.password_field(ui, theme, false)
     }
 
     fn content(&mut self, ui: &mut Ui, theme: Theme) {
@@ -1417,6 +1430,7 @@ impl eframe::App for Wallet {
                     });
                 });
         });
+        self.wallet_dialog(&ctx, theme);
         #[cfg(feature = "visual-fixtures")]
         self.capture(&ctx);
     }
@@ -1485,6 +1499,9 @@ impl Wallet {
         } else {
             Page::Overview
         };
+        if view == "password" {
+            app.begin_wallet_dialog("fixture", name, false);
+        }
         app.fixture = Some(Fixture {
             path: output,
             requested: false,
@@ -1529,6 +1546,18 @@ fn data_root() -> PathBuf {
         .join("CairnRust")
 }
 
+fn app_icon() -> egui::IconData {
+    let tile = image::load_from_memory(include_bytes!("../assets/cairn-app.png"))
+        .expect("Bundled Cairn app icon")
+        .into_rgba8();
+    let (width, height) = tile.dimensions();
+    egui::IconData {
+        rgba: tile.into_raw(),
+        width,
+        height,
+    }
+}
+
 fn main() -> eframe::Result<()> {
     let args = std::env::args_os().skip(1).collect::<Vec<_>>();
     #[cfg(feature = "visual-fixtures")]
@@ -1544,6 +1573,7 @@ fn main() -> eframe::Result<()> {
             "CAIRN visual fixture",
             eframe::NativeOptions {
                 viewport: egui::ViewportBuilder::default()
+                    .with_icon(app_icon())
                     .with_inner_size(sizes)
                     .with_clamp_size_to_monitor_size(false),
                 ..Default::default()
@@ -1572,6 +1602,7 @@ fn main() -> eframe::Result<()> {
         "CAIRN Wallet",
         eframe::NativeOptions {
             viewport: egui::ViewportBuilder::default()
+                .with_icon(app_icon())
                 .with_inner_size([1440., 900.])
                 .with_min_inner_size([420., 580.]),
             ..Default::default()

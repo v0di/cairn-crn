@@ -103,6 +103,36 @@ fn testnet_workspace_detects_a_late_start_shutdown_and_restart() -> RunResult<()
 }
 
 #[test]
+fn selecting_an_offline_saved_node_keeps_the_working_connection() -> RunResult<()> {
+    let root = Directory::new()?;
+    let net = Network::named("testnet")?;
+    let first_path = root.0.join("testnet/node-v2");
+    let other_path = root.0.join("another-node");
+    let _first = LocalNode::start(&first_path, net)?;
+    let second = LocalNode::start(&other_path, net)?;
+    let mut ui = Workspace::open(&root.0, "testnet", true)?;
+    let registered = ui.attach_local("Other node", &other_path)?;
+    let other = &registered["nodes"][1]["id"];
+    ui.execute(json!({"op":"use-node","id":"desktop"}), &[])?;
+    drop(second);
+    assert_eq!(
+        ui.execute(json!({"op":"use-node","id":other}), &[])
+            .unwrap_err()
+            .to_string(),
+        "rpc-profile-not-running"
+    );
+    assert_eq!(
+        ui.execute(json!({"op":"workspace"}), &[])?["nodes"][0]["active"],
+        true
+    );
+    assert_eq!(
+        ui.execute(json!({"op":"node-status"}), &[])?["state"],
+        "connected"
+    );
+    Ok(())
+}
+
+#[test]
 fn existing_encrypted_wallet_stays_intact_and_requires_its_own_password() -> RunResult<()> {
     let root = Directory::new()?;
     let network = Network::named("regtest")?;

@@ -1,17 +1,28 @@
-param([switch]$Offline, [string]$Evidence = 'evidence/m35-android-maven.json')
+param(
+    [switch]$Offline,
+    [switch]$WalletUi,
+    [string]$Evidence = 'evidence/m35-android-maven.json'
+)
 $ErrorActionPreference = 'Stop'
 if (!$env:JAVA_HOME -or !$env:ANDROID_HOME) { throw 'Set JAVA_HOME and ANDROID_HOME' }
 $repo = Split-Path -Parent $PSScriptRoot
 $target = Join-Path $repo $Evidence
-$options = @('--no-daemon','--max-workers=2',':app:cairnInventory')
+$options = @('--no-daemon','--max-workers=2')
+$project = Join-Path $repo 'mobile/android'
+if ($WalletUi) {
+    $project = Join-Path $repo 'wallet-ui/android'
+    $options += @('-I',(Join-Path $PSScriptRoot 'wallet-ui-android-inventory.gradle'),'walletDependencyAudit')
+} else {
+    $options += ':app:cairnInventory'
+}
 if ($Offline) { $options += '--offline' }
-Push-Location (Join-Path $repo 'mobile/android')
+Push-Location $project
 try {
     $inventory = & .\gradlew.bat @options 2>&1
     if ($LASTEXITCODE -ne 0) { $inventory | Out-Host; throw 'Gradle dependency resolution failed' }
 } finally { Pop-Location }
 $rows = @($inventory | ForEach-Object {
-    if ($_ -match '^CAIRN_DEP\|(runtime|instrumentation|build)\|([A-Za-z0-9_.-]+:[A-Za-z0-9_.-]+)\|([A-Za-z0-9+_.-]+)$') {
+    if ($_ -match '^CAIRN_DEP\|(runtime|instrumentation|test|build)\|([A-Za-z0-9_.-]+:[A-Za-z0-9_.-]+)\|([A-Za-z0-9+_.-]+)$') {
         [pscustomobject]@{scope=$Matches[1];name=$Matches[2];version=$Matches[3]}
     }
 } | Sort-Object scope,name,version -Unique)

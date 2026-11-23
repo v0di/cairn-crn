@@ -152,6 +152,25 @@ pub fn heading(text: impl Into<String>, size: f32, ink: Color32) -> RichText {
         .color(ink)
 }
 
+pub fn amount(ui: &mut Ui, value: String, size: f32, ink: Color32, unit_ink: Color32) {
+    let unit = "CRN";
+    let unit_size = 15.;
+    let font = FontFamily::Name("heading".into());
+    let measure = |text: &str, size| {
+        ui.painter()
+            .layout_no_wrap(text.to_owned(), FontId::new(size, font.clone()), ink)
+            .size()
+            .x
+    };
+    let available =
+        ui.available_width() - measure(unit, unit_size) - ui.spacing().item_spacing.x - 3.;
+    let scale = (available / measure(&value, size).max(1.)).min(1.);
+    ui.horizontal(|ui| {
+        ui.label(heading(value, (size * scale).max(16.), ink));
+        ui.label(heading(unit, unit_size, unit_ink));
+    });
+}
+
 pub fn signal(ui: &mut Ui, theme: Theme, label: &str, hue: Color32, size: f32) {
     let gap = 15.;
     let text = ui.painter().layout(
@@ -367,7 +386,12 @@ pub fn action(
     primary: bool,
     size: Vec2,
 ) -> egui::Response {
-    let ink = if primary { theme.action_ink } else { theme.ink };
+    let enabled = ui.is_enabled();
+    let ink = if enabled && primary {
+        theme.action_ink
+    } else {
+        theme.ink
+    };
     let text = ui.painter().layout_no_wrap(
         label.to_owned(),
         FontId::new(13., FontFamily::Name("heading".into())),
@@ -379,9 +403,14 @@ pub fn action(
         vec2(size.x.max(content_width + 23.), size.y.max(32.)),
         egui::Sense::click(),
     );
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label));
-    let opacity = if ui.is_enabled() { 1. } else { 0.48 };
-    let color = if primary { theme.action } else { theme.paper };
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
+    let color = if !enabled {
+        theme.fill
+    } else if primary {
+        theme.action
+    } else {
+        theme.paper
+    };
     let color = if response.is_pointer_button_down_on() {
         color.lerp_to_gamma(theme.teal, 0.26)
     } else {
@@ -390,8 +419,15 @@ pub fn action(
     ui.painter().rect(
         rect,
         8,
-        color.linear_multiply(opacity),
-        Stroke::new(1., if primary { theme.action } else { theme.line }),
+        color,
+        Stroke::new(
+            1.,
+            if enabled && primary {
+                theme.action
+            } else {
+                theme.line
+            },
+        ),
         StrokeKind::Inside,
     );
     let fade = ui
@@ -416,13 +452,13 @@ pub fn action(
             rect.center() - vec2(content_width / 2. - 8., 0.),
             16.,
             glyph,
-            ink.linear_multiply(opacity),
+            ink,
         );
     }
     ui.painter().galley(
         rect.center() + vec2(-content_width / 2. + reserved, -text.size().y / 2.),
         text,
-        ink.linear_multiply(opacity),
+        ink,
     );
     response
 }

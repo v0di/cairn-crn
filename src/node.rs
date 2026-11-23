@@ -28,6 +28,7 @@ const MAX_POOL: usize = 2048;
 const MAX_PEERS: usize = 16;
 const MAX_OUTBOUND: usize = 8;
 const RETRY: Duration = Duration::from_secs(6);
+const SYNC_INTERVAL: Duration = Duration::from_secs(3);
 
 #[derive(Default)]
 struct Pool {
@@ -555,6 +556,7 @@ struct Peer<'a> {
     egress: Budget,
     cursor: Option<Id>,
     blocks: BTreeMap<Id, Instant>,
+    block_retry: Instant,
     txs: BTreeMap<Id, Instant>,
 }
 
@@ -572,6 +574,9 @@ impl Peer<'_> {
     }
 
     fn sync(&mut self) -> RunResult<()> {
+        if Instant::now() < self.block_retry {
+            return Ok(());
+        }
         let locator = self
             .engine
             .store
@@ -650,7 +655,7 @@ impl Peer<'_> {
         let ids = wire::hashes(&msg["ids"], 32)?;
         let mut request = Vec::new();
         match kind {
-            "b" if self.blocks.is_empty() => {
+            "b" if self.blocks.is_empty() && Instant::now() >= self.block_retry => {
                 for id in &ids {
                     if !self.engine.store.contains(id)? {
                         self.blocks.insert(*id, Instant::now());
@@ -709,7 +714,11 @@ impl Peer<'_> {
                         if matches!(
                             error.to_string().as_str(),
                             "orphan" | "future" | "local-capacity"
-                        ) => {}
+                        ) =>
+                    {
+                        // Keep the cursor and retry on the next normal sync cycle.
+                        self.block_retry = Instant::now() + SYNC_INTERVAL;
+                    }
                     Err(error) => return Err(error),
                 }
                 if self.blocks.is_empty() {
@@ -746,6 +755,7 @@ fn session(
         egress: Budget::default(),
         cursor: None,
         blocks: BTreeMap::new(),
+        block_retry: Instant::now(),
         txs: BTreeMap::new(),
     };
     let Network { id, .. } = engine.store.net;
@@ -850,7 +860,7 @@ fn session(
                 tx_offset += batch.len();
                 peer.send(json!({"t":"inv", "kind":"t", "ids":batch}))?;
             }
-            deadline = Instant::now() + Duration::from_secs(3);
+            deadline = Instant::now() + SYNC_INTERVAL;
         }
         Ok(())
     })();

@@ -14,8 +14,13 @@ import android.graphics.Shader;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
+import android.graphics.drawable.StateListDrawable;
+import android.text.InputType;
+import android.text.method.PasswordTransformationMethod;
 import android.view.Gravity;
 import android.view.View;
+import android.view.inputmethod.EditorInfo;
+import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -75,6 +80,59 @@ final class Ink {
         row.addView(title,new LinearLayout.LayoutParams(-2,-2));
         return row;
     }
+    TextView centered(String value,float size,int color,boolean strong) {
+        var label=label(value,size,color,strong);
+        label.setGravity(Gravity.CENTER);
+        return label;
+    }
+    private StateListDrawable inputSurface(int fill) {
+        var states=new StateListDrawable();
+        states.addState(new int[]{android.R.attr.state_focused},surface(fill,8,p.teal));
+        states.addState(new int[]{},surface(fill,8,p.line));
+        return states;
+    }
+    EditText field(String name,String hint,int inputType) {
+        var field=new EditText(context);
+        field.setInputType(inputType);
+        field.setTextSize(15);
+        field.setTypeface(regular);
+        field.setTextColor(p.text);
+        field.setHintTextColor(p.quiet);
+        field.setHint(hint);
+        field.setContentDescription(name);
+        field.setSaveEnabled(false);
+        field.setMinimumHeight(dp(46));
+        field.setBackground(inputSurface(p.canvas));
+        field.setPaddingRelative(dp(11),dp(9),dp(11),dp(9));
+        return field;
+    }
+    EditText password(LinearLayout parent,String name,boolean center) {
+        add(parent,center?centered(name,13,p.text,true):label(name,13,p.text,true),13);
+        var field=field(name,"Enter your password",InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        field.setSingleLine(true);
+        field.setTransformationMethod(PasswordTransformationMethod.getInstance());
+        field.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+        field.setImeOptions(EditorInfo.IME_ACTION_GO|EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
+        field.setGravity(center?Gravity.CENTER:Gravity.START|Gravity.CENTER_VERTICAL);
+        field.setPaddingRelative(dp(center?46:11),dp(10),dp(46),dp(10));
+        var surface=new FrameLayout(context);
+        surface.addView(field,new FrameLayout.LayoutParams(-1,-2));
+        var eye=new FrameLayout(context);
+        var iconSize=new FrameLayout.LayoutParams(dp(20),dp(20),Gravity.CENTER);
+        eye.addView(icon(Glyph.EYE,p.text),iconSize);
+        clickable(eye,"Show password",Color.TRANSPARENT,0,()->{
+            boolean showing=field.getTransformationMethod()!=null;
+            int start=field.getSelectionStart(),end=field.getSelectionEnd();
+            field.setTransformationMethod(showing?null:PasswordTransformationMethod.getInstance());
+            if(start>=0&&end>=0)field.setSelection(start,end);
+            eye.removeAllViews();
+            eye.addView(icon(showing?Glyph.CLOSED_EYE:Glyph.EYE,p.text),iconSize);
+            eye.setContentDescription(showing?"Hide password":"Show password");
+        });
+        surface.addView(eye,new FrameLayout.LayoutParams(dp(44),dp(44),Gravity.END|Gravity.CENTER_VERTICAL));
+        add(parent,surface,7);
+        return field;
+    }
     TextView identifier(String value) {
         var text=label(value,13,p.text,false);
         text.setTypeface(Typeface.MONOSPACE);
@@ -126,7 +184,7 @@ final class Ink {
             var geometry=new LinearLayout.LayoutParams(dp(19),dp(19));
             geometry.setMarginEnd(dp(6));control.addView(icon(glyph,foreground),geometry);
         }
-        var titleView=label(title,13,foreground,true);titleView.setGravity(Gravity.CENTER);
+        var titleView=centered(title,13,foreground,true);
         control.addView(titleView,new LinearLayout.LayoutParams(-2,-2));
         clickable(control,title,primary?p.action:p.paper,primary?0:p.line,action);
         return control;

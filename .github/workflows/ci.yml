@@ -65,6 +65,10 @@ jobs:
       - run: cargo +1.100.0 fmt --manifest-path desktop/Cargo.toml --check
       - run: cargo +1.100.0 clippy --manifest-path desktop/Cargo.toml --all-targets --locked -- -D warnings
       - run: cargo +1.100.0 test --manifest-path desktop/Cargo.toml --release --locked
+      - run: cargo +1.100.0 fmt --manifest-path wallet-ui/desktop/Cargo.toml --check
+      - run: cargo +1.100.0 clippy --manifest-path wallet-ui/desktop/Cargo.toml --all-targets --features visual-fixtures --locked -- -D warnings
+      - run: cargo +1.100.0 test --manifest-path wallet-ui/desktop/Cargo.toml --release --features visual-fixtures --locked
+      - run: cargo +1.100.0 build --manifest-path wallet-ui/desktop/Cargo.toml --release --locked
   android:
     runs-on: windows-latest
     timeout-minutes: 45
@@ -81,11 +85,14 @@ jobs:
         run: |
           $env:JAVA_HOME = $env:JAVA_HOME_21_X64
           $sdk = Join-Path $env:ANDROID_HOME 'cmdline-tools/latest/bin/sdkmanager.bat'
-          & $sdk 'platforms;android-36' 'build-tools;36.0.0' 'ndk;30.0.16248370'
+          & $sdk 'platforms;android-36' 'platforms;android-37.0' 'build-tools;36.0.0' 'ndk;30.0.16248370'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $ndk = Join-Path $env:ANDROID_HOME 'ndk/30.0.16248370'
           ./tools/build-android.ps1 -Ndk $ndk
           ./tools/verify-android.ps1 -Ndk $ndk
+          $env:CAIRN_ANDROID_LIBS = Join-Path $PWD 'var/android-jni'
+          ./wallet-ui/android/gradlew.bat -p wallet-ui/android --no-daemon assemblePreviewDebug assembleLiveDebug testLiveDebugUnitTest lintLiveRelease bundleLiveRelease
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
   ios:
     runs-on: macos-latest
     timeout-minutes: 35

@@ -15,6 +15,8 @@ The network uses the existing CRN1 framing. A frame begins with four ASCII magic
 
 The service caps 16 active connections including up to eight initiated connections. There are up to four outstanding block requests and 28 transaction requests per peer with separate time budgets. The sliding ten-second ingress and egress windows hold at most 128 frames and 4 MiB. A partial frame is read for at most five seconds and only one is assembled at a time per connection. A fresh locator exchange every three seconds advances history and revisits previously unseen or future blocks. The service retains a bounded list of IP endpoints and per-endpoint outbound retry state.
 
+A requested block that cannot be admitted because of a future timestamp, missing parent, or local capacity defers new block requests to that peer for one sync interval. Successful validated blocks advance the peer cursor. Other peers can continue syncing.
+
 ## Local administrative API
 
 Protocol `CRNA` uses the same frame with an independent magic. It accepts exactly one authenticated call per loopback connection. A request contains `version:1`, `network`, `token`, `method`, and `params`. The reply contains either `result` or `error`. The token is 32 bytes of OS randomness and changes on every start. The profile's private descriptor identifies the current address and network. Concurrent administration is capped at eight connections.

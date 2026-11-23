@@ -50,10 +50,8 @@ final class Controls {
     private void description(Ink ui,LinearLayout target,String text){ui.add(target,ui.label(text,13,ui.p.quiet(),false),8);}
     private EditText field(Ink ui,LinearLayout parent,String label,String initial,int inputType,Consumer<String> changed){
         ui.add(parent,ui.label(label,13,ui.p.text(),true),10);
-        var field=new EditText(owner);
-        field.setTextSize(15);field.setInputType(inputType);field.setTextColor(ui.p.text());
-        field.setSaveEnabled(false);field.setPadding(ui.dp(11),ui.dp(9),ui.dp(11),ui.dp(9));field.setMinimumHeight(ui.dp(46));
-        field.setBackground(ui.surface(ui.p.paper(),8,ui.p.line()));field.setText(initial);
+        var field=ui.field(label,"",inputType);
+        field.setText(initial);
         field.addTextChangedListener(new TextWatcher(){
             @Override public void beforeTextChanged(CharSequence s,int start,int count,int after){}
             @Override public void onTextChanged(CharSequence s,int start,int before,int count){changed.accept(s.toString());}
@@ -75,6 +73,7 @@ final class Controls {
             description(ui,info,"Start a new encrypted CRN wallet.");
             button(ui,info,"Restore wallet",WALLET,false,()->owner.setup("restore-wallet"));
             description(ui,info,"Import an encrypted Cairn wallet file. The original stays in place.");
+            button(ui,info,"Choose network",NETWORK,false,()->owner.action("network-picker"));
             button(ui,info,"Configure a node",NETWORK,false,()->owner.navigate(WalletPane.Screen.NETWORK));
             return;
         }
@@ -84,7 +83,10 @@ final class Controls {
             if(!owner.imported.isEmpty())description(ui,info,"Encrypted file selected");
         }
         var input=pane.password(info,"Wallet password");
-        input.setOnEditorActionListener((a,b,c)->false);
+        input.setOnEditorActionListener((view,id,event)->{
+            if(id!=android.view.inputmethod.EditorInfo.IME_ACTION_GO)return false;
+            owner.finishSetup(input);return true;
+        });
         description(ui,info,"Use 12–1,024 bytes. Keep the password with your backup.");
         button(ui,info,owner.busy?"Working…":"Continue",ARROW,true,()->owner.finishSetup(input));
         button(ui,info,"Cancel",BACK,false,()->{owner.setupMode="";owner.render();});
@@ -116,6 +118,9 @@ final class Controls {
         String issue=owner.node.optString("problem");
         if(state.equals("unconfigured"))description(ui,summary,"Pair with a node on "+owner.networkTitle()+" using its wallet invitation.");
         if(state.equals("disconnected")&&!issue.isEmpty())description(ui,summary,WalletActivity.message(issue));
+        if(owner.needsLocalNetworkPermission()){
+            button(ui,summary,"Allow local network access",NETWORK,false,()->owner.allowLocalNetwork(()->owner.requestStatus(true)));
+        }
         button(ui,summary,"Reconnect",NETWORK,false,()->owner.requestStatus(true));
         var nodes=owner.profile.optJSONArray("nodes");
         if(nodes!=null)for(int i=0;i<nodes.length();i++){
@@ -161,7 +166,10 @@ final class Controls {
         pane.pair(panel,"Total debit",owner.hidden?"•••••":WalletPane.money(owner.review.optString("total"))+" CRN",true);
         description(ui,panel,"Use your wallet password to sign and submit the transaction you reviewed.");
         var password=pane.password(panel,"Wallet password");
-        password.setOnEditorActionListener((a,b,c)->false);
+        password.setOnEditorActionListener((view,id,event)->{
+            if(id!=android.view.inputmethod.EditorInfo.IME_ACTION_GO)return false;
+            owner.submitPayment(password);return true;
+        });
         button(ui,panel,owner.busy?"Submitting…":"Sign and submit",LOCK,true,()->owner.submitPayment(password));
         button(ui,panel,"Back to review",BACK,false,()->owner.navigate(WalletPane.Screen.REVIEW));
         if(!owner.problem.isEmpty())button(ui,panel,"Review again",ARROW,false,()->owner.navigate(WalletPane.Screen.SEND));
@@ -227,7 +235,7 @@ final class Controls {
         button(ui,connection,"Network settings",NETWORK,false,()->owner.navigate(WalletPane.Screen.NETWORK));
         button(ui,connection,"Notifications",BELL,false,owner::notifications);
         var about=box(ui,body,"About CAIRN");
-        description(ui,about,"Wallet 0.6.0 · Rust core 0.3.0");
+        description(ui,about,"Wallet 0.6.1 · Rust core 0.3.0");
     }
 
     private void activity(Ink ui,LinearLayout body){

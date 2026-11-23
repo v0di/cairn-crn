@@ -512,6 +512,9 @@ impl Workspace {
                     .iter_mut()
                     .find(|n| n.id == id)
                     .ok_or("node-selection")?;
+                let mut connection = None;
+                let mut removed_active = false;
+                let mut removed_pairing = false;
                 match operation {
                     "rename-node" => {
                         wire::fields(&request, &["op", "id", "name"])?;
@@ -519,26 +522,40 @@ impl Workspace {
                     }
                     "remove-node" => {
                         wire::fields(&request, &["op", "id"])?;
+                        removed_pairing = row.local.is_none();
                         updated.nodes.retain(|n| n.id != id);
                         if updated.connected.as_deref() == Some(id) {
                             updated.connected = None;
+                            removed_active = true;
                         }
                     }
                     _ => {
                         wire::fields(&request, &["op", "id"])?;
+                        let endpoint = self.endpoint_for(row)?;
+                        let chain = endpoint.call("status", json!({}))?;
+                        if chain["network"] != self.net.name() {
+                            return Err("node-network".into());
+                        }
+                        connection = Some((endpoint, row.endpoint.clone()));
                         updated.connected = Some(id.to_owned());
                     }
                 }
                 self.commit(updated)?;
-                if operation != "rename-node" {
+                if let Some((endpoint, address)) = connection {
+                    self.wallet.select_connection(Some(endpoint), Some(address));
+                    self.latest_contact = Some(now());
+                } else if removed_active {
+                    self.wallet.select_connection(None, None);
                     self.latest_contact = None;
-                    self.connect_current()?;
-                    if operation == "remove-node" {
-                        let path = node_path(&self.root, id);
-                        if path.is_file() {
-                            fs::remove_file(path)?;
-                        }
-                    }
+                }
+                if removed_pairing
+                    && let Err(error) = fs::remove_file(node_path(&self.root, id))
+                    && error.kind() != ErrorKind::NotFound
+                {
+                    self.note(
+                        "warning",
+                        "The removed node’s pairing file could not be deleted",
+                    );
                 }
                 self.wallet_info()
             }

@@ -1,0 +1,28 @@
+{
+  "network": "regtest",
+  "loopbackOnly": true,
+  "stalledConnectionsOpened": 40,
+  "connectionsCompleted": 1500,
+  "sampledPrivateBytes": [
+    1249280,
+    1249280,
+    1249280,
+    1249280,
+    1253376,
+    1253376,
+    1253376,
+    1253376,
+    1220608,
+    1191936,
+    1191936,
+    1265664,
+    1191936,
+    1191936,
+    1191936
+  ],
+  "privateBytesAfterIdle": 1191936,
+  "elapsedSeconds": 54.64,
+  "tipUnchanged": true,
+  "orderlyShutdown": true,
+  "replayVerified": true
+}

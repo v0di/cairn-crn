@@ -1,20 +1,42 @@
 buildscript {
     repositories { google(); mavenCentral() }
-    dependencies { classpath 'com.android.tools.build:gradle:8.13.0' }
+    dependencies { classpath 'com.android.tools.build:gradle:9.5.2' }
+    // Keep the supported AGP/Gradle pair and patch its build-time dependencies.
+    def fixedBuildVersions = [
+        'com.google.guava:guava': '33.7.2-jre',
+        'org.apache.commons:commons-compress': '1.26.2',
+        'org.apache.commons:commons-lang3': '3.22.0',
+        'org.bitbucket.b_c:jose4j': '0.9.6',
+        'org.bouncycastle:bcpkix-jdk18on': '1.85',
+        'org.bouncycastle:bcprov-jdk18on': '1.85',
+        'org.bouncycastle:bcutil-jdk18on': '1.85',
+        'org.jdom:jdom2': '2.0.6.1'
+    ]
+    configurations.classpath.resolutionStrategy.eachDependency { dependency ->
+        def request = dependency.requested
+        def version = fixedBuildVersions["${request.group}:${request.name}"]
+        if (request.group == 'io.netty' && request.version?.startsWith('4.1.')) {
+            version = '4.1.137.Final'
+        }
+        if (version != null) {
+            dependency.useVersion(version)
+            dependency.because('Use the patched version reported by the wallet build advisory check')
+        }
+    }
 }
 
 apply plugin: 'com.android.application'
 
 android {
     namespace 'org.cairn.wallet'
-    compileSdk 36
+    compileSdk 37
     buildToolsVersion '36.0.0'
     defaultConfig {
         applicationId 'org.cairn.wallet'
         minSdk 29
-        targetSdk 36
-        versionCode 18
-        versionName '0.6.0'
+        targetSdk 37
+        versionCode 19
+        versionName '0.6.1'
         ndk { abiFilters 'arm64-v8a', 'x86_64' }
     }
     flavorDimensions += 'entry'
@@ -41,9 +63,15 @@ androidComponents {
 }
 
 dependencies {
-    implementation 'com.google.zxing:core:3.5.3'
-    implementation 'androidx.camera:camera-camera2:1.5.1'
-    implementation 'androidx.camera:camera-lifecycle:1.5.1'
-    implementation 'androidx.camera:camera-view:1.5.1'
+    constraints {
+        implementation('com.google.guava:guava:33.7.2-android') {
+            because 'CameraX resolves Guava and must use the Android version with the deserialization fix'
+        }
+    }
+    implementation 'com.google.zxing:core:3.5.4'
+    implementation 'androidx.camera:camera-camera2:1.7.0'
+    implementation 'androidx.camera:camera-lifecycle:1.7.0'
+    implementation 'androidx.camera:camera-view:1.7.0'
     implementation 'androidx.appcompat:appcompat:1.8.0'
+    testImplementation 'junit:junit:4.13.2'
 }
