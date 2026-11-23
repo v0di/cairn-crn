@@ -1,0 +1,23 @@
+[
+  {
+    "scope": "workspace",
+    "remaining": [
+      "Cairn-Wallet-0.6.7",
+      "cairn-linux-x64.tar.gz",
+      "cairn-linux-x64.tar.gz.sha256"
+    ],
+    "retainedWhileInUse": []
+  },
+  {
+    "scope": "desktop",
+    "remaining": [
+      "Cairn-Wallet-0.6.5",
+      "Cairn-Wallet-0.6.7",
+      "cairn-linux-x64.tar.gz",
+      "cairn-linux-x64.tar.gz.sha256"
+    ],
+    "retainedWhileInUse": [
+      "Cairn-Wallet-0.6.5"
+    ]
+  }
+]

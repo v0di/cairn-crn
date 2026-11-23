@@ -1,0 +1,24 @@
+{
+  "desktopSource": "21886c5b16deabc18e98870a5223f1ccb73f1d9e",
+  "desktopSha256": "f2728ca54ec465eb515212056be96f0c43fc8077124c097a28c006fefbee86b1",
+  "unchangedArtifactSource": "5b47d8628d0cc7804769a6b6064ca27129ee8d39",
+  "unchangedArtifacts": [
+    "Windows/cairn-rust.exe",
+    "Android/CairnNativeWallet-live-debug.apk",
+    "Android/CairnNativeWallet-live-release-unsigned.aab"
+  ],
+  "workspaceCasesPassed": 6,
+  "desktopCasesPassed": 7,
+  "operatorIntegrationCasesPassed": 2,
+  "simultaneousNodes": 3,
+  "walletNetworkDuringTest": "testnet",
+  "nodeNetworks": [
+    "mainnet",
+    "regtest"
+  ],
+  "visualFixtureWidths": [
+    420,
+    960,
+    1280
+  ]
+}

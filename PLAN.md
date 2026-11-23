@@ -103,3 +103,9 @@
 2. Run tools/verify-networks.ps1 against the release CLI. Verify two peers per chain, cross-network rejection, clean shutdown, supply, and chain replay. Run the five-node payment demo and peer-churn test.
 3. Run the parser and validation campaign, storage and wallet measurements, Android native builds, tests, lint, and artifact checks. Verify that the test APK matches the previous signing certificate before attempting installation.
 4. Render the desktop Network, create-node, Mining, and lock views. Install the verified release and retain one supported package per platform in dist.
+
+## Wallet 0.6.7 saved-node checks
+
+1. Use `cargo test --locked --offline --release --target x86_64-pc-windows-gnu` to verify the existing ledger, storage, phone protocol, and workspace behavior.
+2. With `CAIRN_TEST_BIN` pointing to the release CLI, run the desktop `operator::tests::` checks explicitly with `--ignored`. Verify concurrent launch across chains, selection, failed selection, and graceful shutdown.
+3. Check narrow and wide versions of the unified Network list and the Settings picker. Verify package hashes and isolated Windows startup before updating the shortcut.

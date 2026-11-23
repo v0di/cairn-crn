@@ -159,3 +159,9 @@ Windows packaging and native startup passed. Android 0.5.0 installed in place wi
 - The signed Android 0.6.5 test APK matches the previous signing certificate. ADB saw no authorized physical phone during installation checks.
 - The Desktop shortcut points to the verified 0.6.5 release. Superseded builds and checkpoints were moved out of dist into local archives. There were no running Cairn nodes after the final Windows process check.
 - The current Linux CLI archive passed two same-host builds and the offline VM recovery and disk-full checks. Dist retains only the current wallet release and that Linux archive with its checksum.
+
+## Wallet 0.6.7 saved nodes
+
+- **Choose local profile** registers an existing running or stopped profile. The saved node card shows its network, state, folder, and available storage details. Opening it shows additional metadata and live details when available.
+- Network lists all saved nodes together. Saved profiles can start independently across Mainnet, Testnet, and Regtest. **Use this node** verifies and selects the running node and its network. Offline selection is in **Settings → Wallet network**.
+- The Desktop shortcut opens the verified 0.6.7 build. The companion Android APK and bundle retain the 0.6.5 build. Windows reported the phone offline during the update check. Windows also held files open in the older Desktop 0.6.5 package, which remains in place.

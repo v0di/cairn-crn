@@ -57,3 +57,7 @@ The desktop lists wallet sections in a left sidebar and keeps the account overvi
 Desktop wallet connections use local profiles. The desk app can still issue an authenticated Android pairing invitation through the selected local node. Creating a node requires an empty folder and gives it an explicit network. The desktop launch settings live in a versioned local JSON file beside the chain database. Imported profiles can be started with reviewed settings. Removal drops the wallet's saved entry. The profile's chain data is retained.
 
 Shutdown goes through the authenticated local endpoint and waits for the exclusive storage lease. The wallet keeps the lease while it removes the saved entry from its workspace. A timeout leaves the entry available for inspection and retry. Mining retries with a fresh template after a bounded nonce batch or a competing tip and stays cancellable between batches.
+
+## Independent local profiles and wallet network selection
+
+The desktop aggregates the per-network indexes into a single saved-node list. Registration derives the profile network from verified local metadata and works when a profile is stopped. Launch uses the profile's own directory, network, and listener settings. Selecting a node verifies it in its network workspace before switching the wallet context. A failed selection preserves the current connection and network. A successful switch clears network-specific wallet data and pending payment reviews. Settings retains a wallet network picker for offline use.

@@ -58,3 +58,12 @@
 | Cached pairing QR and integrated node controls | `wallet-ui/desktop/src/operator.rs`, `model.rs`, `qr.rs` | Isolated CLI-backed node startup, TLS phone pairing, mining, and shutdown |
 | CPU and GPU mining | `desktop-shared/mining.rs`, `desktop-shared/sha256.wgsl` | Static shader validation, nonce boundaries, and hardware CPU/GPU parity |
 | Compact surfaces, solid icons, balance maturity | `wallet-ui/desktop/src/style.rs`, `Ink.java`, `WalletPane.java` | Desktop fixture captures and Android build, lint, and JVM tests |
+
+## Wallet 0.6.7
+
+| Requirement | Implementation | Verification |
+| --- | --- | --- |
+| Register a running or stopped profile without selecting it | `src/store.rs`, `src/rpc.rs`, `src/wallet_client.rs` | `saving_local_profiles_preserves_selection_and_persists_stopped_nodes` |
+| Run saved nodes concurrently across networks | `wallet-ui/desktop/src/operator.rs`, `model.rs` | `starts_multiple_nodes_without_switching_the_wallet` runs three real node processes while the wallet remains on Testnet |
+| Show one saved-node list and select any running profile | `wallet-ui/desktop/src/routes.rs`, `model.rs`, `dialogs.rs` | Native 420 px and 1280 px fixtures, explicit Mainnet and Regtest selection, and a failed selection that preserves the original context |
+| Keep offline network selection and inspect saved profiles | `wallet-ui/desktop/src/routes.rs`, `dialogs.rs` | Settings and details fixtures, with local catalog persistence tests |

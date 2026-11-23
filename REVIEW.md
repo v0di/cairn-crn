@@ -68,3 +68,9 @@ The seeded fuzz harness exercises ordinary signed-input validation against a mat
 - Auto-lock clears private data and password text immediately in the desktop. A generation check discards replies from an older wallet context. The node pane keeps cached diagnostics when it loses contact and clears them when the selected node changes.
 - The pairing invitation is encoded on the wallet worker. The desktop retains an ephemeral texture until close or expiry. The node still checks invitation freshness, single use, and TLS identity.
 - The Activity views accept a transaction ID in searches and have no field for a counterparty address. The store still validates canonical transaction inputs and outputs and indexes history by the wallet owner.
+
+## Wallet 0.6.7 saved-node change review
+
+- `src/store.rs` and `src/rpc.rs` read the stopped profile's network under its storage lease or use the running node's bounded local descriptor. Registration performs no network request. Selection still uses the authenticated RPC path and checks the selected network.
+- `src/wallet_client.rs` applies the index size limit before writing a new revision. The catalog reads bounded per-network indexes and reports unreadable catalogs. The desktop worker handles profile operations off the rendering thread.
+- `wallet-ui/desktop/src/model.rs`, `operator.rs`, `routes.rs`, and `dialogs.rs` scope lifecycle actions to the named profile's actual network. Selection switches to a different wallet workspace only after the target node responds. The view then clears previous balances, history, pairing information, and payment drafts. The tested operator uses isolated local profiles and closes their database leases on shutdown.
