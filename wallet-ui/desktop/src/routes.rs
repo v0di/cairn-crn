@@ -10,19 +10,17 @@ pub(super) struct Forms {
     invitation: String,
     examined_code: Zeroizing<String>,
     examined_node: Value,
-    published_code: Zeroizing<String>,
-    invite_deadline: u64,
     pub(super) recipient: String,
     pub(super) amount: String,
     pub(super) outgoing: Value,
     scan: String,
     scan_node: bool,
-    pub(super) notices: Value,
     pub(super) detail: Value,
     pub(super) direction: usize,
     pub(super) search: String,
     sensitive: Option<(String, String, bool)>,
-    pub(super) feedback: Option<(Instant, &'static str)>,
+    pub(super) detail_open: bool,
+    pub(super) add_wallet: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -43,11 +41,11 @@ impl Forms {
         self.amount.zeroize();
         self.outgoing = Value::Null;
         self.detail = Value::Null;
+        self.detail_open = false;
         self.search.zeroize();
         self.scan.zeroize();
         self.invitation.zeroize();
         self.examined_code.zeroize();
-        self.published_code.zeroize();
         self.examined_node = Value::Null;
         self.sensitive = None;
     }
@@ -57,9 +55,7 @@ impl Wallet {
     pub(super) fn transaction(&mut self, ui: &mut Ui, t: Theme) {
         let row = self.forms.detail.clone();
         Self::limited(ui, 760., |ui| {
-            if action(ui, t, "Activity", Some(Icon::Back), false, vec2(109., 38.)).clicked() {
-                self.nav_to(Page::Activity);
-            }
+            ui.label(heading("Transaction details", 21., t.ink));
             card(ui, t, 24, |ui| {
                 let n = row["confirmations"].as_u64().unwrap_or_default();
                 ui.label(heading(
@@ -108,8 +104,10 @@ impl Wallet {
         self.clear_private();
         self.profile = Value::Null;
         self.node = Value::Null;
-        self.forms.wallet_mode = None;
-        self.forms.wallet_file = None;
+        self.auth = None;
+        self.refresh_pending = false;
+        self.forms.reset_setup();
+        self.forms.add_wallet = false;
         self.network = network;
         self.send("open", Command::Open(self.network.clone()));
     }
@@ -123,11 +121,8 @@ impl Wallet {
             self.focus_password = false;
         }
         self.page = page;
-        if page == Page::Inbox {
-            self.call("notifications", json!({"op":"notifications"}));
-        }
         if page == Page::Network && self.node.is_null() {
-            self.call("node-status", json!({"op":"node-status"}));
+            self.next_refresh = Instant::now();
         }
     }
 
@@ -135,12 +130,11 @@ impl Wallet {
         match kind {
             "prepare" => {
                 if value["funding"].is_object() {
-                    self.error = if value["funding"]["singlePayment"].is_string() {
+                    self.fail(if value["funding"]["singlePayment"].is_string() {
                         "wallet-input-limit"
                     } else {
                         "insufficient-funds"
-                    }
-                    .into();
+                    });
                     return;
                 }
                 self.reviewed = value;
@@ -166,27 +160,39 @@ impl Wallet {
                 self.profile["uncertain"] = Value::Null;
             }
             "inspect-invitation" => self.forms.examined_node = value,
-            "pair-node" | "local-node" | "use-node" | "remove-node" => {
-                self.forms.clear_private();
-                self.reviewed = Value::Null;
-                self.balance = Value::Null;
-                self.activity = Value::Null;
-                self.contact = None;
+            "start-local-node" | "pair-node" | "local-node" | "use-node" | "remove-node" => {
+                let next = value["nodes"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .find(|row| row["active"] == true);
+                if self.active_node().and_then(|row| row["id"].as_str())
+                    != next.and_then(|row| row["id"].as_str())
+                {
+                    self.forms.clear_private();
+                    self.reviewed = Value::Null;
+                    self.balance = Value::Null;
+                    self.activity = Value::Null;
+                    self.contact = None;
+                    self.node = Value::Null;
+                }
                 self.profile = value;
-                self.node = Value::Null;
                 self.next_refresh = Instant::now();
-                self.feedback(if kind == "pair-node" {
-                    "Node paired"
-                } else {
-                    "Node list updated"
+                self.refresh_node = true;
+                self.node_options = None;
+                self.feedback(match kind {
+                    "pair-node" => "Node paired",
+                    "start-local-node" => "Local node started",
+                    "local-node" | "use-node" => "Node selected",
+                    _ => "Node removed",
                 });
             }
-            "node-test" => self.feedback("Saved node verified"),
-            "issue-invitation" => {
-                self.forms.published_code =
-                    Zeroizing::new(str_field(&value, "invitation").to_owned());
-                self.forms.invite_deadline = value["expires"].as_u64().unwrap_or_default();
+            "shutdown-local-node" => {
+                self.next_refresh = Instant::now();
+                self.refresh_node = true;
+                self.feedback("Node shutdown requested");
             }
+            "node-test" => self.feedback("Saved node verified"),
             "scan-file" => self.forms.scan = str_field(&value, "payload").to_owned(),
             "validate-address" => {
                 self.reviewed = Value::Null;
@@ -203,32 +209,19 @@ impl Wallet {
                 self.profile = value;
                 self.feedback("Name saved");
             }
-            "notifications" | "read-notifications" => self.forms.notices = value,
             "history" => self.activity = value,
             _ => {}
         }
     }
 
-    fn feedback(&mut self, label: &'static str) {
-        self.forms.feedback = Some((Instant::now(), label));
-    }
-
-    pub(super) fn inline_error(&self, ui: &mut Ui, t: Theme) {
-        if !self.error.is_empty() {
-            style::signal(ui, t, public_error(&self.error), t.red, 13.);
-        }
-        if self
-            .busy
-            .is_some_and(|kind| !matches!(kind, "wallet-view" | "node-status"))
-        {
-            ui.horizontal(|ui| {
-                ui.spinner();
-                ui.label(RichText::new("Working…").color(t.quiet));
-            });
-        }
-    }
-
-    fn edit(ui: &mut Ui, t: Theme, label: &str, placeholder: &str, text: &mut String, multi: bool) {
+    pub(super) fn edit(
+        ui: &mut Ui,
+        t: Theme,
+        label: &str,
+        placeholder: &str,
+        text: &mut String,
+        multi: bool,
+    ) {
         ui.label(heading(label, 13., t.ink));
         if multi {
             ui.add(
@@ -236,12 +229,15 @@ impl Wallet {
                     .desired_width(f32::INFINITY)
                     .desired_rows(2)
                     .hint_text(placeholder)
+                    .align(egui::Align2::CENTER_TOP)
                     .font(FontId::monospace(13.)),
             );
         } else {
             ui.add_sized(
                 vec2(ui.available_width(), 39.),
-                egui::TextEdit::singleline(text).hint_text(placeholder),
+                egui::TextEdit::singleline(text)
+                    .hint_text(placeholder)
+                    .align(egui::Align2::CENTER_CENTER),
             );
         }
     }
@@ -311,7 +307,6 @@ impl Wallet {
                             .color(t.quiet),
                         );
                     }
-                    self.inline_error(ui, t);
                     ui.horizontal_wrapped(|ui| {
                         if (action(ui, t, "Continue", Some(Icon::Arrow), true, vec2(107., 42.))
                             .clicked()
@@ -337,7 +332,7 @@ impl Wallet {
                                     self.send("open-file", Command::Existing(name, file, secret));
                                 }
                             } else {
-                                self.error = "choose-wallet-file".into();
+                                self.fail("choose-wallet-file");
                             }
                         }
                         if action(ui, t, "Back", Some(Icon::Back), false, vec2(84., 42.)).clicked()
@@ -431,17 +426,22 @@ impl Wallet {
                     .color(t.quiet),
                 );
                 ui.horizontal_wrapped(|ui| {
-                    if action(
-                        ui,
-                        t,
-                        "Use wallet",
-                        Some(Icon::Wallet),
-                        false,
-                        vec2(105., 39.),
-                    )
-                    .clicked()
+                    if (row["active"] != true || self.locked())
+                        && action(
+                            ui,
+                            t,
+                            if row["active"] == true {
+                                "Unlock wallet"
+                            } else {
+                                "Switch to wallet"
+                            },
+                            Some(Icon::Wallet),
+                            false,
+                            vec2(105., 39.),
+                        )
+                        .clicked()
                     {
-                        self.call("select-wallet", json!({"op":"select-wallet","id":id}));
+                        self.select_saved_wallet(id);
                     }
                     if row["active"] == true && !self.locked() {
                         if action(ui, t, "Back up", None, false, vec2(87., 39.)).clicked() {
@@ -449,7 +449,7 @@ impl Wallet {
                         }
                         if action(ui, t, "Lock", Some(Icon::Lock), false, vec2(78., 39.)).clicked()
                         {
-                            self.lock_wallet();
+                            self.open_auth(AuthDialog::Lock);
                         }
                     }
                     if action(ui, t, "Remove from list", None, false, vec2(126., 39.)).clicked() {
@@ -458,9 +458,10 @@ impl Wallet {
                 });
             });
         }
-        ui.separator();
-        self.setup(ui, t);
-        self.inline_error(ui, t);
+        if action(ui, t, "Add wallet", Some(Icon::Plus), true, vec2(132., 40.)).clicked() {
+            self.forms.reset_setup();
+            self.forms.add_wallet = true;
+        }
     }
 
     pub(super) fn begin_wallet_dialog(&mut self, id: &str, name: &str, remove: bool) {
@@ -479,7 +480,7 @@ impl Wallet {
             egui::Frame::new()
                 .fill(t.paper)
                 .stroke(Stroke::new(1., t.line))
-                .corner_radius(12)
+                .corner_radius(0)
                 .inner_margin(24),
         );
         let mut cancel = false;
@@ -496,7 +497,6 @@ impl Wallet {
                 }).color(t.quiet));
                 ui.add_space(4.);
                 let enter = self.password_field(ui, t, true);
-                self.inline_error(ui, t);
                 let label = if remove { "Remove wallet" } else { "Choose backup destination" };
                 let enabled = self.busy.is_none() && !self.password.is_empty();
                 let submit = ui.add_enabled_ui(enabled, |ui| {
@@ -531,34 +531,19 @@ impl Wallet {
 
     pub(super) fn nodes(&mut self, ui: &mut Ui, t: Theme) {
         Self::limited(ui, 900., |ui| {
-            ui.label(heading("Network and nodes", 23., t.ink));
-            ui.horizontal_wrapped(|ui| {
-                for name in ["mainnet", "testnet", "regtest"] {
-                    if action(
-                        ui,
-                        t,
-                        network_name(name),
-                        None,
-                        self.network == name,
-                        vec2(92., 39.),
-                    )
-                    .clicked()
+            ui.horizontal(|ui| {
+                ui.label(heading(
+                    format!("{} nodes", network_name(&self.network)),
+                    20.,
+                    t.ink,
+                ));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if self.active_node().is_some()
+                        && action(ui, t, "Reconnect", None, false, vec2(101., 37.)).clicked()
                     {
-                        self.switch(name.into());
+                        self.call("reconnect", json!({"op":"reconnect"}));
                     }
-                }
-                if action(
-                    ui,
-                    t,
-                    "Reconnect",
-                    Some(Icon::Network),
-                    false,
-                    vec2(112., 39.),
-                )
-                .clicked()
-                {
-                    self.call("reconnect", json!({"op":"reconnect"}));
-                }
+                });
             });
             self.connection(ui, t);
             let nodes = self.profile["nodes"]
@@ -612,26 +597,13 @@ impl Wallet {
                             )
                             .clicked()
                         {
-                            self.call("issue-invitation", json!({"op":"issue-invitation"}));
+                            self.begin_pairing();
                         }
                     });
                 });
             }
-            if !self.forms.published_code.is_empty() {
-                let remaining = self.forms.invite_deadline.saturating_sub(cairn_rust::now());
-                if remaining == 0 {
-                    self.forms.published_code.zeroize();
-                } else {
-                    card(ui, t, 17, |ui| {
-                        ui.label(heading("Pair a phone", 18., t.ink));
-                        ui.label(format!("Expires in {remaining} seconds"));
-                        qr::show(ui, &self.forms.published_code);
-                        if action(ui, t, "Hide code", None, false, vec2(94., 35.)).clicked() {
-                            self.forms.published_code.zeroize();
-                        }
-                    });
-                }
-            }
+            let local = self.active_node().is_some_and(|row| row["local"] == true);
+            self.operator_controls(ui, t, local);
             card(ui, t, 18, |ui| {
                 ui.label(heading("Add a node", 18., t.ink));
                 Self::edit(
@@ -727,7 +699,6 @@ impl Wallet {
                         self.call("pair-node",json!({"op":"pair-node","name":if name.is_empty(){"Paired node"}else{name},"invitation":self.forms.examined_code.as_str()}));
                     }
                 }
-                self.inline_error(ui, t);
             });
         });
     }
@@ -809,7 +780,6 @@ impl Wallet {
                         );
                     }
                 }
-                self.inline_error(ui, t);
             })
         });
     }
@@ -870,7 +840,6 @@ impl Wallet {
                     &mut self.forms.amount,
                     false,
                 );
-                self.inline_error(ui, t);
                 if !self.profile["endpoint"].is_string() {
                     style::signal(
                         ui,
@@ -925,7 +894,6 @@ impl Wallet {
                     .color(t.quiet),
                 );
                 let enter = self.secret_field(ui, t);
-                self.inline_error(ui, t);
                 ui.horizontal_wrapped(|ui| {
                     if ui
                         .add_enabled_ui(
@@ -1039,7 +1007,6 @@ impl Wallet {
                         self.nav_to(Page::Activity);
                     }
                 });
-                self.inline_error(ui, t);
             })
         });
     }
@@ -1062,7 +1029,18 @@ impl Wallet {
                     return;
                 }
                 ui.vertical_centered(|ui| {
-                    qr::show(ui, &address);
+                    if self.receive_qr.is_none()
+                        && let Ok(image) = qr::encode(&address)
+                    {
+                        self.receive_qr = Some(ui.ctx().load_texture(
+                            "wallet receiving address",
+                            image,
+                            egui::TextureOptions::NEAREST,
+                        ));
+                    }
+                    if let Some(texture) = &self.receive_qr {
+                        qr::show(ui, texture);
+                    }
                 });
                 ui.add(
                     egui::Label::new(RichText::new(&address).monospace())
@@ -1093,11 +1071,10 @@ impl Wallet {
                         {
                             self.feedback("Receiving address saved");
                         } else {
-                            self.error = "address-file".into();
+                            self.fail("address-file");
                         }
                     }
                 });
-                self.inline_error(ui, t);
             })
         });
     }
@@ -1118,7 +1095,7 @@ impl Wallet {
                                 self.appearance = value.into();
                                 self.feedback("Appearance saved");
                             } else {
-                                self.error = "appearance-save".into();
+                                self.fail("appearance-save");
                             }
                         }
                     }
@@ -1126,50 +1103,34 @@ impl Wallet {
             });
             card(ui, t, 20, |ui| {
                 ui.label(heading("Privacy and security", 18., t.ink));
-                ui.checkbox(&mut self.hidden, "Hide balances and amounts");
-                ui.label(
-                    RichText::new("Cairn locks the wallet when the window is minimized.")
-                        .color(t.quiet),
-                );
-                if action(
-                    ui,
-                    t,
-                    "Manage wallets",
-                    Some(Icon::Wallet),
-                    false,
-                    vec2(137., 38.),
-                )
-                .clicked()
-                {
-                    self.nav_to(Page::Wallets);
-                }
-            });
-            card(ui, t, 20, |ui| {
-                ui.label(heading("Network and notifications", 18., t.ink));
-                if action(
-                    ui,
-                    t,
-                    "Network details",
-                    Some(Icon::Network),
-                    false,
-                    vec2(148., 38.),
-                )
-                .clicked()
-                {
-                    self.nav_to(Page::Network);
-                }
-                if action(
-                    ui,
-                    t,
-                    "Notifications",
-                    Some(Icon::Bell),
-                    false,
-                    vec2(126., 38.),
-                )
-                .clicked()
-                {
-                    self.nav_to(Page::Inbox);
-                }
+                style::toggle(ui, t, &mut self.hidden, "Hide balances and amounts");
+                ui.label(heading("Lock after inactivity", 14., t.ink));
+                ui.horizontal_wrapped(|ui| {
+                    for minutes in [1, 5, 10, 15, 30, 60] {
+                        if action(
+                            ui,
+                            t,
+                            &format!("{minutes} min"),
+                            None,
+                            self.idle_minutes == minutes,
+                            vec2(75., 36.),
+                        )
+                        .clicked()
+                        {
+                            if cairn_rust::wallet_client::save_auto_lock_minutes(
+                                &self.root, minutes,
+                            )
+                            .is_ok()
+                            {
+                                self.idle_minutes = minutes;
+                                self.last_input = Instant::now();
+                                self.feedback("Auto-lock preference saved");
+                            } else {
+                                self.fail("auto-lock-save");
+                            }
+                        }
+                    }
+                });
             });
             card(ui, t, 20, |ui| {
                 ui.label(heading("About CAIRN", 18., t.ink));
@@ -1178,47 +1139,6 @@ impl Wallet {
                     env!("CARGO_PKG_VERSION")
                 ));
             });
-            self.inline_error(ui, t);
         });
-    }
-
-    pub(super) fn inbox(&mut self, ui: &mut Ui, t: Theme) {
-        ui.label(heading("Notifications", 24., t.ink));
-        let notices = self.forms.notices["entries"]
-            .as_array()
-            .cloned()
-            .unwrap_or_default();
-        if notices.is_empty() {
-            ui.label(RichText::new("No notifications yet.").color(t.quiet));
-        }
-        for event in notices {
-            card(ui, t, 15, |ui| {
-                ui.label(heading(
-                    str_field(&event, "title"),
-                    16.,
-                    if event["read"] == true {
-                        t.quiet
-                    } else {
-                        t.ink
-                    },
-                ));
-                ui.label(
-                    RichText::new(date(event["time"].as_u64(), true).unwrap_or_default())
-                        .color(t.quiet),
-                );
-            });
-        }
-        if action(
-            ui,
-            t,
-            "Mark all as read",
-            Some(Icon::Check),
-            false,
-            vec2(151., 39.),
-        )
-        .clicked()
-        {
-            self.call("read-notifications", json!({"op":"read-notifications"}));
-        }
     }
 }

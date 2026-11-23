@@ -2,13 +2,14 @@ param(
     [string]$Cargo = 'cargo',
     [Parameter(Mandatory)][string]$Ndk,
     [switch]$Offline,
+    [switch]$NativeOnly,
     [string]$Destination
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $repo = (Resolve-Path -LiteralPath $root).Path
 $release = Get-Content -LiteralPath (Join-Path $repo 'wallet-release.json') -Raw | ConvertFrom-Json
-if (!$Destination) { $Destination = "dist/Cairn-Android-$($release.version)" }
+if (!$Destination) { $Destination = if ($NativeOnly) {'var/android-jni'} else {"dist/Cairn-Android-$($release.version)"} }
 $ndkRoot = (Resolve-Path -LiteralPath $Ndk).Path
 if (!(Select-String -LiteralPath (Join-Path $ndkRoot 'source.properties') -Pattern '^Pkg.Revision = 30\.0\.16248370$')) {
     throw 'Use Android NDK r30, revision 30.0.16248370'
@@ -17,7 +18,7 @@ if (!$env:JAVA_HOME -or !$env:ANDROID_HOME) { throw 'Set JAVA_HOME and ANDROID_H
 $tool = Join-Path $ndkRoot 'toolchains/llvm/prebuilt/windows-x86_64/bin'
 $clang = Join-Path $tool 'clang.exe'
 $archive = Join-Path $tool 'llvm-ar.exe'
-$staging = Join-Path $repo 'var/android-jni'
+$staging = if ($NativeOnly) {[IO.Path]::GetFullPath($Destination,$repo)} else {Join-Path $repo 'var/android-jni'}
 New-Item -ItemType Directory -Force $staging | Out-Null
 $previous = $env:CARGO_ENCODED_RUSTFLAGS
 $previousLibraries = $env:CAIRN_ANDROID_LIBS
@@ -62,6 +63,7 @@ try {
         New-Item -ItemType Directory -Force $output | Out-Null
         Copy-Item -LiteralPath (Join-Path $repo "mobile/rust/target/$rustTarget/release/libcairn_mobile.so") -Destination $output
     }
+    if ($NativeOnly) { return }
     $env:CAIRN_ANDROID_LIBS = $staging
     Push-Location (Join-Path $repo 'mobile/android')
     try {

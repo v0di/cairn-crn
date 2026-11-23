@@ -307,13 +307,23 @@ impl Workspace {
         endpoint.call("status", json!({}))?;
         let path = encode_path(profile)?;
         let mut updated = self.index.clone();
-        let id = new_id()?;
-        updated.nodes.push(NodeRow {
-            id: id.clone(),
-            name,
-            endpoint: "Local node".into(),
-            local: Some(path),
-        });
+        let id = if let Some(existing) = updated
+            .nodes
+            .iter_mut()
+            .find(|row| row.local.as_ref() == Some(&path))
+        {
+            existing.name = name;
+            existing.id.clone()
+        } else {
+            let id = new_id()?;
+            updated.nodes.push(NodeRow {
+                id: id.clone(),
+                name,
+                endpoint: "Local node".into(),
+                local: Some(path),
+            });
+            id
+        };
         updated.connected = Some(id);
         self.commit(updated)?;
         self.wallet
@@ -321,6 +331,14 @@ impl Workspace {
         self.latest_contact = Some(now());
         self.note("success", "Local node connected");
         self.wallet_info()
+    }
+
+    pub fn local_endpoint(&self) -> RunResult<Endpoint> {
+        let node = self
+            .active_node()
+            .filter(|node| self.local && node.local.is_some())
+            .ok_or("node-local-unavailable")?;
+        self.endpoint_for(node)
     }
 
     pub fn execute(&mut self, request: Value, password: &[u8]) -> RunResult<Value> {
@@ -671,6 +689,25 @@ pub fn save_appearance(base: &Path, mode: &str) -> RunResult<()> {
     }
     store::private_directory(base)?;
     store::replace_private(&base.join("client-appearance-v1"), mode.as_bytes())
+}
+
+pub fn auto_lock_minutes(base: &Path) -> u64 {
+    rpc::bounded(&base.join("client-auto-lock-v1"), 4)
+        .ok()
+        .and_then(|value| std::str::from_utf8(&value).ok()?.parse().ok())
+        .filter(|value| (1..=60).contains(value))
+        .unwrap_or(5)
+}
+
+pub fn save_auto_lock_minutes(base: &Path, minutes: u64) -> RunResult<()> {
+    if !(1..=60).contains(&minutes) {
+        return Err("auto-lock-range".into());
+    }
+    store::private_directory(base)?;
+    store::replace_private(
+        &base.join("client-auto-lock-v1"),
+        minutes.to_string().as_bytes(),
+    )
 }
 
 fn label(value: &str) -> RunResult<String> {

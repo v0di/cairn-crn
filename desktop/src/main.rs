@@ -5,6 +5,7 @@ mod create_wallet;
 mod dashboard;
 mod files;
 mod lock_motion;
+#[path = "../../desktop-shared/mining.rs"]
 mod mining;
 mod node_launch;
 mod saved_wallets;

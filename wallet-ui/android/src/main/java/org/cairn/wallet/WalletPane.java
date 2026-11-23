@@ -26,14 +26,14 @@ import java.util.function.Consumer;
 import org.json.JSONObject;
 
 final class WalletPane {
-    enum Screen { HOME, REVIEW, LOCKED, ACTIVITY, WALLETS, NETWORK, SETTINGS, SEND, AUTHORIZE, RESULT, RECEIVE, SCANNER, NOTIFICATIONS, SETUP, TRANSACTION }
-    record Entry(String type,String alias,String date,String grains,String status,boolean received,String txid) {
-        Entry(String type,String alias,String date,String grains,String status,boolean received){this(type,alias,date,grains,status,received,"");}
+    enum Screen { HOME, REVIEW, LOCKED, ACTIVITY, WALLETS, NETWORK, SETTINGS, SEND, AUTHORIZE, RESULT, RECEIVE, SCANNER, SETUP, TRANSACTION }
+    record Entry(String type,String date,String grains,String status,boolean received,String txid) {
+        Entry(String type,String date,String grains,String status,boolean received){this(type,date,grains,status,received,"");}
     }
     record Account(String name,String network,String node,String chain,String contact,String connection,
-                   String available,String confirmed,String pending,String reserved,String freshness,
+                   String available,String confirmed,String pending,String immature,String reserved,String freshness,
                    List<Entry> history,String amount,String fee,String total,String recipient,String issue) {
-        Account withIssue(String message){return new Account(name,network,node,chain,contact,connection,available,confirmed,pending,reserved,freshness,history,amount,fee,total,recipient,message);}
+        Account withIssue(String message){return new Account(name,network,node,chain,contact,connection,available,confirmed,pending,immature,reserved,freshness,history,amount,fee,total,recipient,message);}
     }
     interface Input {
         void action(String operation);
@@ -78,7 +78,7 @@ final class WalletPane {
         scroll.setFillViewport(true);scroll.setClipToPadding(false);
         root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
         content=ui.column();
-        content.setPadding(ui.dp(18),ui.dp(15),ui.dp(18),ui.dp(16));
+        content.setPadding(ui.dp(14),ui.dp(11),ui.dp(14),ui.dp(12));
         scroll.addView(content,new ScrollView.LayoutParams(-1,-2));
         if(tab) tabs(screen);
         switch(screen){
@@ -121,11 +121,11 @@ final class WalletPane {
         account.addView(ui.icon(CHEVRON,ui.p.quiet()),new LinearLayout.LayoutParams(ui.dp(18),ui.dp(18)));
         ui.clickable(account,"Choose wallet. "+a.name,ui.p.paper(),0,()->input.action("wallet-picker"));
         ui.expand(bar,account);
-        var network=ui.button(a.network,null,false,()->input.action("network-picker"));
+        String connection=a.connection.equals("Connected")?"Connected":a.connection.equals("Connection lost")?"Offline":"No node";
+        var network=ui.button(a.network+"\n"+connection,null,false,()->input.action("network-picker"));
         var chip=new LinearLayout.LayoutParams(-2,-2);
         chip.setMarginStart(ui.dp(8));chip.setMarginEnd(ui.dp(7));
         bar.addView(network,chip);
-        bar.addView(ui.iconButton(BELL,"Notifications",()->input.action("notifications")),new LinearLayout.LayoutParams(ui.dp(44),ui.dp(44)));
         ui.add(root,bar,0);ui.rule(root,0);
     }
 
@@ -133,7 +133,7 @@ final class WalletPane {
         return switch(screen){
             case REVIEW->"Review payment";case NETWORK->"Network";case SEND->"Send CRN";case AUTHORIZE->"Authorize payment";
             case RESULT->"Payment status";case RECEIVE->"Receive CRN";case SCANNER->"Scan QR code";
-            case NOTIFICATIONS->"Notifications";case SETUP->"Set up your wallet";case TRANSACTION->"Transaction details";default->"CAIRN Wallet";
+            case SETUP->"Set up your wallet";case TRANSACTION->"Transaction details";default->"CAIRN Wallet";
         };
     }
 
@@ -164,13 +164,13 @@ final class WalletPane {
 
     private void home(){
         var hero=new FrameLayout(activity);
-        hero.addView(ui.gradientContour(),new FrameLayout.LayoutParams(-1,-1));
+        hero.setBackgroundColor(ui.p.balanceFill());
         var body=ui.column();body.setPadding(ui.dp(17),ui.dp(13),ui.dp(17),ui.dp(17));
         hero.addView(body,new FrameLayout.LayoutParams(-1,-2));
         var heading=ui.row();
         ui.expand(heading,ui.label("Available balance",14,ui.p.balanceQuiet(),true));
         var toggle=ui.iconButton(hidden?CLOSED_EYE:EYE,hidden?"Show balance":"Hide balance",()->input.action("visibility"));
-        toggle.setBackground(ui.surface(ui.p.balanceStart(),8,ui.p.balanceRule()));
+        toggle.setBackground(ui.surface(ui.p.balanceFill(),0,ui.p.balanceRule()));
         var iconHolder=(FrameLayout)toggle;iconHolder.removeAllViews();
         iconHolder.addView(ui.icon(hidden?CLOSED_EYE:EYE,ui.p.balanceInk()),new FrameLayout.LayoutParams(ui.dp(20),ui.dp(20),Gravity.CENTER));
         heading.addView(toggle,new LinearLayout.LayoutParams(ui.dp(44),ui.dp(44)));
@@ -181,6 +181,7 @@ final class WalletPane {
         var line=new LinearLayout.LayoutParams(-1,ui.dp(1));line.topMargin=ui.dp(13);line.bottomMargin=ui.dp(10);body.addView(divider,line);
         heroRow(body,"Confirmed",display(a.confirmed));
         heroRow(body,"Pending",display(a.pending));
+        heroRow(body,"Waiting for maturity",display(a.immature));
         heroRow(body,"Reserved",display(a.reserved));
         ui.add(content,hero,0);
         var shortcuts=ui.row();
@@ -244,13 +245,13 @@ final class WalletPane {
             var position=new LinearLayout.LayoutParams(ui.dp(35),ui.dp(35));position.setMarginEnd(ui.dp(8));row.addView(direction,position);
             var main=ui.column();
             ui.add(main,ui.label(entry.type,13,ui.p.text(),true),0);
-            var detail=ui.label(entry.alias.isEmpty()?entry.date:entry.alias+" · "+entry.date,11,ui.p.quiet(),false);
+            var detail=ui.label(entry.date,11,ui.p.quiet(),false);
             detail.setMaxLines(1);detail.setEllipsize(TextUtils.TruncateAt.END);ui.add(main,detail,4);ui.expand(row,main);
             var right=ui.column();right.setGravity(Gravity.END);
             var value=ui.figures(hidden?"•••••":(entry.received?"+":"")+money(entry.grains),13,ui.p.text(),true);
             ui.add(right,value,0);
             var state=new LinearLayout.LayoutParams(-2,-2);state.topMargin=ui.dp(4);
-            right.addView(ui.signal(entry.status,entry.status.equals("Pending")?ui.p.amber():ui.p.green(),11),state);
+            right.addView(ui.label(entry.status,11,ui.p.quiet(),false),state);
             row.addView(right);
             if(!entry.txid.isEmpty()){
                 row.setMinimumHeight(ui.dp(44));
@@ -385,7 +386,7 @@ final class WalletPane {
             String title=item.optBoolean("coinbase")?"Mining reward":received?"Received CRN":"Sent CRN";
             String date=item.isNull("time")?"Block "+item.optLong("height"):DateTimeFormatter.ofPattern("MMM d", Locale.getDefault())
                 .withZone(ZoneOffset.UTC).format(Instant.ofEpochSecond(item.optLong("time")));
-            list.add(new Entry(title,item.optString("counterparty"),date,net,item.optLong("confirmations")==0?"Pending":"Confirmed",received,item.optString("txid")));
+            list.add(new Entry(title,date,net,item.optLong("confirmations")==0?"Pending":"Confirmed",received,item.optString("txid")));
         }
         return list;
     }

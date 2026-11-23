@@ -18,12 +18,22 @@ pub enum Command {
     Backup(PathBuf, Zeroizing<Vec<u8>>),
     LocalNode(String, PathBuf),
     ScanImage(PathBuf),
+    StartNode(Box<crate::operator::Launch>),
+    StopNode,
+    Mine(
+        std::sync::Arc<crate::mining::Job>,
+        String,
+        u32,
+        crate::mining::Engine,
+        SyncSender<Result<(), String>>,
+    ),
 }
 
 pub struct Reply {
     pub kind: &'static str,
     pub context: u64,
     pub value: Result<Value, String>,
+    pub qr: Option<eframe::egui::ColorImage>,
 }
 
 pub struct Service {
@@ -32,24 +42,37 @@ pub struct Service {
 }
 
 impl Service {
-    pub fn start(path: PathBuf) -> Self {
+    pub fn start(path: PathBuf, ui: eframe::egui::Context) -> Self {
         let (jobs, requests) = mpsc::sync_channel(3);
         let (responses, replies) = mpsc::channel();
         thread::spawn(move || {
             let mut workspace = None;
             while let Ok((kind, context, job)) = requests.recv() {
+                let mut qr = None;
                 let value = perform(&path, &mut workspace, job)
+                    .and_then(|mut value| {
+                        if kind == "issue-invitation" {
+                            let Value::String(code) = value["invitation"].take() else {
+                                return Err("phone-invitation-format".into());
+                            };
+                            let code = Zeroizing::new(code);
+                            qr = Some(crate::qr::encode(&code)?);
+                        }
+                        Ok(value)
+                    })
                     .map_err(|e| wallet_client::public_error(&e.to_string()).to_owned());
                 if responses
                     .send(Reply {
                         kind,
                         context,
                         value,
+                        qr,
                     })
                     .is_err()
                 {
                     break;
                 }
+                ui.request_repaint();
             }
         });
         Self { jobs, replies }
@@ -79,6 +102,24 @@ fn perform(
     match job {
         Command::Call(input, secret) => core.execute(input, &secret),
         Command::LocalNode(name, path) => core.attach_local(&name, &path),
+        Command::StartNode(launch) => {
+            launch.run()?;
+            core.attach_local(&launch.name, &launch.directory)
+                .map_err(|_| "node-started-not-attached".into())
+        }
+        Command::StopNode => core.local_endpoint()?.call("shutdown", json!({})),
+        Command::Mine(job, address, count, engine, done) => {
+            let endpoint = core.local_endpoint()?;
+            let net = endpoint.network();
+            cairn_rust::wallet::decode_address(net, &address)?;
+            thread::spawn(move || {
+                let outcome = job
+                    .run(&endpoint, net, &address, count, engine)
+                    .map_err(|error| wallet_client::public_error(&error.to_string()).to_owned());
+                let _ = done.send(outcome);
+            });
+            Ok(json!({"started":true}))
+        }
         Command::Existing(name, path, secret) => core.open_file(&name, &path, &secret),
         Command::Restore(name, path, secret) => {
             let envelope = STANDARD.encode(rpc::bounded(&path, 4096)?);

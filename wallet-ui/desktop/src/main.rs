@@ -1,14 +1,20 @@
 #![forbid(unsafe_code)]
 
+mod dialogs;
+#[path = "../../../desktop-shared/mining.rs"]
+mod mining;
 mod model;
+mod operator;
 mod qr;
 mod routes;
 mod style;
 
+use dialogs::AuthDialog;
 use eframe::egui::{
-    self, Align, Color32, FontId, Layout, Margin, Rect, RichText, Stroke, Ui, UiBuilder, pos2, vec2,
+    self, Align, FontId, Layout, Margin, Rect, RichText, Stroke, Ui, UiBuilder, pos2, vec2,
 };
 use model::{Command, Service, date, format_amount, network_name, str_field};
+use operator::{MiningForm, NodeOptions, OperatorDialog};
 use routes::Forms;
 use serde_json::{Value, json};
 use std::{
@@ -31,8 +37,6 @@ enum Page {
     Result,
     Receive,
     Scan,
-    Inbox,
-    Transaction,
 }
 
 impl Page {
@@ -49,8 +53,6 @@ impl Page {
             Self::Result => "Payment status",
             Self::Receive => "Receive CRN",
             Self::Scan => "Read a QR code",
-            Self::Inbox => "Notifications",
-            Self::Transaction => "Transaction details",
         }
     }
 }
@@ -69,6 +71,18 @@ struct Wallet {
     forms: Forms,
     generation: u64,
     busy: Option<&'static str>,
+    refresh_pending: bool,
+    auth: Option<AuthDialog>,
+    pairing: bool,
+    pairing_qr: Option<egui::TextureHandle>,
+    pairing_expires: u64,
+    receive_qr: Option<egui::TextureHandle>,
+    node_options: Option<NodeOptions>,
+    mining_form: MiningForm,
+    operator_dialog: Option<OperatorDialog>,
+    notice: Option<(Instant, String, bool)>,
+    idle_minutes: u64,
+    last_input: Instant,
     #[cfg(feature = "visual-fixtures")]
     start: Instant,
     next_refresh: Instant,
@@ -124,6 +138,18 @@ impl Wallet {
             forms: Forms::default(),
             generation: 0,
             busy: None,
+            refresh_pending: false,
+            auth: None,
+            pairing: false,
+            pairing_qr: None,
+            pairing_expires: 0,
+            receive_qr: None,
+            node_options: None,
+            mining_form: MiningForm::default(),
+            operator_dialog: None,
+            notice: None,
+            idle_minutes: 5,
+            last_input: Instant::now(),
             #[cfg(feature = "visual-fixtures")]
             start: Instant::now(),
             next_refresh: Instant::now() + Duration::from_secs(1),
@@ -151,7 +177,8 @@ impl Wallet {
     fn live(ctx: &egui::Context, root: PathBuf) -> Self {
         let mut app = Self::new(ctx, root);
         app.appearance = cairn_rust::wallet_client::appearance(&app.root).into();
-        app.service = Some(Service::start(app.root.clone()));
+        app.idle_minutes = cairn_rust::wallet_client::auto_lock_minutes(&app.root);
+        app.service = Some(Service::start(app.root.clone(), ctx.clone()));
         app.send("open", Command::Open(app.network.clone()));
         app
     }
@@ -195,6 +222,9 @@ impl Wallet {
         self.activity = Value::Null;
         self.reviewed = Value::Null;
         self.contact = None;
+        self.receive_qr = None;
+        self.reset_operator();
+        self.close_pairing();
         self.profile["address"] = Value::Null;
         self.profile["uncertain"] = Value::Null;
         self.profile["locked"] = json!(true);
@@ -204,7 +234,9 @@ impl Wallet {
         self.generation = self.generation.wrapping_add(1);
         self.busy = None;
         self.clear_private();
-        self.page = Page::Overview;
+        self.refresh_pending = false;
+        self.auth = Some(AuthDialog::Unlock);
+        self.focus_password = true;
         self.call("lock", json!({"op":"lock"}));
     }
 
@@ -217,7 +249,11 @@ impl Wallet {
             if reply.context != self.generation {
                 continue;
             }
-            self.busy = None;
+            if matches!(reply.kind, "node-status" | "wallet-view") {
+                self.refresh_pending = false;
+            } else {
+                self.busy = None;
+            }
             match reply.value {
                 Ok(value) => match reply.kind {
                     "open" | "lock" | "select-wallet" | "create-wallet" | "restore-wallet"
@@ -225,15 +261,36 @@ impl Wallet {
                         self.clear_private();
                         self.profile = value;
                         self.forms.reset_setup();
-                        self.page = Page::Overview;
+                        self.forms.add_wallet = false;
+                        if self.locked() {
+                            self.auth = Some(AuthDialog::Unlock);
+                            self.focus_password = true;
+                        } else {
+                            self.auth = None;
+                        }
                         self.next_refresh = Instant::now();
                         self.refresh_node = true;
                     }
                     "unlock" => {
                         self.profile = value;
+                        self.auth = None;
+                        self.last_input = Instant::now();
+                        self.feedback("Wallet unlocked");
                         self.next_refresh = Instant::now();
                     }
-                    "node-status" | "reconnect" => self.node = value,
+                    "node-status" | "reconnect" => update_node(&mut self.node, value),
+                    "issue-invitation" => {
+                        if self.pairing
+                            && let Some(image) = reply.qr
+                        {
+                            self.pairing_expires = value["expires"].as_u64().unwrap_or_default();
+                            self.pairing_qr = Some(ctx.load_texture(
+                                "phone pairing",
+                                image,
+                                egui::TextureOptions::NEAREST,
+                            ));
+                        }
+                    }
                     "wallet-view" => {
                         self.balance = value["balance"].clone();
                         if self.activity["tip"] != value["history"]["tip"]
@@ -246,10 +303,11 @@ impl Wallet {
                     _ => self.apply_route_reply(reply.kind, value),
                 },
                 Err(error) => {
-                    if matches!(reply.kind, "node-status" | "wallet-view") {
-                        self.node["state"] = json!("disconnected");
-                    } else {
-                        self.error = error;
+                    if !matches!(reply.kind, "node-status" | "wallet-view") {
+                        self.fail(&error);
+                        if reply.kind == "start-mining" {
+                            self.mining_did_not_start();
+                        }
                         self.focus_password = matches!(
                             reply.kind,
                             "unlock"
@@ -264,11 +322,30 @@ impl Wallet {
                 }
             }
         }
-        if ctx.input(|i| i.viewport().minimized == Some(true)) && self.profile["locked"] == false {
+        if self.profile["locked"] == false
+            && (ctx.input(|i| i.viewport().minimized == Some(true))
+                || self.last_input.elapsed() >= Duration::from_secs(self.idle_minutes * 60))
+        {
             self.lock_wallet();
+            self.feedback("Wallet locked");
+        } else if ctx.input(|i| {
+            i.events.iter().any(|event| {
+                matches!(
+                    event,
+                    egui::Event::Key { .. }
+                        | egui::Event::PointerMoved(_)
+                        | egui::Event::PointerButton { .. }
+                        | egui::Event::MouseWheel { .. }
+                        | egui::Event::Touch { .. }
+                )
+            })
+        }) {
+            self.last_input = Instant::now();
         }
         if self.service.is_some()
             && self.busy.is_none()
+            && !self.refresh_pending
+            && !self.pairing
             && Instant::now() >= self.next_refresh
             && !self.profile.is_null()
         {
@@ -278,14 +355,22 @@ impl Wallet {
                 && self.node["state"] == "connected"
                 && !self.refresh_node;
             self.refresh_node = !self.refresh_node;
-            if refresh_wallet {
-                self.call("wallet-view", json!({"op":"wallet-view","history":true}));
+            let (kind, command) = if refresh_wallet {
+                ("wallet-view", json!({"op":"wallet-view","history":true}))
             } else {
-                self.call("node-status", json!({"op":"node-status"}));
-            }
+                ("node-status", json!({"op":"node-status"}))
+            };
+            self.refresh_pending = self.service.as_ref().is_some_and(|service| {
+                service.post(
+                    kind,
+                    self.generation,
+                    Command::Call(command, Zeroizing::default()),
+                )
+            });
         }
-        if self.busy.is_some() {
-            ctx.request_repaint_after(Duration::from_millis(16));
+        self.poll_mining();
+        if self.busy.is_some() || self.refresh_pending {
+            ctx.request_repaint_after(Duration::from_millis(48));
         } else {
             ctx.request_repaint_after(Duration::from_secs(1));
         }
@@ -302,7 +387,7 @@ impl Wallet {
         ui.horizontal(|ui| {
             egui::Frame::new()
                 .fill(rgb(0xf2f6fd))
-                .corner_radius(8)
+                .corner_radius(0)
                 .inner_margin(6)
                 .show(ui, |ui| self.mark(ui, if compact { 25. } else { 32. }));
             if !compact {
@@ -313,7 +398,7 @@ impl Wallet {
 
     fn nav(&mut self, ui: &mut Ui, theme: Theme, compact: bool) {
         self.brand(ui, theme, compact);
-        ui.add_space(32.);
+        ui.add_space(18.);
         for (page, glyph) in NAVIGATION {
             let active = page == self.page;
             let ink = if active { theme.teal } else { theme.quiet };
@@ -328,7 +413,7 @@ impl Wallet {
                     .frame(active)
                     .fill(if active { theme.selected } else { theme.paper })
                     .stroke(Stroke::NONE)
-                    .corner_radius(8)
+                    .corner_radius(0)
                     .min_size(vec2(width, 44.)),
             );
             icon(
@@ -365,122 +450,150 @@ impl Wallet {
 
     fn header(&mut self, ui: &mut Ui, theme: Theme, compact: bool) {
         ui.horizontal(|ui| {
-            if compact {
-                let title = match self.page {
+            let title = if compact {
+                match self.page {
                     Page::Review => "Review",
                     Page::Authorize => "Authorize",
-                    Page::Transaction => "Transaction",
                     Page::Result => "Payment",
+                    Page::Scan => "Scan",
+                    Page::Receive => "Receive",
                     _ => self.page.name(),
-                };
-                ui.add_sized(
-                    vec2(99., 29.),
-                    egui::Label::new(heading(title, 16., theme.ink)).truncate(),
-                );
+                }
             } else {
-                ui.label(heading(self.page.name(), 22., theme.ink));
-            }
+                self.page.name()
+            };
+            ui.add_sized(
+                vec2(if compact { 85. } else { 175. }, 34.),
+                egui::Label::new(heading(title, if compact { 15. } else { 21. }, theme.ink))
+                    .truncate(),
+            );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if self
-                    .toolbar_icon(ui, theme, Icon::Lock, "Lock wallet")
-                    .clicked()
-                {
-                    self.lock_wallet();
-                }
-                if self
-                    .toolbar_icon(ui, theme, Icon::Bell, "Notifications")
-                    .clicked()
-                {
-                    self.nav_to(Page::Inbox);
-                }
-                let color = if self.node["state"] == "connected" {
-                    theme.green
+                let glyph = if self.hidden { Icon::EyeOff } else { Icon::Eye };
+                let hint = if self.hidden {
+                    "Show amounts"
                 } else {
-                    theme.amber
+                    "Hide amounts"
                 };
-                let response = ui.add(
-                    egui::Button::new(heading(
-                        format!("     {}    ", network_name(&self.network)),
-                        13.,
-                        theme.ink,
-                    ))
-                    .min_size(vec2(112., 40.)),
-                );
-                ui.painter().circle_filled(
-                    pos2(response.rect.left() + 14., response.rect.center().y),
-                    3.3,
-                    color,
-                );
+                if self.toolbar_icon(ui, theme, glyph, hint).clicked() {
+                    self.hidden = !self.hidden;
+                }
+                if ui
+                    .add_enabled_ui(self.profile["hasWallet"] == true, |ui| {
+                        self.toolbar_icon(
+                            ui,
+                            theme,
+                            Icon::Lock,
+                            if self.locked() {
+                                "Unlock wallet"
+                            } else {
+                                "Lock wallet"
+                            },
+                        )
+                    })
+                    .inner
+                    .clicked()
+                {
+                    self.open_auth(if self.locked() {
+                        AuthDialog::Unlock
+                    } else {
+                        AuthDialog::Lock
+                    });
+                }
+                let label = node_label(&self.node, self.active_node().is_some());
+                let status = match self.node["state"].as_str() {
+                    Some("connected" | "behind") => "Connected",
+                    Some("disconnected") => "Offline",
+                    _ if self.active_node().is_some() => "Checking",
+                    _ => "No node",
+                };
+                let response = ui
+                    .add(
+                        egui::Button::new(heading(
+                            format!("  {}  \n  {status}  ", network_name(&self.network)),
+                            12.,
+                            theme.ink,
+                        ))
+                        .min_size(vec2(93., 40.)),
+                    )
+                    .on_hover_text(label);
                 icon(
                     ui.painter(),
-                    pos2(response.rect.right() - 14., response.rect.center().y),
-                    15.,
+                    pos2(response.rect.right() - 10., response.rect.center().y),
+                    13.,
                     Icon::Chevron,
                     theme.quiet,
                 );
-                egui::Popup::menu(&response).show(|ui| {
-                    ui.set_min_width(152.);
-                    for name in ["mainnet", "testnet", "regtest"] {
-                        if ui
-                            .selectable_label(self.network == name, network_name(name))
+                egui::Popup::menu(&response)
+                    .frame(
+                        egui::Frame::new()
+                            .fill(theme.paper)
+                            .stroke(Stroke::new(1., theme.line))
+                            .inner_margin(8),
+                    )
+                    .show(|ui| {
+                        for network in ["mainnet", "testnet", "regtest"] {
+                            if action(
+                                ui,
+                                theme,
+                                network_name(network),
+                                None,
+                                self.network == network,
+                                vec2(130., 37.),
+                            )
                             .clicked()
+                            {
+                                self.switch(network.into());
+                                ui.close();
+                            }
+                        }
+                        if action(
+                            ui,
+                            theme,
+                            "Manage nodes",
+                            Some(Icon::Network),
+                            false,
+                            vec2(130., 37.),
+                        )
+                        .clicked()
                         {
-                            self.switch(name.into());
+                            self.nav_to(Page::Network);
                             ui.close();
                         }
-                    }
-                    if ui.button("Manage nodes").clicked() {
-                        self.nav_to(Page::Network);
-                        ui.close();
-                    }
-                });
-                if !compact {
-                    let name = str_field(&self.profile, "name");
-                    let summary = if name.chars().count() > 24 {
-                        format!("{}…", name.chars().take(23).collect::<String>())
+                    });
+                let name = str_field(&self.profile, "name").to_owned();
+                let wallet = if compact {
+                    self.toolbar_icon(ui, theme, Icon::Wallet, "Choose wallet")
+                } else {
+                    let summary = if name.is_empty() {
+                        "Choose wallet".into()
+                    } else if name.chars().count() > 18 {
+                        format!("{}…", name.chars().take(17).collect::<String>())
                     } else {
-                        name.to_owned()
+                        name.clone()
                     };
-                    let wallet_button = action(
+                    action(
                         ui,
                         theme,
                         &summary,
                         Some(Icon::Wallet),
                         false,
-                        vec2(155., 40.),
+                        vec2(142., 37.),
                     )
-                    .on_hover_text(name);
-                    egui::Popup::menu(&wallet_button).show(|ui| {
-                        ui.set_min_width(196.);
-                        for wallet in self.profile["wallets"]
-                            .as_array()
-                            .cloned()
-                            .unwrap_or_default()
-                        {
-                            let label = format!("{} · Encrypted", str_field(&wallet, "name"));
-                            if ui
-                                .selectable_label(wallet["active"] == true, label)
-                                .clicked()
-                            {
-                                self.call(
-                                    "select-wallet",
-                                    json!({"op":"select-wallet","id":wallet["id"]}),
-                                );
-                                ui.close();
-                            }
-                        }
-                        if ui.button("Manage wallets").clicked() {
-                            self.nav_to(Page::Wallets);
-                            ui.close();
-                        }
-                    });
+                    .on_hover_text(name)
+                };
+                if wallet.clicked() {
+                    self.open_auth(AuthDialog::Switch);
                 }
             });
         });
     }
 
     fn toolbar_icon(&self, ui: &mut Ui, theme: Theme, glyph: Icon, label: &str) -> egui::Response {
-        let response = ui.add(egui::Button::new("").min_size(vec2(40., 40.)));
+        let response = ui.add(
+            egui::Button::new("")
+                .corner_radius(0)
+                .min_size(vec2(34., 37.)),
+        );
         response
             .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label));
         icon(ui.painter(), response.rect.center(), 19., glyph, theme.ink);
@@ -496,137 +609,61 @@ impl Wallet {
     }
 
     fn balance(&mut self, ui: &mut Ui, theme: Theme) {
-        let width = ui.available_width();
-        let narrow = width < 520.;
-        let height = if narrow { 294. } else { 278. };
-        let (r, _) = ui.allocate_exact_size(vec2(width, height), egui::Sense::hover());
-        style::gradient(ui.painter(), r, theme.shade);
-        let edge = r.right() - 12.;
-        let top = r.top() + 10.;
-        ui.painter()
-            .with_clip_rect(r.shrink(2.))
-            .add(egui::Shape::line(
-                vec![
-                    pos2(edge - 66., top),
-                    pos2(edge - 34., top + 50.),
-                    pos2(edge - 56., top + 90.),
-                    pos2(edge - 20., top + 144.),
-                    pos2(edge - 40., top + 201.),
-                    pos2(edge, top + 239.),
-                ],
-                Stroke::new(1., theme.balance_rule.linear_multiply(0.50)),
-            ));
-        let body = r.shrink2(vec2(if narrow { 20. } else { 26. }, 21.));
-        let mut inner = ui.new_child(
-            UiBuilder::new()
-                .max_rect(body)
-                .layout(Layout::top_down(Align::Min)),
-        );
-        {
-            let ui = &mut inner;
-            ui.horizontal(|ui| {
-                ui.label(heading("Available balance", 15., theme.balance_quiet));
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let response = ui.add(
-                        egui::Button::new("")
-                            .fill(Color32::TRANSPARENT)
-                            .stroke(Stroke::new(1., theme.balance_rule))
-                            .min_size(vec2(34., 32.)),
-                    );
-                    icon(
-                        ui.painter(),
-                        response.rect.center(),
-                        17.,
-                        if self.hidden { Icon::EyeOff } else { Icon::Eye },
-                        theme.balance_ink,
-                    );
-                    if response
-                        .on_hover_text(if self.hidden {
-                            "Show balances"
-                        } else {
-                            "Hide balances"
-                        })
-                        .clicked()
-                    {
-                        self.hidden = !self.hidden;
+        let narrow = ui.available_width() < 560.;
+        egui::Frame::new()
+            .fill(theme.balance_fill)
+            .inner_margin(Margin::same(16))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(heading("Available balance", 14., theme.balance_quiet));
+                style::amount(
+                    ui,
+                    self.money(&self.balance, "spendable"),
+                    if narrow { 35. } else { 43. },
+                    theme.balance_ink,
+                    theme.balance_quiet,
+                );
+                let freshness = if self.balance.is_null() {
+                    if self.refresh_pending {
+                        "Loading wallet data".into()
+                    } else {
+                        "Balance unavailable".into()
                     }
-                });
-            });
-            ui.add_space(10.);
-            let value = if self.hidden {
-                "••••••".into()
-            } else {
-                format_amount(self.balance["spendable"].as_str())
-            };
-            style::amount(
-                ui,
-                value,
-                if narrow { 40. } else { 48. },
-                theme.balance_ink,
-                theme.balance_quiet,
-            );
-            let freshness = if self.balance.is_null() {
-                if self.busy == Some("wallet-view") {
-                    "Loading wallet data".into()
+                } else if matches!(self.node["state"].as_str(), Some("behind" | "disconnected")) {
+                    format!("Cached balance · {}", model::last_contact(self.contact))
                 } else {
-                    "Balance unavailable".into()
-                }
-            } else if str_field(&self.node, "state") == "behind"
-                || self.node["state"] == "disconnected"
-            {
-                format!("Cached balance · {}", model::last_contact(self.contact))
-            } else {
-                format!("Updated {}", model::last_contact(self.contact))
-            };
-            ui.label(
-                RichText::new(freshness)
-                    .color(theme.balance_quiet)
-                    .size(13.),
-            );
-            ui.add_space(if narrow { 12. } else { 17. });
-            ui.painter().line_segment(
-                [
-                    pos2(body.left(), ui.cursor().top()),
-                    pos2(body.right() - 2., ui.cursor().top()),
-                ],
-                Stroke::new(1., theme.balance_rule),
-            );
-            ui.add_space(14.);
-            if narrow {
-                ui.style_mut().spacing.interact_size.y = 24.;
-                for (title, key) in [
+                    format!("Updated {}", model::last_contact(self.contact))
+                };
+                ui.label(
+                    RichText::new(freshness)
+                        .color(theme.balance_quiet)
+                        .size(12.),
+                );
+                ui.add(egui::Separator::default().spacing(8.));
+                let totals = [
                     ("Confirmed", "confirmed"),
                     ("Pending", "unconfirmed"),
+                    ("Waiting for maturity", "immature"),
                     ("Reserved", "reserved"),
-                ] {
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(title).color(theme.balance_quiet).size(12.));
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            ui.label(heading(
+                ];
+                if narrow {
+                    ui.style_mut().spacing.interact_size.y = 20.;
+                    for (title, key) in totals {
+                        self.data_row(ui, theme, title, &self.money(&self.balance, key), true);
+                    }
+                } else {
+                    ui.columns(4, |columns| {
+                        for (column, (title, key)) in columns.iter_mut().zip(totals) {
+                            column.label(RichText::new(title).size(12.).color(theme.balance_quiet));
+                            column.label(heading(
                                 self.money(&self.balance, key),
-                                13.,
+                                15.,
                                 theme.balance_ink,
                             ));
-                        });
+                        }
                     });
                 }
-            } else {
-                ui.columns(3, |columns| {
-                    for (col, (title, key)) in columns.iter_mut().zip([
-                        ("Confirmed", "confirmed"),
-                        ("Pending", "unconfirmed"),
-                        ("Reserved", "reserved"),
-                    ]) {
-                        col.label(RichText::new(title).color(theme.balance_quiet).size(12.));
-                        col.label(heading(
-                            self.money(&self.balance, key),
-                            15.,
-                            theme.balance_ink,
-                        ));
-                    }
-                });
-            }
-        }
+            });
     }
 
     fn money(&self, value: &Value, key: &str) -> String {
@@ -651,7 +688,7 @@ impl Wallet {
                     name,
                     Some(glyph),
                     page == Page::Details,
-                    vec2(106., 44.),
+                    vec2(94., 40.),
                 )
                 .clicked()
                 {
@@ -659,6 +696,13 @@ impl Wallet {
                 }
             }
         });
+    }
+
+    fn active_node(&self) -> Option<&Value> {
+        self.profile["nodes"]
+            .as_array()?
+            .iter()
+            .find(|row| row["active"] == true)
     }
 
     fn connection(&mut self, ui: &mut Ui, theme: Theme) {
@@ -672,23 +716,9 @@ impl Wallet {
                 });
             });
             let state = str_field(&self.node, "state");
-            let (label, tone) = match state {
-                "behind" => ("Node is behind", theme.amber),
-                "connected" => ("Connected", theme.green),
-                "disconnected" if self.node["problem"] == "rpc-profile-not-running" => {
-                    ("Local node is stopped", theme.amber)
-                }
-                "disconnected" => ("Connection lost", theme.red),
-                _ => ("Node not configured", theme.quiet),
-            };
-            ui.add_space(5.);
-            style::signal(ui, theme, label, tone, 14.);
-            ui.add_space(9.);
-            let active = self.profile["nodes"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .find(|node| node["active"] == true);
+            let active = self.active_node();
+            let label = node_label(&self.node, active.is_some());
+            ui.label(heading(label, 14., theme.ink));
             let label = active
                 .map(|node| str_field(node, "name"))
                 .filter(|name| !name.is_empty())
@@ -697,7 +727,11 @@ impl Wallet {
             self.data_row(
                 ui,
                 theme,
-                "Chain height",
+                if state == "disconnected" {
+                    "Last known height"
+                } else {
+                    "Chain height"
+                },
                 &self.node["chain"]["height"]
                     .as_u64()
                     .map(|height| height.to_string())
@@ -711,6 +745,30 @@ impl Wallet {
                 &model::last_contact(self.node["lastContact"].as_u64()),
                 false,
             );
+            {
+                let chain = &self.node["chain"];
+                if let Some(peers) = chain["connections"].as_u64() {
+                    self.data_row(ui, theme, "Connected peers", &peers.to_string(), true);
+                }
+                if let Some(bytes) = chain["bytes"].as_u64() {
+                    self.data_row(
+                        ui,
+                        theme,
+                        "Database size",
+                        &format!("{} KiB", bytes.div_ceil(1024)),
+                        true,
+                    );
+                }
+                if let Some(work) = chain["nextBlockWork"].as_str() {
+                    self.data_row(ui, theme, "Next block work", work, true);
+                }
+                if let Some(endpoint) = active
+                    .and_then(|node| node["endpoint"].as_str())
+                    .filter(|endpoint| *endpoint != "Local node")
+                {
+                    ui.label(RichText::new(endpoint).color(theme.quiet).small());
+                }
+            }
             if state == "disconnected"
                 && let Some(code) = self.node["problem"].as_str()
             {
@@ -720,57 +778,25 @@ impl Wallet {
                         .size(13.),
                 );
             }
-            ui.add_space(12.);
-            if action(ui, theme, "Network details", None, false, vec2(126., 36.)).clicked() {
-                self.page = Page::Network;
-            }
         });
     }
 
     fn data_row(&self, ui: &mut Ui, theme: Theme, title: &str, value: &str, _numeric: bool) {
-        ui.horizontal(|ui| {
-            ui.style_mut().spacing.interact_size.y = 23.;
-            ui.label(RichText::new(title).color(theme.quiet).size(13.));
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let label = RichText::new(value).color(theme.ink).size(13.);
-                ui.label(label);
+        ui.scope(|ui| {
+            ui.style_mut().spacing.interact_size.y = 21.;
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(title).color(theme.quiet).size(13.));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.label(RichText::new(value).color(theme.ink).size(13.));
+                });
             });
         });
     }
 
     fn overview(&mut self, ui: &mut Ui, theme: Theme) {
-        if ui.available_width() > 808. {
-            let width = ui.available_width();
-            let gap = 20.;
-            let main_width = (width - gap) * 0.66;
-            let (area, _) = ui.allocate_exact_size(vec2(width, 365.), egui::Sense::hover());
-            let left = Rect::from_min_size(area.min, vec2(main_width, area.height()));
-            let right =
-                Rect::from_min_max(pos2(area.left() + main_width + gap, area.top()), area.max);
-            let mut main = ui.new_child(
-                UiBuilder::new()
-                    .id_salt("balance column")
-                    .max_rect(left)
-                    .layout(Layout::top_down(Align::Min)),
-            );
-            main.set_width(left.width());
-            self.balance(&mut main, theme);
-            self.payment_actions(&mut main, theme);
-            let mut side = ui.new_child(
-                UiBuilder::new()
-                    .id_salt("connection column")
-                    .max_rect(right)
-                    .layout(Layout::top_down(Align::Min)),
-            );
-            side.set_width(right.width());
-            self.connection(&mut side, theme);
-        } else {
-            self.balance(ui, theme);
-            self.payment_actions(ui, theme);
-            ui.add_space(15.);
-            self.connection(ui, theme);
-        }
-        ui.add_space(22.);
+        self.balance(ui, theme);
+        self.payment_actions(ui, theme);
+        ui.add_space(10.);
         self.history(ui, theme, true);
     }
 
@@ -813,7 +839,8 @@ impl Wallet {
                 }
                 ui.add(
                     egui::TextEdit::singleline(&mut self.forms.search)
-                        .hint_text("Search transaction ID or address")
+                        .hint_text("Search transaction ID")
+                        .align(egui::Align2::CENTER_CENTER)
                         .desired_width(236.),
                 );
             });
@@ -828,9 +855,7 @@ impl Wallet {
                         let sent = str_field(row, "net").starts_with('-');
                         (self.forms.direction == 0 || (self.forms.direction == 1) == sent)
                             && (query.is_empty()
-                                || ["txid", "counterparty", "address"].iter().any(|field| {
-                                    str_field(row, field).to_ascii_lowercase().contains(&query)
-                                }))
+                                || str_field(row, "txid").to_ascii_lowercase().contains(&query))
                     });
                 }
                 rows
@@ -856,7 +881,7 @@ impl Wallet {
                 self.table_cells(
                     ui,
                     theme,
-                    &["Date", "Type", "Counterparty", "Amount", "Status"],
+                    &["Date", "Type", "Transaction ID", "Amount", "Status"],
                     width,
                     None,
                 );
@@ -892,13 +917,16 @@ impl Wallet {
                 } else {
                     "Confirmed"
                 };
-                let counterparty = row["counterparty"].as_str().unwrap_or("—");
+                let id = str_field(row, "txid");
+                let short_id = id
+                    .get(..10)
+                    .map_or_else(|| "—".to_owned(), |prefix| format!("{prefix}…"));
                 let top = ui.next_widget_position().y;
                 if wide {
                     self.table_cells(
                         ui,
                         theme,
-                        &[&date, kind, counterparty, &amount, status],
+                        &[&date, kind, &short_id, &amount, status],
                         width,
                         Some(incoming),
                     );
@@ -912,22 +940,11 @@ impl Wallet {
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             ui.vertical(|ui| {
                                 ui.label(heading(&amount, 13., theme.ink));
-                                style::signal(
-                                    ui,
-                                    theme,
-                                    status,
-                                    if status == "Pending" {
-                                        theme.amber
-                                    } else {
-                                        theme.green
-                                    },
-                                    12.,
-                                );
+                                ui.label(RichText::new(status).size(12.).color(theme.quiet));
                             });
                         });
                     });
                 }
-                let id = str_field(row, "txid");
                 if !id.is_empty() {
                     let zone = Rect::from_min_max(
                         pos2(ui.max_rect().left(), top),
@@ -947,7 +964,7 @@ impl Wallet {
                     });
                     if click.clicked() {
                         self.forms.detail = row.clone();
-                        self.nav_to(Page::Transaction);
+                        self.forms.detail_open = true;
                     }
                 }
             }
@@ -1013,30 +1030,19 @@ impl Wallet {
                     {
                         self.direction_icon(ui, theme, incoming);
                     }
-                    if dir.is_some() && i == 4 {
-                        style::signal(
-                            ui,
-                            theme,
-                            text,
-                            if *text == "Pending" {
-                                theme.amber
-                            } else {
-                                theme.green
-                            },
-                            13.,
-                        );
-                        continue;
-                    }
                     let color = if dir.is_none() {
                         theme.quiet
                     } else {
                         theme.ink
                     };
-                    let text = RichText::new(*text).color(color).size(if dir.is_some() {
+                    let mut text = RichText::new(*text).color(color).size(if dir.is_some() {
                         13.
                     } else {
                         12.
                     });
+                    if dir.is_some() && i == 2 {
+                        text = text.monospace();
+                    }
                     ui.add(egui::Label::new(text).truncate());
                 }
             }
@@ -1150,89 +1156,6 @@ impl Wallet {
         });
     }
 
-    fn lock_view(&mut self, ui: &mut Ui, theme: Theme) {
-        ui.vertical_centered(|ui| {
-            ui.add_space(((ui.ctx().content_rect().height() - 376.) * 0.5).clamp(8., 210.));
-            let width = ui.available_width().clamp(244., 418.);
-            ui.allocate_ui_with_layout(vec2(width, 0.), Layout::top_down(Align::Min), |ui| {
-                ui.set_min_width(width);
-                card(ui, theme, 24, |ui| {
-                    ui.vertical_centered(|ui| {
-                        let brand_width = 44.
-                            + ui.spacing().item_spacing.x
-                            + ui.painter()
-                                .layout_no_wrap(
-                                    "CAIRN".into(),
-                                    FontId::new(21., egui::FontFamily::Name("heading".into())),
-                                    theme.ink,
-                                )
-                                .size()
-                                .x;
-                        ui.allocate_ui_with_layout(
-                            vec2(brand_width, 36.),
-                            Layout::left_to_right(Align::Center),
-                            |ui| {
-                                self.brand(ui, theme, false);
-                            },
-                        );
-                        ui.add_space(20.);
-                        ui.label(heading("Unlock wallet", 26., theme.ink));
-                        ui.label(
-                            RichText::new(str_field(&self.profile, "name"))
-                                .color(theme.quiet)
-                                .size(14.),
-                        );
-                        style::signal(
-                            ui,
-                            theme,
-                            network_name(&self.network),
-                            if self.network == "mainnet" {
-                                theme.quiet
-                            } else {
-                                theme.amber
-                            },
-                            12.,
-                        );
-                        ui.add_space(9.);
-                        let submitted = self.password_field(ui, theme, true);
-                        if !self.error.is_empty() {
-                            style::signal(ui, theme, public_error(&self.error), theme.red, 13.);
-                        }
-                        ui.add_space(3.);
-                        let verifying = self.busy == Some("unlock");
-                        let label = if verifying {
-                            "Verifying password…"
-                        } else {
-                            "Unlock"
-                        };
-                        if ui
-                            .add_enabled_ui(!verifying, |ui| {
-                                action(
-                                    ui,
-                                    theme,
-                                    label,
-                                    None,
-                                    true,
-                                    vec2(ui.available_width(), 44.),
-                                )
-                            })
-                            .inner
-                            .clicked()
-                            || (submitted && !verifying)
-                        {
-                            self.authorize("unlock", json!({"op":"unlock"}));
-                        }
-                        if action(ui, theme, "Switch wallet", None, false, vec2(106., 44.))
-                            .clicked()
-                        {
-                            self.page = Page::Wallets;
-                        }
-                    });
-                });
-            });
-        });
-    }
-
     fn password_field(&mut self, ui: &mut Ui, theme: Theme, centered: bool) -> bool {
         let label = ui.label(heading("Wallet password", 13., theme.ink));
         let (bounds, _) =
@@ -1271,11 +1194,11 @@ impl Wallet {
         }
         ui.painter().set(
             background,
-            egui::Shape::rect_filled(bounds, 8, theme.canvas),
+            egui::Shape::rect_filled(bounds, 0, theme.canvas),
         );
         ui.painter().rect_stroke(
             bounds,
-            8,
+            0,
             Stroke::new(
                 if field.has_focus() { 1.6 } else { 1. },
                 if field.has_focus() {
@@ -1336,18 +1259,28 @@ impl Wallet {
             }
             return;
         }
-        if let Some((stamp, text)) = self.forms.feedback
-            && stamp.elapsed() < Duration::from_secs(4)
-        {
-            style::signal(ui, theme, text, theme.green, 13.);
-        }
         if self.locked()
             && !matches!(
                 self.page,
                 Page::Wallets | Page::Network | Page::Settings | Page::Scan
             )
         {
-            self.lock_view(ui, theme);
+            ui.vertical_centered(|ui| {
+                ui.add_space(40.);
+                ui.label(heading("Wallet locked", 24., theme.ink));
+                if action(
+                    ui,
+                    theme,
+                    "Unlock wallet",
+                    Some(Icon::Lock),
+                    true,
+                    vec2(144., 42.),
+                )
+                .clicked()
+                {
+                    self.open_auth(AuthDialog::Unlock);
+                }
+            });
             return;
         }
         if self.profile["hasWallet"] != true
@@ -1363,13 +1296,11 @@ impl Wallet {
             Page::Network => self.nodes(ui, theme),
             Page::Wallets => self.wallet_management(ui, theme),
             Page::Settings => self.settings(ui, theme),
-            Page::Inbox => self.inbox(ui, theme),
             Page::Details => self.send_details(ui, theme),
             Page::Authorize => self.confirm_send(ui, theme),
             Page::Result => self.result(ui, theme),
             Page::Receive => self.receive(ui, theme),
             Page::Scan => self.scanning(ui, theme),
-            Page::Transaction => self.transaction(ui, theme),
         }
     }
 }
@@ -1387,7 +1318,7 @@ impl eframe::App for Wallet {
         ui.painter().rect_filled(ui.max_rect(), 0, theme.canvas);
         let compact = ui.available_width() < 1120.;
         let compact_header = ui.available_width() < 760.;
-        if !self.locked() && !self.profile.is_null() {
+        {
             egui::Panel::left("navigation")
                 .exact_size(if compact { 68. } else { 224. })
                 .resizable(false)
@@ -1399,7 +1330,7 @@ impl eframe::App for Wallet {
                 )
                 .show(ui, |ui| self.nav(ui, theme, compact));
             egui::Panel::top("wallet header")
-                .exact_size(65.)
+                .exact_size(59.)
                 .frame(
                     egui::Frame::new()
                         .fill(theme.paper)
@@ -1421,8 +1352,8 @@ impl eframe::App for Wallet {
                                 ui.set_min_width(width);
                                 egui::Frame::new()
                                     .inner_margin(Margin::symmetric(
-                                        if compact { 14 } else { 30 },
-                                        25,
+                                        if compact { 12 } else { 22 },
+                                        16,
                                     ))
                                     .show(ui, |ui| self.content(ui, theme));
                             },
@@ -1430,7 +1361,8 @@ impl eframe::App for Wallet {
                     });
                 });
         });
-        self.wallet_dialog(&ctx, theme);
+        self.dialogs(&ctx, theme);
+        self.toast(&ctx, theme);
         #[cfg(feature = "visual-fixtures")]
         self.capture(&ctx);
     }
@@ -1438,6 +1370,26 @@ impl eframe::App for Wallet {
 
 fn public_error(code: &str) -> &str {
     match code {
+        "local-pairing-required" | "phone-listener-disabled" => {
+            "Launch or select a local node with phone pairing enabled."
+        }
+        "node-launch-profile" => "Enter a node name and choose an absolute data folder.",
+        "node-launch-binary" => "Place cairn-rust beside the desktop wallet executable.",
+        "node-already-running" => {
+            "A node is already running in this folder. Choose that local profile in Network."
+        }
+        "node-started-not-attached" => {
+            "The node started. Choose its data folder in Network to connect."
+        }
+        "node-launch-settings" => {
+            "The node could not start. Check the ports, folder, and advanced settings."
+        }
+        "node-launch-timeout" => "Startup timed out. Check the node settings and try again.",
+        "auto-lock-save" => "The auto-lock preference could not be saved.",
+        "node-local-unavailable" => "Connect to a running local node to use this control.",
+        "address-format" | "address-length" => {
+            "Enter a valid reward or recipient address for this network."
+        }
         "wallet-authentication-failed" => "That password didn’t unlock this wallet.",
         "password-length-12-to-1024" => "Use a password between 12 and 1,024 bytes.",
         "wallet-file-missing" => "Select the wallet’s encrypted file or restore a backup.",
@@ -1475,6 +1427,31 @@ fn public_error(code: &str) -> &str {
     }
 }
 
+fn node_label(node: &Value, configured: bool) -> &'static str {
+    match node["state"].as_str() {
+        Some("connected") => "Connected",
+        Some("behind") => "Node is behind",
+        Some("disconnected") if node["problem"] == "rpc-profile-not-running" => {
+            "Local node is stopped"
+        }
+        Some("disconnected") => "Connection lost",
+        _ if configured => "Checking connection",
+        _ => "No node configured",
+    }
+}
+
+fn update_node(previous: &mut Value, mut next: Value) {
+    if next["state"] == "disconnected" {
+        if next["chain"].is_null() {
+            next["chain"] = previous["chain"].take();
+        }
+        if next["lastContact"].is_null() {
+            next["lastContact"] = previous["lastContact"].take();
+        }
+    }
+    *previous = next;
+}
+
 #[cfg(feature = "visual-fixtures")]
 impl Wallet {
     fn fixture(ctx: &egui::Context, view: &str, theme: &str, output: PathBuf) -> Self {
@@ -1484,23 +1461,55 @@ impl Wallet {
         let network = Network::named("testnet").unwrap();
         let address = wallet::address(network, [21; 32]).unwrap();
         let name = "Harbor Reserve and Long-term Savings";
-        app.profile = json!({"hasWallet":true,"locked":view=="locked","name":name,"address":address,"nodes":[{"active":true,"name":"Harbor Test Node"}]});
-        app.balance = json!({"spendable":"42507318649275","confirmed":"42791818649275","unconfirmed":"286501000000","reserved":"75000000000"});
-        app.node = json!({"state":"behind","chain":{"height":1248460},"lastContact":cairn_rust::now()-180});
+        app.profile = json!({
+            "hasWallet":true,"locked":view=="locked","name":name,"address":address,
+            "walletId":"fixture","wallets":[{"id":"fixture","name":name,"active":true},
+                {"id":"fixture-2","name":"Shared expenses","active":false}],
+            "nodes":[{"active":true,"local":true,"name":"Harbor Test Node"}]
+        });
+        app.balance = json!({"spendable":"42507318649275","confirmed":"42791818649275","unconfirmed":"286501000000","immature":"5000000000","reserved":"75000000000"});
+        app.node = json!({"state":"connected","chain":{"height":1248460,"bytes":2341580,"connections":5,"nextBlockWork":"256"},"lastContact":cairn_rust::now()-180});
         app.contact = Some(cairn_rust::now() - 180);
         app.activity = json!({"entries":[
-            {"time":1795342080u64,"net":"185000000000","counterparty":"tcrn1…f083","status":"pending","confirmations":0},
-            {"time":1795332900u64,"net":"-64725100365","counterparty":"tcrn1…c189","confirmations":26},
-            {"time":1795220100u64,"net":"1500000000000","counterparty":"tcrn1…a285","confirmations":58}
+            {"time":1795342080u64,"net":"185000000000","status":"pending","confirmations":0,
+             "txid":"8b2eac33769a9ee50b1b6592beae47511e6c4d2686beabd4214e878728d7ab92"},
+            {"time":1795332900u64,"net":"-64725100365","confirmations":26,"fee":"1000",
+             "txid":"74d0dc33769a9ee50b1b6592beae47511e6c4d2686beabd4214e878728d7ab91"},
+            {"time":1795220100u64,"net":"1500000000000","confirmations":58,
+             "txid":"71cddc33769a9ee50b1b6592beae47511e6c4d2686beabd4214e878728d7ab93"}
         ]});
         app.reviewed = json!({"amount":"64725100365","fee":"1000","total":"64725101365","address":wallet::address(network,[94;32]).unwrap()});
-        app.page = if view == "review" {
-            Page::Review
-        } else {
-            Page::Overview
+        app.page = match view {
+            "review" => Page::Review,
+            "transaction" => Page::Activity,
+            "network" | "pairing" | "launch" => Page::Network,
+            "wallets" => Page::Wallets,
+            "settings" => Page::Settings,
+            _ => Page::Overview,
         };
-        if view == "password" {
-            app.begin_wallet_dialog("fixture", name, false);
+        match view {
+            "password" => app.begin_wallet_dialog("fixture", name, false),
+            "locked" => app.open_auth(AuthDialog::Unlock),
+            "wallets" => app.open_auth(AuthDialog::Switch),
+            "transaction" => {
+                app.forms.detail = app.activity["entries"][1].clone();
+                app.forms.detail_open = true;
+            }
+            "pairing" => {
+                let image = qr::encode("CAIRN fixture · visual preview").unwrap();
+                app.pairing = true;
+                app.pairing_expires = cairn_rust::now() + 120;
+                app.pairing_qr = Some(ctx.load_texture(
+                    "visual pairing code",
+                    image,
+                    egui::TextureOptions::NEAREST,
+                ));
+            }
+            "launch" => {
+                let sample = PathBuf::from(if cfg!(windows) { "C:/CAIRN" } else { "/CAIRN" });
+                app.node_options = Some(NodeOptions::new(&sample, &app.network));
+            }
+            _ => {}
         }
         app.fixture = Some(Fixture {
             path: output,
@@ -1609,4 +1618,44 @@ fn main() -> eframe::Result<()> {
         },
         Box::new(move |cc| Ok(Box::new(Wallet::live(&cc.egui_ctx, root)))),
     )
+}
+
+#[cfg(test)]
+mod interface_tests {
+    use super::*;
+
+    #[test]
+    fn a_transient_disconnect_preserves_only_the_selected_nodes_snapshot() {
+        let mut node = json!({"state":"connected","lastContact":123,"chain":{"height":52}});
+        update_node(
+            &mut node,
+            json!({"state":"disconnected","lastContact":null}),
+        );
+        assert_eq!(node["state"], "disconnected");
+        assert_eq!(node["lastContact"], 123);
+        assert_eq!(node["chain"]["height"], 52);
+        update_node(&mut node, json!({"state":"unconfigured"}));
+        assert!(node["chain"].is_null());
+    }
+
+    #[test]
+    fn reselecting_the_active_wallet_preserves_the_session_and_page() {
+        let ctx = egui::Context::default();
+        let mut app = Wallet::new(&ctx, PathBuf::new());
+        app.page = Page::Activity;
+        app.profile = json!({"hasWallet":true,"locked":false,"walletId":"selected"});
+        app.balance = json!({"spendable":"52"});
+        app.open_auth(AuthDialog::Switch);
+        app.select_saved_wallet("selected");
+        assert!(app.auth.is_none());
+        assert!(!app.locked());
+        assert!(app.page == Page::Activity);
+        assert_eq!(app.balance["spendable"], "52");
+        app.last_input = Instant::now() - Duration::from_secs(app.idle_minutes * 60 + 1);
+        app.process(&ctx);
+        assert!(app.locked());
+        assert!(app.page == Page::Activity);
+        assert!(app.balance.is_null());
+        assert!(matches!(app.auth, Some(AuthDialog::Unlock)));
+    }
 }

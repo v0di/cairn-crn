@@ -48,3 +48,13 @@
 | Retry temporarily inadmissible blocks at a bounded cadence | `src/node.rs`, `WIRE.md` | `peer_retries_a_future_block_when_its_timestamp_becomes_acceptable`, peer churn, and five-node convergence run |
 | Detect disagreement between the owner index and canonical coins | `src/store.rs`, `STORAGE.md` | `corrupted_wallet_index_fails_reads_and_cannot_be_silently_repaired_by_a_fork` |
 | Coordinated Windows and Android artifacts | `tools/package-wallet-ui.ps1`, `tools/verify-android.ps1` | Windows isolated startup, package privacy scan, Android signature and 16 KiB alignment, and bundletool validation |
+
+## Wallet 0.6.2
+
+| Requirement | Implementation | Verification |
+| --- | --- | --- |
+| Stable status and last known network details | `wallet-ui/desktop/src/main.rs`, `WalletActivity.java` | Desktop disconnect snapshot regression, Android build and strict lint |
+| Focused wallet actions and auto-lock | `wallet-ui/desktop/src/dialogs.rs`, `src/wallet_client.rs` | Reselecting the active wallet preserves its session. Idle expiry removes private data on the current page. |
+| Cached pairing QR and integrated node controls | `wallet-ui/desktop/src/operator.rs`, `model.rs`, `qr.rs` | Isolated CLI-backed node startup, TLS phone pairing, mining, and shutdown |
+| CPU and GPU mining | `desktop-shared/mining.rs`, `desktop-shared/sha256.wgsl` | Static shader validation, nonce boundaries, and hardware CPU/GPU parity |
+| Compact surfaces, solid icons, balance maturity | `wallet-ui/desktop/src/style.rs`, `Ink.java`, `WalletPane.java` | Desktop fixture captures and Android build, lint, and JVM tests |

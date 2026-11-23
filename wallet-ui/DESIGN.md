@@ -1,13 +1,15 @@
 # CAIRN wallet design
 
-The overview keeps the available balance and payment actions together. A separate node summary answers whether the numbers are current. The history table follows beneath both. The desktop rail anchors account navigation and the mobile bottom bar leaves the balance in the first viewport.
+The desktop overview keeps the available balance, funds breakdown, and payment actions together. Activity follows directly beneath them. The header displays the selected network and its connection state in text. Detailed node information and operator controls are grouped in Network. The mobile bottom bar keeps payments and wallet navigation within reach.
 
-The palette uses a cool canvas, ink surfaces, and mineral teal. The balance is the only gradient panel. Its light treatment uses pale mineral and stone colors, and its dark treatment uses ink and slate. A fine contour stays at the trailing edge. Borders and spacing define the remaining surface hierarchy. Status labels use a filled dot before the text. Green means positive, yellow means attention, and red indicates a failure. Neutral states use a labeled gray indicator.
+The flat palette uses lilac-tinted surfaces and mint controls with restrained contrast between layers. Dark mode uses plum charcoal and the same cool accent family. Square borders, consistent insets, and size establish hierarchy. Desktop connection text has no network-specific color. Transient system messages use a small solid dot and a fixed layer at the bottom of the window.
 
-Inter 4.1 supplies the reading typeface and unslashed figures. Android enables its OpenType tabular figures. Desktop aligns comparison values at their trailing edge and measures the balance before picking its font size. Identifiers use monospace. The mountain logo comes from the independent project mark at `branding/mountain.svg` with its shape and colors intact. The interface icons use an original 24-unit outline grid covered by the repository's MIT license.
+Wallet history uses the transaction ID as its identifier. Desktop tables show a shortened ID and transaction details show the full copyable value. Activity search uses the ID. The list and detail views omit sender and counterparty addresses. The node still validates the public inputs and outputs of each transaction.
 
-The lock screen uses the Cairn brand, wallet name, network, and credential form on one centerline. It covers wallet data immediately when a session closes and opens the wallet as soon as authentication succeeds.
+Inter 4.1 supplies the reading typeface and unslashed figures. Android enables its OpenType tabular figures. Desktop aligns comparison values at their trailing edge and measures the balance before picking its font size. Identifiers use monospace. The mountain logo comes from the project mark at `branding/mountain.svg`. Both clients use solid 24-unit silhouettes for navigation and actions.
+
+The desktop lock, unlock, and wallet switch controls open a centered dialog without changing the current page. Locking removes private data from the underlying page immediately. The current wallet picker row keeps an unlocked session. Pairing shows a single cached, expiring QR code in a dialog. Transaction details also open over the current view, preserving the activity selection and scroll position.
 
 Credential forms and backup dialogs share the same canvas, text, borders, and focus color. The eye control is part of the field, and the password starts masked. Back and Cancel clear the dialog's entry. Windows uses the official mountain in the title bar, taskbar, and executable icon. Android reuses the same mountain and colors in its adaptive launcher icon.
 
-Visual fixtures cover a long wallet title, an eight-decimal balance, pending activity, a lagging test node, a full recipient address, and the locked screen. They are a build-time option and have no wallet access.
+Visual fixtures cover a long wallet title, an eight-decimal balance with immature rewards, pending activity, a full recipient address, and focused dialogs. They are a build-time option and have no wallet access.

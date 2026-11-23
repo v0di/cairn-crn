@@ -130,3 +130,10 @@ Windows packaging and native startup passed. Android 0.5.0 installed in place wi
 - All 25 Windows core tests passed, including the new network and database regressions. The five-node 24-transfer run restored the wallet backup and independently replayed all five profiles. The churn test passed 1,500 connections plus 40 stalled sockets. The 60-second fuzz run processed 1,458,041 inputs. The current builds, screenshots, and package checks are recorded in the validation report after qualification.
 - The Windows package and the Android candidate share version 0.6.1. Android strict lint, JVM tests, and the shipped dependency advisory check passed. The upstream Kotlin Gradle plugin advisory is tracked separately in the build graph. Physical Android verification and iOS advancement are open. Use the CLI for node commands and CPU mining. Graphical CPU/GPU mining and node lifecycle controls are available in the separate operator client.
 - The Desktop shortcut selects the verified 0.6.1 package. The base source and binary manifest identify revision `9a133856ea141985dc40d3b7c89a3e659ee5ca6e`. Package checksums, the clean-build comparison, the operator tests, and the private CI status are recorded in `VALIDATION_REPORT.md`.
+
+## Wallet 0.6.2
+
+- Windows has compact navigation, a persistent node status and privacy control, a balance breakdown with immature rewards, focused dialogs, and configurable idle lock. The current wallet remains unlocked when selected again.
+- The Network page includes local node creation and shutdown, phone pairing, and CPU/GPU mining. A pairing invitation is encoded once and rendered as a cached texture. The network pane preserves last verified information during a disconnect and clears it when the active node changes.
+- Windows and Android share solid icons and flat pastel surfaces. Release validation and screenshot evidence are tracked in `VALIDATION_REPORT.md`.
+- Activity is identified and searched by transaction ID. Both clients omit counterparty display and the notification inbox. Brief action feedback remains in place.

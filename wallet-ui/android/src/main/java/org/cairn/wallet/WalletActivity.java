@@ -66,7 +66,7 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
     private record ImagePick(long scope,boolean pairing,boolean needsUnlock) {}
 
     JSONObject profile=new JSONObject(),node=new JSONObject(),view=new JSONObject(),review=new JSONObject();
-    JSONObject outcome=new JSONObject(),inspected=new JSONObject(),selected=new JSONObject(),notices=new JSONObject();
+    JSONObject outcome=new JSONObject(),inspected=new JSONObject(),selected=new JSONObject();
     WalletPane.Screen screen=SETUP;
     String network="testnet",problem="",setupMode="",walletName="",imported="",nodeName="",invitation="",inspectedCode="";
     String recipient="",amount="",scanned="",query="";
@@ -210,10 +210,19 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
         worker.execute(()->{
             try{
                 JSONObject status=core.request(command(reconnect?"reconnect":"node-status"),new byte[0]);
-                JSONObject data=walletOpen&&status.optString("state").equals("connected")?
-                    core.request(command("wallet-view","history",true),new byte[0]):null;
+                JSONObject latestData=null;
+                if(walletOpen&&status.optString("state").equals("connected")){
+                    try{latestData=core.request(command("wallet-view","history",true),new byte[0]);}
+                    catch(Exception ignored){/* The authenticated node status is still available. */}
+                }
+                JSONObject data=latestData;
                 runOnUiThread(()->{
                     if(stale(scope))return;
+                    if(status.optString("state").equals("disconnected")){
+                        if(!status.has("chain")&&node.has("chain"))put(status,"chain",node.opt("chain"));
+                        if(status.optLong("lastContact")==0&&node.optLong("lastContact")!=0)
+                            put(status,"lastContact",node.optLong("lastContact"));
+                    }
                     requestingRefresh=false;node=status;
                     if(data!=null){
                         JSONObject latest=data.optJSONObject("history"),prior=view.optJSONObject("history");
@@ -239,7 +248,7 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
     }
 
     private void wipePrivate(){
-        view=new JSONObject();review=new JSONObject();outcome=new JSONObject();selected=new JSONObject();notices=new JSONObject();
+        view=new JSONObject();review=new JSONObject();outcome=new JSONObject();selected=new JSONObject();
         inspected=new JSONObject();inspectedCode="";invitation="";scanned="";recipient="";amount="";query="";
         imagePick=null;recipientAfterUnlock="";localNetworkRetry=null;
         setupMode="";imported="";walletName="";feedback="";refreshed=false;requestingRefresh=false;
@@ -319,6 +328,10 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
 
     void selectWallet(String id){
         if(busy)return;
+        if(id.equals(profile.optString("walletId"))){
+            if(isLocked())navigate(LOCKED);
+            return;
+        }
         ++version;wipePrivate();profile.remove("address");put(profile,"locked",true);
         call(this::adopt,"select-wallet","id",id);
     }
@@ -561,8 +574,6 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
         }
     }
 
-    void notifications(){readNotices(false);}
-    void readNotices(boolean mark){call(next->{notices=next;screen=NOTIFICATIONS;},mark?"read-notifications":"notifications");}
     void copy(String value,String label){getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("CAIRN",value));confirm(label);}
     void share(String value){
         startActivity(Intent.createChooser(new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT,value),"Share address"));
@@ -635,7 +646,7 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
             !query.isBlank()&&!entry.txid().toLowerCase(Locale.ROOT).contains(query.trim().toLowerCase(Locale.ROOT)));
         var account=new WalletPane.Account(profile.optString("name","CAIRN Wallet"),networkTitle(),label,
             chain==null?"—":"Height "+String.format(Locale.US,"%,d",chain.optLong("height")),
-            elapsed(node.optLong("lastContact")*1000),connection,number(funds,"spendable"),number(funds,"confirmed"),number(funds,"unconfirmed"),number(funds,"reserved"),
+            elapsed(node.optLong("lastContact")*1000),connection,number(funds,"spendable"),number(funds,"confirmed"),number(funds,"unconfirmed"),number(funds,"immature"),number(funds,"reserved"),
             !refreshed?(requestingRefresh?"Loading wallet data":"Balance unavailable"):
                 (state.equals("disconnected")?"Cached balance · ":"Updated ")+elapsed(refreshedAt),
             entries,review.optString("amount"),review.optString("fee"),review.optString("total"),review.optString("address"),problem);
@@ -657,7 +668,6 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
                     if(!busy&&!network.equals(next)){getPreferences(MODE_PRIVATE).edit().putString("network",next).apply();openNetwork(next);}
                 });
             case "wallet-picker"->walletPicker();
-            case "notifications"->notifications();
             case "back"->back();
             case "SCANNER"->startScan(false);
             default->{try{navigate(WalletPane.Screen.valueOf(operation));}catch(IllegalArgumentException ignored){}}
@@ -670,7 +680,7 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
         var rows=profile.optJSONArray("wallets");
         if(rows!=null)for(int i=0;i<rows.length();i++){
             JSONObject row=rows.optJSONObject(i);
-            if(row!=null){names.add((row.optBoolean("active")?"✓  ":"")+row.optString("name")+" · Encrypted");ids.add(row.optString("id"));}
+            if(row!=null){names.add(row.optString("name")+(row.optBoolean("active")?" · Current wallet":""));ids.add(row.optString("id"));}
         }
         names.add("Manage wallets");names.add("Create wallet");names.add("Restore wallet");names.add("Choose network");if(!isLocked())names.add("Lock wallet");
         choice("Choose wallet",names,index->{

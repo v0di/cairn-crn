@@ -1,35 +1,39 @@
 use cairn_rust::{RunResult, rpc};
-use eframe::egui::{self, Color32, Rect, pos2, vec2};
+use eframe::egui::{self, Color32, Rect, vec2};
 use image::{ImageFormat, ImageReader, Limits};
 use qrcode::{Color, QrCode};
 use std::{io::Cursor, path::Path};
 
-pub fn show(ui: &mut egui::Ui, payload: &str) -> bool {
-    let Ok(code) = QrCode::new(payload.as_bytes()) else {
-        return false;
-    };
+pub fn encode(payload: &str) -> RunResult<egui::ColorImage> {
+    let code = QrCode::new(payload.as_bytes()).map_err(|_| "qr-encode")?;
     let modules = code.width() + 8;
-    let scale = ((ui.available_width().min(264.) / modules as f32).floor()).max(1.);
-    let side = modules as f32 * scale;
-    let (r, _) = ui.allocate_exact_size(vec2(side, side), egui::Sense::hover());
-    let paint = ui.painter();
-    paint.rect_filled(r, 0, Color32::WHITE);
+    let mut image = egui::ColorImage::filled([modules, modules], Color32::WHITE);
     for y in 0..code.width() {
         for x in 0..code.width() {
             if code[(x, y)] == Color::Dark {
-                let pt = pos2(
-                    r.left() + (x + 4) as f32 * scale,
-                    r.top() + (y + 4) as f32 * scale,
-                );
-                paint.rect_filled(
-                    Rect::from_min_size(pt, vec2(scale, scale)),
-                    0,
-                    Color32::BLACK,
-                );
+                image.pixels[(y + 4) * modules + x + 4] = Color32::BLACK;
             }
         }
     }
-    true
+    Ok(image)
+}
+
+pub fn show(ui: &mut egui::Ui, texture: &egui::TextureHandle) {
+    let modules = texture.size()[0] as f32;
+    let pixels_per_point = ui.ctx().pixels_per_point();
+    let scale = ((ui.available_width().min(280.) * pixels_per_point / modules).floor()).max(1.);
+    let side = modules * scale / pixels_per_point;
+    let (rect, _) = ui.allocate_exact_size(vec2(side, side), egui::Sense::hover());
+    let pos = egui::pos2(
+        (rect.left() * pixels_per_point).round() / pixels_per_point,
+        (rect.top() * pixels_per_point).round() / pixels_per_point,
+    );
+    ui.painter().image(
+        texture.id(),
+        Rect::from_min_size(pos, rect.size()),
+        Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1., 1.)),
+        Color32::WHITE,
+    );
 }
 
 pub fn read(path: &Path) -> RunResult<String> {

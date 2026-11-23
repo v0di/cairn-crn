@@ -35,7 +35,6 @@ final class Controls {
             case SETTINGS->settings(ui,body);
             case ACTIVITY->activity(ui,body);
             case TRANSACTION->detail(ui,pane,body);
-            case NOTIFICATIONS->inbox(ui,body);
             default->throw new IllegalStateException("UI route");
         }
         if(!owner.problem.isEmpty())ui.add(body,ui.signal(owner.problem,ui.p.red(),13),10);
@@ -99,7 +98,8 @@ final class Controls {
             var panel=box(ui,body,row.optString("name"));
             boolean active=row.optBoolean("active");
             description(ui,panel,active?(owner.isLocked()?"Encrypted · Active · Locked":"Encrypted · Active"):"Encrypted · Locked");
-            button(ui,panel,"Use wallet",WALLET,false,()->owner.selectWallet(row.optString("id")));
+            if(!active||owner.isLocked())
+                button(ui,panel,active?"Unlock wallet":"Switch wallet",WALLET,false,()->owner.selectWallet(row.optString("id")));
             button(ui,panel,"Rename",null,false,()->owner.rename(row,true));
             if(active && !owner.isLocked()) {
                 button(ui,panel,"Lock wallet",LOCK,false,owner::lock);
@@ -231,11 +231,10 @@ final class Controls {
         button(ui,privacy,owner.hidden?"Show balances":"Hide balances",EYE,false,()->owner.action("visibility"));
         description(ui,privacy,"The wallet locks when the app goes to the background.");
         button(ui,privacy,"Manage wallets",WALLET,false,()->owner.navigate(WalletPane.Screen.WALLETS));
-        var connection=box(ui,body,"Network and notifications");
+        var connection=box(ui,body,"Network");
         button(ui,connection,"Network settings",NETWORK,false,()->owner.navigate(WalletPane.Screen.NETWORK));
-        button(ui,connection,"Notifications",BELL,false,owner::notifications);
         var about=box(ui,body,"About CAIRN");
-        description(ui,about,"Wallet 0.6.1 · Rust core 0.3.0");
+        description(ui,about,"Wallet 0.6.2 · Rust core 0.3.0");
     }
 
     private void activity(Ink ui,LinearLayout body){
@@ -261,15 +260,5 @@ final class Controls {
         String id=row.optString("txid");ui.add(panel,ui.identifier(id),6);
         button(ui,panel,"Copy ID",COPY,true,()->owner.copy(id,"Transaction ID copied"));
         button(ui,panel,"Back to activity",BACK,false,()->owner.navigate(WalletPane.Screen.ACTIVITY));
-    }
-
-    private void inbox(Ink ui,LinearLayout body){
-        JSONArray notices=owner.notices.optJSONArray("entries");
-        if(notices==null || notices.length()==0){description(ui,body,"No notifications yet.");return;}
-        for(int i=0;i<notices.length();i++){
-            JSONObject notice=notices.optJSONObject(i);if(notice==null)continue;
-            var item=box(ui,body,notice.optString("title"));description(ui,item,notice.optBoolean("read")?"Read":"Unread");
-        }
-        button(ui,body,"Mark all as read",CHECK,false,()->owner.readNotices(true));
     }
 }

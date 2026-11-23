@@ -24,23 +24,22 @@ pub struct Theme {
     pub green: Color32,
     pub amber: Color32,
     pub red: Color32,
-    pub shade: [Color32; 2],
+    pub balance_fill: Color32,
     pub balance_ink: Color32,
     pub balance_quiet: Color32,
-    pub balance_rule: Color32,
 }
 
 impl Theme {
     pub fn new(dark: bool) -> Self {
         let colors = if dark {
             [
-                0x101322, 0x181d30, 0x20263c, 0xf0f3fa, 0xa6b0c7, 0x333d57, 0x76ded0, 0x76ded0,
-                0x102d30, 0x203842, 0x8bd8ac, 0xf4cc55, 0xffa6ad, 0x252956, 0x23434f,
+                0x1c1b25, 0x262431, 0x312e3f, 0xf4eff9, 0xc1b9d1, 0x484358, 0xb9e4d4, 0xb9e4d4,
+                0x192e28, 0x35463f, 0xa4dbb5, 0xf2d39c, 0xffb4c0, 0x35314b,
             ]
         } else {
             [
-                0xf2f4f8, 0xffffff, 0xe9edf4, 0x151a2d, 0x505c73, 0xd7deea, 0x0b6b63, 0x0b6b63,
-                0xffffff, 0xe2f1ee, 0x177544, 0xc38b12, 0xa53343, 0xe4ebfa, 0xdbefef,
+                0xf5f2f8, 0xfffcff, 0xefebf5, 0x29253b, 0x595169, 0xdcd5e8, 0x2e6c60, 0xcbe8dd,
+                0x1b3c33, 0xe0eee8, 0x267049, 0x805719, 0xa33e55, 0xe8e2f5,
             ]
         };
         let [
@@ -57,8 +56,7 @@ impl Theme {
             green,
             amber,
             red,
-            a,
-            b,
+            balance_fill,
         ] = colors.map(rgb);
         Self {
             dark,
@@ -75,16 +73,15 @@ impl Theme {
             green,
             amber,
             red,
-            shade: [a, b],
-            balance_ink: rgb(if dark { 0xf1f5fc } else { 0x172340 }),
-            balance_quiet: rgb(if dark { 0xc5d3e8 } else { 0x425571 }),
-            balance_rule: rgb(if dark { 0x647391 } else { 0xb1c2d7 }),
+            balance_fill,
+            balance_ink: ink,
+            balance_quiet: quiet,
         }
     }
 
     pub fn apply(self, ui: &mut Ui) {
         let style = ui.style_mut();
-        style.spacing.item_spacing = vec2(8., 8.);
+        style.spacing.item_spacing = vec2(7., 6.);
         style.spacing.interact_size.y = 36.;
         style.spacing.button_padding = vec2(14., 7.);
         style
@@ -107,12 +104,13 @@ impl Theme {
             &mut visual.widgets.noninteractive,
             &mut visual.widgets.hovered,
             &mut visual.widgets.active,
+            &mut visual.widgets.open,
         ] {
             widget.weak_bg_fill = self.paper;
             widget.bg_fill = self.fill;
             widget.bg_stroke = Stroke::new(1., self.line);
             widget.fg_stroke = Stroke::new(1.4, self.ink);
-            widget.corner_radius = 7.into();
+            widget.corner_radius = 0.into();
         }
         visual.widgets.hovered.weak_bg_fill = self.fill;
         visual.widgets.hovered.bg_stroke = Stroke::new(1., self.teal);
@@ -194,8 +192,8 @@ pub fn card(ui: &mut Ui, theme: Theme, padding: i8, add: impl FnOnce(&mut Ui)) {
     egui::Frame::new()
         .fill(theme.paper)
         .stroke(Stroke::new(1., theme.line))
-        .corner_radius(12)
-        .inner_margin(Margin::same(padding))
+        .corner_radius(0)
+        .inner_margin(Margin::same(padding.min(17)))
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             add(ui);
@@ -212,13 +210,11 @@ pub enum Icon {
     Send,
     Receive,
     Scan,
-    Bell,
     Eye,
     EyeOff,
     Lock,
     Chevron,
     Arrow,
-    Check,
     Copy,
     Back,
     Plus,
@@ -226,154 +222,129 @@ pub enum Icon {
 
 pub fn icon(p: &egui::Painter, center: Pos2, extent: f32, glyph: Icon, color: Color32) {
     let at = |x: f32, y: f32| center + vec2(x - 12., y - 12.) * extent / 24.;
-    let stroke = Stroke::new(1.6 * extent / 24., color);
-    let line = |points: &[(f32, f32)]| {
-        p.add(egui::Shape::line(
-            points.iter().map(|&(x, y)| at(x, y)).collect(),
-            stroke,
-        ))
-    };
-    let circle = |x, y, r| p.circle_stroke(at(x, y), r * extent / 24., stroke);
     let rect = |x, y, a, b| {
-        p.rect_stroke(
-            Rect::from_min_max(at(x, y), at(a, b)),
-            2,
-            stroke,
-            StrokeKind::Middle,
-        )
+        p.rect_filled(Rect::from_min_max(at(x, y), at(a, b)), 0, color);
+    };
+    let circle = |x, y, radius| {
+        p.circle_filled(at(x, y), radius * extent / 24., color);
+    };
+    let poly = |points: &[(f32, f32)]| {
+        p.add(egui::Shape::convex_polygon(
+            points.iter().map(|&(x, y)| at(x, y)).collect(),
+            color,
+            Stroke::NONE,
+        ));
+    };
+    let bar = |a: (f32, f32), b: (f32, f32)| {
+        p.line_segment(
+            [at(a.0, a.1), at(b.0, b.1)],
+            Stroke::new(3.2 * extent / 24., color),
+        );
     };
     match glyph {
         Icon::Dashboard => {
-            rect(3., 3., 10., 10.);
-            rect(14., 3., 21., 10.);
-            rect(3., 14., 10., 21.);
-            rect(14., 14., 21., 21.);
+            for y in [3., 14.] {
+                for x in [3., 14.] {
+                    rect(x, y, x + 7., y + 7.);
+                }
+            }
         }
         Icon::Activity => {
-            rect(4., 3., 20., 21.);
-            line(&[(8., 8.), (16., 8.)]);
-            line(&[(8., 12.), (16., 12.)]);
-            line(&[(8., 16.), (14., 16.)]);
+            for y in [4., 10., 16.] {
+                rect(4., y, 7., y + 4.);
+                rect(10., y, 21., y + 4.);
+            }
         }
         Icon::Wallet => {
-            rect(3., 6., 21., 20.);
-            line(&[(5., 6.), (5., 4.), (17., 4.)]);
-            rect(14., 10., 21., 16.);
-            circle(17., 13., 0.5);
+            rect(4., 4., 18., 7.);
+            rect(3., 8., 14., 20.);
+            rect(14., 8., 20., 11.);
+            rect(14., 17., 20., 20.);
+            rect(15., 12., 22., 16.);
         }
         Icon::Network => {
-            line(&[(11., 8.), (7., 15.)]);
-            line(&[(13., 8.), (17., 15.)]);
-            line(&[(9., 18.), (15., 18.)]);
-            circle(12., 5., 3.);
-            circle(6., 18., 3.);
-            circle(18., 18., 3.);
+            for y in [3., 10., 17.] {
+                rect(3., y, 17., y + 4.);
+                rect(19., y, 21., y + 4.);
+            }
         }
         Icon::Settings => {
-            line(&[
-                (9., 3.),
-                (15., 3.),
-                (16., 6.),
-                (19., 6.),
-                (21., 10.),
-                (19., 12.),
-                (21., 14.),
-                (19., 18.),
-                (16., 18.),
-                (15., 21.),
-                (9., 21.),
-                (8., 18.),
-                (5., 18.),
-                (3., 14.),
-                (5., 12.),
-                (3., 10.),
-                (5., 6.),
-                (8., 6.),
-                (9., 3.),
-            ]);
-            circle(12., 12., 3.);
+            for (x, y) in [(9., 5.), (15., 12.), (9., 19.)] {
+                rect(3., y - 0.9, 21., y + 0.9);
+                circle(x, y, 2.8);
+            }
         }
         Icon::Send => {
-            line(&[(5., 19.), (19., 5.)]);
-            line(&[(10., 5.), (19., 5.), (19., 14.)]);
+            bar((5., 19.), (17., 7.));
+            poly(&[(9., 4.), (20., 4.), (20., 15.)]);
         }
         Icon::Receive => {
-            line(&[(19., 5.), (5., 19.)]);
-            line(&[(14., 19.), (5., 19.), (5., 10.)]);
+            bar((7., 17.), (19., 5.));
+            poly(&[(4., 9.), (4., 20.), (15., 20.)]);
         }
         Icon::Scan => {
-            line(&[(3., 8.), (3., 3.), (8., 3.)]);
-            line(&[(16., 3.), (21., 3.), (21., 8.)]);
-            line(&[(21., 16.), (21., 21.), (16., 21.)]);
-            line(&[(8., 21.), (3., 21.), (3., 16.)]);
-            line(&[(7., 12.), (17., 12.)]);
-        }
-        Icon::Bell => {
-            line(&[
-                (5., 17.),
-                (7., 13.),
-                (7., 7.),
-                (9., 4.),
-                (15., 4.),
-                (17., 7.),
-                (17., 13.),
-                (19., 17.),
-                (5., 17.),
-            ]);
-            line(&[(10., 20.), (14., 20.)]);
-        }
-        Icon::Eye | Icon::EyeOff => {
-            line(&[
-                (2., 12.),
-                (6., 8.),
-                (9., 6.),
-                (15., 6.),
-                (18., 8.),
-                (22., 12.),
-                (18., 16.),
-                (15., 18.),
-                (9., 18.),
-                (6., 16.),
-                (2., 12.),
-            ]);
-            circle(12., 12., 2.8);
-            if matches!(glyph, Icon::EyeOff) {
-                line(&[(3., 21.), (21., 3.)]);
+            for (x, y, dx, dy) in [
+                (3., 3., 1., 1.),
+                (21., 3., -1., 1.),
+                (3., 21., 1., -1.),
+                (21., 21., -1., -1.),
+            ] {
+                bar((x, y), (x + dx * 4., y));
+                bar((x, y), (x, y + dy * 4.));
             }
+            rect(8., 11., 16., 13.);
+        }
+        Icon::Eye => {
+            const SEGMENTS: u32 = 24;
+            let mut contour = egui::Mesh::default();
+            for i in 0..SEGMENTS {
+                let angle = i as f32 * std::f32::consts::TAU / SEGMENTS as f32;
+                let (y, x) = angle.sin_cos();
+                contour.colored_vertex(at(12. + 10. * x, 12. + 5.8 * y * y.abs().sqrt()), color);
+                contour.colored_vertex(at(12. + 3.3 * x, 12. + 3.3 * y), color);
+            }
+            for i in 0..SEGMENTS {
+                let a = i * 2;
+                let b = ((i + 1) % SEGMENTS) * 2;
+                contour.add_triangle(a, b, a + 1);
+                contour.add_triangle(a + 1, b, b + 1);
+            }
+            p.add(egui::Shape::mesh(contour));
+            circle(12., 12., 1.7);
+        }
+        Icon::EyeOff => {
+            p.add(egui::epaint::CubicBezierShape::from_points_stroke(
+                [at(3., 9.), at(8., 16.), at(16., 16.), at(21., 9.)],
+                false,
+                Color32::TRANSPARENT,
+                Stroke::new(2.8 * extent / 24., color),
+            ));
+            bar((8., 14.), (7., 17.));
+            bar((16., 14.), (17., 17.));
         }
         Icon::Lock => {
             rect(5., 10., 19., 21.);
-            line(&[
-                (8., 10.),
-                (8., 6.),
-                (10., 3.),
-                (14., 3.),
-                (16., 6.),
-                (16., 10.),
-            ]);
-            line(&[(12., 14.), (12., 17.)]);
+            bar((8., 10.), (8., 5.));
+            bar((8., 5.), (16., 5.));
+            bar((16., 5.), (16., 10.));
         }
-        Icon::Chevron => {
-            line(&[(6., 9.), (12., 15.), (18., 9.)]);
-        }
+        Icon::Chevron => poly(&[(5., 9.), (19., 9.), (12., 16.)]),
         Icon::Arrow => {
-            line(&[(4., 12.), (20., 12.)]);
-            line(&[(14., 6.), (20., 12.), (14., 18.)]);
+            rect(4., 10., 15., 14.);
+            poly(&[(13., 5.), (22., 12.), (13., 19.)]);
         }
         Icon::Back => {
-            line(&[(20., 12.), (4., 12.)]);
-            line(&[(10., 6.), (4., 12.), (10., 18.)]);
-        }
-        Icon::Check => {
-            line(&[(5., 12.), (10., 17.), (20., 7.)]);
+            rect(9., 10., 20., 14.);
+            poly(&[(11., 5.), (2., 12.), (11., 19.)]);
         }
         Icon::Copy => {
-            rect(8., 8., 20., 21.);
-            line(&[(5., 16.), (4., 16.), (4., 3.), (16., 3.), (16., 5.)]);
+            rect(4., 3., 15., 6.);
+            rect(4., 6., 7., 17.);
+            poly(&[(9., 7.), (16., 7.), (21., 12.), (21., 21.), (9., 21.)]);
         }
         Icon::Plus => {
-            line(&[(5., 12.), (19., 12.)]);
-            line(&[(12., 5.), (12., 19.)]);
+            rect(10., 4., 14., 20.);
+            rect(4., 10., 20., 14.);
         }
     }
 }
@@ -418,7 +389,7 @@ pub fn action(
     };
     ui.painter().rect(
         rect,
-        8,
+        0,
         color,
         Stroke::new(
             1.,
@@ -436,7 +407,7 @@ pub fn action(
     if fade > 0. || response.has_focus() {
         ui.painter().rect_stroke(
             response.rect,
-            8,
+            0,
             Stroke::new(
                 if response.has_focus() { 2. } else { 1. },
                 theme
@@ -463,28 +434,67 @@ pub fn action(
     response
 }
 
-pub fn gradient(p: &egui::Painter, r: Rect, colors: [Color32; 2]) {
-    let mut mesh = egui::Mesh::default();
-    let radius = 12.;
-    mesh.colored_vertex(r.center(), colors[0].lerp_to_gamma(colors[1], 0.5));
-    for (corner, begin) in [
-        (r.right_top() + vec2(-radius, radius), -90.),
-        (r.right_bottom() - vec2(radius, radius), 0.),
-        (r.left_bottom() + vec2(radius, -radius), 90.),
-        (r.left_top() + vec2(radius, radius), 180.),
-    ] {
-        for part in 0..=8 {
-            let angle = (begin + 90. * part as f32 / 8.).to_radians();
-            let point = corner + vec2(angle.cos(), angle.sin()) * radius;
-            mesh.colored_vertex(
-                point,
-                colors[0].lerp_to_gamma(colors[1], (point.x - r.left()) / r.width()),
-            );
-        }
+pub fn dialog<T>(
+    ctx: &egui::Context,
+    theme: Theme,
+    id: &'static str,
+    width: f32,
+    body: impl FnOnce(&mut Ui) -> T,
+) -> egui::ModalResponse<T> {
+    let id = egui::Id::unique(id);
+    let width = width.min(ctx.content_rect().width() - 68.).max(220.);
+    let height = (ctx.content_rect().height() - 94.).max(180.);
+    egui::Modal::new(id)
+        .area(egui::Modal::default_area(id).default_size(vec2(width + 48., height + 48.)))
+        .frame(
+            egui::Frame::new()
+                .fill(theme.paper)
+                .stroke(Stroke::new(1., theme.line))
+                .inner_margin(23),
+        )
+        .show(ctx, |ui| {
+            theme.apply(ui);
+            ui.set_width(width);
+            ui.set_max_height(height);
+            egui::ScrollArea::vertical()
+                .max_height(height)
+                .auto_shrink([false, true])
+                .show(ui, |ui| ui.vertical_centered(body).inner)
+                .inner
+        })
+}
+
+pub fn toggle(ui: &mut Ui, theme: Theme, value: &mut bool, label: &str) {
+    let (rect, response) =
+        ui.allocate_exact_size(vec2(ui.available_width(), 34.), egui::Sense::click());
+    if response.clicked() {
+        *value = !*value;
     }
-    let n = mesh.vertices.len() as u32;
-    for i in 1..n {
-        mesh.add_triangle(0, i, if i + 1 == n { 1 } else { i + 1 });
-    }
-    p.add(egui::Shape::mesh(mesh));
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::CheckBox, ui.is_enabled(), *value, label)
+    });
+    let square = Rect::from_center_size(
+        egui::pos2(rect.left() + 13., rect.center().y),
+        vec2(17., 17.),
+    );
+    let color = if *value { theme.teal } else { theme.canvas };
+    let border = if response.hovered() || response.has_focus() || *value {
+        theme.teal
+    } else {
+        theme.line
+    };
+    ui.painter().rect(
+        square,
+        0,
+        color,
+        Stroke::new(1., border),
+        StrokeKind::Inside,
+    );
+    ui.painter().text(
+        egui::pos2(square.right() + 10., rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        label,
+        FontId::proportional(14.),
+        theme.ink,
+    );
 }
