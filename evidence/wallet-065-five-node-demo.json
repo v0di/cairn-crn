@@ -1,0 +1,47 @@
+{
+  "network": "regtest",
+  "nodes": 5,
+  "height": 10,
+  "tip": "67153eb0483470a3fdfe6b73129f42edb8d51539b409a884dee31051427c5d71",
+  "transferRounds": 6,
+  "receiverSpendableGrains": "600000000",
+  "historyEntries": 6,
+  "backupRestored": true,
+  "allProfilesReplayed": true,
+  "workloadSeconds": 182.44,
+  "peerRelayPollMs": [
+    8708.01,
+    10950.31,
+    7684.42,
+    10152.08,
+    18013.64,
+    6755.41
+  ],
+  "blockConvergencePollMs": [
+    22011.29,
+    9187.3,
+    8770.46,
+    11738.54,
+    9725.49,
+    9974.39
+  ],
+  "aggregateWorkingSetSamplesBytes": [
+    42020864,
+    42115072,
+    42184704,
+    42266624,
+    42291200,
+    42299392
+  ],
+  "aggregatePrivateMemorySamplesBytes": [
+    8245248,
+    8327168,
+    8400896,
+    8462336,
+    8486912,
+    8499200
+  ],
+  "sampledPeakAggregateWorkingSetBytes": 42299392,
+  "aggregateDatabaseBytes": 716800.0,
+  "aggregateDatabaseGrowthBytes": 0.0
+}

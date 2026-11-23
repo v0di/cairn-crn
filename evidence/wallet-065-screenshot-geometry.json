@@ -1,0 +1,27 @@
+[
+  {
+    "fixture": "network-light-1280-868.png",
+    "width": 1280,
+    "height": 868
+  },
+  {
+    "fixture": "network-dark-420-840.png",
+    "width": 420,
+    "height": 840
+  },
+  {
+    "fixture": "launch-dark-960-820.png",
+    "width": 960,
+    "height": 820
+  },
+  {
+    "fixture": "mining-light-1280-820.png",
+    "width": 1280,
+    "height": 820
+  },
+  {
+    "fixture": "locked-dark-760-700.png",
+    "width": 760,
+    "height": 700
+  }
+]

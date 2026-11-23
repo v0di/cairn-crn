@@ -1,0 +1,9 @@
+{
+  "build": "0.6.5",
+  "versionCode": 23,
+  "matchingCertificate": true,
+  "physicalDevices": 0,
+  "installed": false,
+  "tests": 2,
+  "failures": 0
+}

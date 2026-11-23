@@ -1,0 +1,9 @@
+{
+  "revision": "5b47d8628d0cc7804769a6b6064ca27129ee8d39",
+  "desktopWalletSha256": "6d83df79f3d40108ecb5ad2cb5865872c66bd69512d492411428a4e56bf7c04a",
+  "nativeGuiSubsystem": true,
+  "startupMs": 4355,
+  "isolatedProfile": "isolated",
+  "artifactHashesVerified": 745,
+  "sourceHashesVerified": 311
+}

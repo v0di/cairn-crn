@@ -1,0 +1,41 @@
+[
+  {
+    "network": "regtest",
+    "genesis": "09658fb01b4949f8a2c6e799689fc683efaebc3610691a4fd6d8d54648b47b95",
+    "height": 1,
+    "firstBlockTarget": "0fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+    "firstBlockWork": "16",
+    "mineCommandMs": 339,
+    "subsidyGrains": "5000000000",
+    "crossNetworkRejected": true,
+    "replayed": true,
+    "followerSyncMs": 1185,
+    "followerReplayed": true
+  },
+  {
+    "network": "testnet",
+    "genesis": "00afc1a8f2108d8f4c79755431c1b6402eaba1fc3743d43641a5edcca760ac11",
+    "height": 1,
+    "firstBlockTarget": "00ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+    "firstBlockWork": "256",
+    "mineCommandMs": 103,
+    "subsidyGrains": "5000000000",
+    "crossNetworkRejected": true,
+    "replayed": true,
+    "followerSyncMs": 681,
+    "followerReplayed": true
+  },
+  {
+    "network": "mainnet",
+    "genesis": "0000bf2bdfb22079b98210c03a4f09df14a5cf43e2c00a88b2e1869cf53c46a6",
+    "height": 1,
+    "firstBlockTarget": "0000ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+    "firstBlockWork": "65536",
+    "mineCommandMs": 111,
+    "subsidyGrains": "5000000000",
+    "crossNetworkRejected": true,
+    "replayed": true,
+    "followerSyncMs": 68,
+    "followerReplayed": true
+  }
+]

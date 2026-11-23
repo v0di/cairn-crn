@@ -1,6 +1,6 @@
 # Cairn CLI on Linux x86-64
 
-The CLI archive contains a statically linked Linux x86-64 executable. It runs as your normal user and needs a writable profile directory.
+The CLI archive contains a statically linked Linux x86-64 executable. It runs as your normal user and needs a writable profile directory. The current local distribution uses `cairn-linux-x64.tar.gz`.
 
 ```sh
 sha256sum -c cairn-linux-x64.tar.gz.sha256
