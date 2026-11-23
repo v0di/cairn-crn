@@ -545,6 +545,22 @@ impl Wallet {
                     }
                 });
             });
+            ui.horizontal_wrapped(|ui| {
+                for network in ["mainnet", "testnet", "regtest"] {
+                    if action(
+                        ui,
+                        t,
+                        network_name(network),
+                        None,
+                        self.network == network,
+                        vec2(85., 35.),
+                    )
+                    .clicked()
+                    {
+                        self.switch(network.into());
+                    }
+                }
+            });
             self.connection(ui, t);
             let nodes = self.profile["nodes"]
                 .as_array()

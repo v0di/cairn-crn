@@ -213,7 +213,6 @@ pub enum Icon {
     Eye,
     EyeOff,
     Lock,
-    Chevron,
     Arrow,
     Copy,
     Back,
@@ -221,6 +220,11 @@ pub enum Icon {
 }
 
 pub fn icon(p: &egui::Painter, center: Pos2, extent: f32, glyph: Icon, color: Color32) {
+    let extent = if matches!(glyph, Icon::Wallet) {
+        20.
+    } else {
+        extent
+    };
     let at = |x: f32, y: f32| center + vec2(x - 12., y - 12.) * extent / 24.;
     let rect = |x, y, a, b| {
         p.rect_filled(Rect::from_min_max(at(x, y), at(a, b)), 0, color);
@@ -250,9 +254,15 @@ pub fn icon(p: &egui::Painter, center: Pos2, extent: f32, glyph: Icon, color: Co
             }
         }
         Icon::Activity => {
-            for y in [4., 10., 16.] {
-                rect(4., y, 7., y + 4.);
-                rect(10., y, 21., y + 4.);
+            rect(4., 3., 20., 7.);
+            rect(4., 7., 7., 9.);
+            rect(17., 7., 20., 9.);
+            rect(4., 9., 20., 12.);
+            rect(4., 12., 7., 14.);
+            rect(14., 12., 20., 14.);
+            rect(4., 14., 20., 18.);
+            for x in [4., 8., 12., 16.] {
+                poly(&[(x, 18.), (x + 4., 18.), (x + 2., 21.)]);
             }
         }
         Icon::Wallet => {
@@ -301,7 +311,7 @@ pub fn icon(p: &egui::Painter, center: Pos2, extent: f32, glyph: Icon, color: Co
                 let angle = i as f32 * std::f32::consts::TAU / SEGMENTS as f32;
                 let (y, x) = angle.sin_cos();
                 contour.colored_vertex(at(12. + 10. * x, 12. + 5.8 * y * y.abs().sqrt()), color);
-                contour.colored_vertex(at(12. + 3.3 * x, 12. + 3.3 * y), color);
+                contour.colored_vertex(at(12. + 3.1 * x, 12. + 3.1 * y), color);
             }
             for i in 0..SEGMENTS {
                 let a = i * 2;
@@ -310,7 +320,6 @@ pub fn icon(p: &egui::Painter, center: Pos2, extent: f32, glyph: Icon, color: Co
                 contour.add_triangle(a + 1, b, b + 1);
             }
             p.add(egui::Shape::mesh(contour));
-            circle(12., 12., 1.7);
         }
         Icon::EyeOff => {
             p.add(egui::epaint::CubicBezierShape::from_points_stroke(
@@ -319,8 +328,6 @@ pub fn icon(p: &egui::Painter, center: Pos2, extent: f32, glyph: Icon, color: Co
                 Color32::TRANSPARENT,
                 Stroke::new(2.8 * extent / 24., color),
             ));
-            bar((8., 14.), (7., 17.));
-            bar((16., 14.), (17., 17.));
         }
         Icon::Lock => {
             rect(5., 10., 19., 21.);
@@ -328,7 +335,6 @@ pub fn icon(p: &egui::Painter, center: Pos2, extent: f32, glyph: Icon, color: Co
             bar((8., 5.), (16., 5.));
             bar((16., 5.), (16., 10.));
         }
-        Icon::Chevron => poly(&[(5., 9.), (19., 9.), (12., 16.)]),
         Icon::Arrow => {
             rect(4., 10., 15., 14.);
             poly(&[(13., 5.), (22., 12.), (13., 19.)]);
@@ -338,9 +344,9 @@ pub fn icon(p: &egui::Painter, center: Pos2, extent: f32, glyph: Icon, color: Co
             poly(&[(11., 5.), (2., 12.), (11., 19.)]);
         }
         Icon::Copy => {
-            rect(4., 3., 15., 6.);
-            rect(4., 6., 7., 17.);
-            poly(&[(9., 7.), (16., 7.), (21., 12.), (21., 21.), (9., 21.)]);
+            rect(3., 3., 16., 6.);
+            rect(3., 6., 6., 16.);
+            rect(8., 8., 21., 21.);
         }
         Icon::Plus => {
             rect(10., 4., 14., 20.);

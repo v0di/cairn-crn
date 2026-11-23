@@ -1,0 +1,44 @@
+{
+  "artifacts": [
+    {
+      "artifact": "Cairn-Wallet-rustdev.apk",
+      "entries": 452,
+      "abis": [
+        "arm64-v8a",
+        "x86_64"
+      ],
+      "nativeLibraries": [
+        "arm64-v8a/libcairn_mobile.so",
+        "arm64-v8a/libimage_processing_util_jni.so",
+        "arm64-v8a/libsurface_util_jni.so",
+        "x86_64/libcairn_mobile.so",
+        "x86_64/libimage_processing_util_jni.so",
+        "x86_64/libsurface_util_jni.so"
+      ],
+      "sha256": "453e20e0742731a5942fe822b3f6643f8e42f711606e0bbd4c23de917f9cfff7"
+    },
+    {
+      "artifact": "Cairn-Wallet-unsigned.aab",
+      "entries": 459,
+      "abis": [
+        "arm64-v8a",
+        "x86_64"
+      ],
+      "nativeLibraries": [
+        "arm64-v8a/libcairn_mobile.so",
+        "arm64-v8a/libimage_processing_util_jni.so",
+        "arm64-v8a/libsurface_util_jni.so",
+        "x86_64/libcairn_mobile.so",
+        "x86_64/libimage_processing_util_jni.so",
+        "x86_64/libsurface_util_jni.so"
+      ],
+      "sha256": "938cdee93abc5c25235ab19a0fa05f915fc502f58d1754da7df545b404c338bc"
+    }
+  ],
+  "apkSignature": true,
+  "alignment16K": true,
+  "bundletoolValidated": true,
+  "version": "0.6.3",
+  "exactNativeLibraryMatch": true,
+  "inventoryScopeRows": 263
+}

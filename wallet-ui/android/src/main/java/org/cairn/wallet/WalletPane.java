@@ -111,7 +111,7 @@ final class WalletPane {
         bar.setBackgroundColor(ui.p.paper());
         var account=ui.row();
         account.setMinimumHeight(ui.dp(48));
-        account.addView(ui.mark(),new LinearLayout.LayoutParams(ui.dp(34),ui.dp(34)));
+        account.addView(ui.icon(WALLET,ui.p.text()),new LinearLayout.LayoutParams(ui.dp(20),ui.dp(20)));
         var identity=ui.column();identity.setPadding(ui.dp(8),0,0,0);
         var wallet=ui.label(a.name,14,ui.p.text(),true);
         wallet.setMaxLines(1);wallet.setEllipsize(TextUtils.TruncateAt.END);
@@ -121,12 +121,29 @@ final class WalletPane {
         account.addView(ui.icon(CHEVRON,ui.p.quiet()),new LinearLayout.LayoutParams(ui.dp(18),ui.dp(18)));
         ui.clickable(account,"Choose wallet. "+a.name,ui.p.paper(),0,()->input.action("wallet-picker"));
         ui.expand(bar,account);
-        String connection=a.connection.equals("Connected")?"Connected":a.connection.equals("Connection lost")?"Offline":"No node";
-        var network=ui.button(a.network+"\n"+connection,null,false,()->input.action("network-picker"));
         var chip=new LinearLayout.LayoutParams(-2,-2);
         chip.setMarginStart(ui.dp(8));chip.setMarginEnd(ui.dp(7));
-        bar.addView(network,chip);
+        bar.addView(networkStatus(),chip);
         ui.add(root,bar,0);ui.rule(root,0);
+    }
+
+    private View networkStatus(){
+        var info=ui.column();
+        ui.add(info,ui.label(a.network,12,ui.p.text(),true),0);
+        String state=switch(a.connection){
+            case "Connected"->"Connected";
+            case "Connection lost"->"Offline";
+            case "Node is behind"->"Node behind";
+            default->"No node";
+        };
+        int color=switch(state){
+            case "Connected"->ui.p.green();
+            case "Offline"->ui.p.red();
+            case "Node behind"->ui.p.amber();
+            default->ui.p.quiet();
+        };
+        ui.add(info,ui.signal(state,color,11),4);
+        return info;
     }
 
     private static String title(Screen screen) {
@@ -142,7 +159,7 @@ final class WalletPane {
         bar.setBackgroundColor(ui.p.paper());
         bar.addView(ui.iconButton(BACK,"Go back",()->input.action("back")),new LinearLayout.LayoutParams(ui.dp(44),ui.dp(44)));
         var name=ui.label(title(screen),18,ui.p.text(),true);name.setPadding(ui.dp(11),0,0,0);ui.expand(bar,name);
-        if(screen!=Screen.SETUP)bar.addView(ui.label(a.network,12,ui.p.teal(),true));
+        if(screen!=Screen.SETUP)bar.addView(networkStatus());
         ui.add(root,bar,0);ui.rule(root,0);
     }
 

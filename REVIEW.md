@@ -60,3 +60,11 @@ The seeded fuzz harness exercises ordinary signed-input validation against a mat
 - `wallet-ui/desktop/src` and `wallet-ui/android/src` guard password prompts and late context responses. The desktop clears scoped credential buffers when dismissed. Android uses a secure window for in-app credential dialogs and checks the local network permission at the Android 17 boundary. The platform controls file and permission pickers.
 - `wallet-ui/desktop/build.rs`, the Windows icon generator, and the Android adaptive icon use the approved project mark. The Windows resource was verified in the shipped executable. The Android package verifier checks archive entries, both native architectures, alignment, signature and the absence of private payloads.
 - The Android build uses checksum-pinned Gradle and updated Maven dependencies. The build cache is disabled while AGP resolves its own Kotlin plugin for this Java-only app. See the advisory results in the validation report. [JetBrains security fixes](https://www.jetbrains.com/privacy-security/issues-fixed)
+
+## Wallet 0.6.2 change review
+
+- The desktop operator launches the sibling CLI directly with typed argument strings and a bounded readiness response. It authenticates to the selected local profile before using node administration. The existing CLI applies validation to peer addresses, ports, storage rules, network identity and phone access.
+- Mining uses the shared CPU and GPU implementation. The desktop wallet passes a public reward address and a local endpoint to the worker. It supplies no wallet password or signing key. The worker verifies GPU solutions on the CPU and the node validates each submission.
+- Auto-lock clears private data and password text immediately in the desktop. A generation check discards replies from an older wallet context. The node pane keeps cached diagnostics when it loses contact and clears them when the selected node changes.
+- The pairing invitation is encoded on the wallet worker. The desktop retains an ephemeral texture until close or expiry. The node still checks invitation freshness, single use, and TLS identity.
+- The Activity views accept a transaction ID in searches and have no field for a counterparty address. The store still validates canonical transaction inputs and outputs and indexes history by the wallet owner.

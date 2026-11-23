@@ -682,11 +682,11 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
             JSONObject row=rows.optJSONObject(i);
             if(row!=null){names.add(row.optString("name")+(row.optBoolean("active")?" · Current wallet":""));ids.add(row.optString("id"));}
         }
-        names.add("Manage wallets");names.add("Create wallet");names.add("Restore wallet");names.add("Choose network");if(!isLocked())names.add("Lock wallet");
+        names.add("Manage wallets");names.add("Create wallet");names.add("Restore wallet");if(!isLocked())names.add("Lock wallet");
         choice("Choose wallet",names,index->{
             if(index<ids.size())selectWallet(ids.get(index));
             else switch(index-ids.size()){
-                case 0->navigate(WALLETS);case 1->setup("create-wallet");case 2->setup("restore-wallet");case 3->action("network-picker");case 4->lock();default->{}
+                case 0->navigate(WALLETS);case 1->setup("create-wallet");case 2->setup("restore-wallet");case 3->lock();default->{}
             }
         });
     }

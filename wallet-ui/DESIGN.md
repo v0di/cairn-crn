@@ -1,6 +1,6 @@
 # CAIRN wallet design
 
-The desktop overview keeps the available balance, funds breakdown, and payment actions together. Activity follows directly beneath them. The header displays the selected network and its connection state in text. Detailed node information and operator controls are grouped in Network. The mobile bottom bar keeps payments and wallet navigation within reach.
+The desktop overview keeps the available balance, funds breakdown, and payment actions together. Activity follows directly beneath them. The header displays the selected network and its connection state as read-only information. The solid dot shows connection health. Chain selection, detailed node information, and operator controls are grouped in Network. The mobile bottom bar keeps payments and wallet navigation within reach.
 
 The flat palette uses lilac-tinted surfaces and mint controls with restrained contrast between layers. Dark mode uses plum charcoal and the same cool accent family. Square borders, consistent insets, and size establish hierarchy. Desktop connection text has no network-specific color. Transient system messages use a small solid dot and a fixed layer at the bottom of the window.
 

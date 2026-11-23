@@ -114,6 +114,7 @@ final class Controls {
 
     private void network(Ink ui,WalletPane pane,LinearLayout body){
         var summary=box(ui,body,owner.networkTitle()+" nodes");
+        button(ui,summary,"Change network",null,false,()->owner.action("network-picker"));
         String state=owner.node.optString("state");
         String issue=owner.node.optString("problem");
         if(state.equals("unconfigured"))description(ui,summary,"Pair with a node on "+owner.networkTitle()+" using its wallet invitation.");
@@ -234,7 +235,7 @@ final class Controls {
         var connection=box(ui,body,"Network");
         button(ui,connection,"Network settings",NETWORK,false,()->owner.navigate(WalletPane.Screen.NETWORK));
         var about=box(ui,body,"About CAIRN");
-        description(ui,about,"Wallet 0.6.2 · Rust core 0.3.0");
+        description(ui,about,"Wallet 0.6.3 · Rust core 0.3.0");
     }
 
     private void activity(Ink ui,LinearLayout body){

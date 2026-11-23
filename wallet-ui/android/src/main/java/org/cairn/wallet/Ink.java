@@ -230,7 +230,11 @@ final class SolidIcon extends View {
     private void buildShape(Ink.Glyph glyph){
         switch(glyph){
             case GRID->{for(int y:new int[]{3,14})for(int x:new int[]{3,14})rectangle(x,y,x+7,y+7);}
-            case LIST->{for(int y=4;y<=16;y+=6){rectangle(4,y,7,y+4);rectangle(10,y,21,y+4);}}
+            case LIST->{
+                rectangle(4,3,20,7);rectangle(4,7,7,9);rectangle(17,7,20,9);rectangle(4,9,20,12);
+                rectangle(4,12,7,14);rectangle(14,12,20,14);rectangle(4,14,20,18);
+                for(int x=4;x<=16;x+=4)polygon(x,18,x+4,18,x+2,21);
+            }
             case WALLET->{rectangle(4,4,18,7);rectangle(3,8,14,20);rectangle(14,8,20,11);rectangle(14,17,20,20);rectangle(15,12,22,16);}
             case NETWORK->{for(int y=3;y<=17;y+=7){rectangle(3,y,17,y+4);rectangle(19,y,21,y+4);}}
             case GEAR->{for(int y=5;y<=19;y+=7){rectangle(3,y-.9f,21,y+.9f);disk(y==12?15:9,y,2.8f);}}
@@ -245,7 +249,7 @@ final class SolidIcon extends View {
                 silhouette.cubicTo(17,20,7,20,2,12);
                 silhouette.close();
                 silhouette.setFillType(Path.FillType.EVEN_ODD);
-                disk(12,12,3.3f);disk(12,12,1.7f);
+                disk(12,12,3.1f);
             }
             case CLOSED_EYE->{
                 silhouette.moveTo(2,10);
@@ -253,12 +257,11 @@ final class SolidIcon extends View {
                 silhouette.lineTo(20,8);
                 silhouette.cubicTo(15,14,9,14,4,8);
                 silhouette.close();
-                bar(8,14,7,17);bar(16,14,17,17);
             }
             case LOCK->{rectangle(5,10,19,21);bar(8,10,8,5);bar(8,5,16,5);bar(16,5,16,10);}
             case CHEVRON->polygon(5,9,19,9,12,16);
             case CHECK->{bar(4,12,10,18);bar(10,18,20,7);}
-            case COPY->{rectangle(4,3,15,6);rectangle(4,6,7,17);polygon(9,7,16,7,21,12,21,21,9,21);}
+            case COPY->{rectangle(3,3,16,6);rectangle(3,6,6,16);rectangle(8,8,21,21);}
             case BACK->{rectangle(9,10,20,14);polygon(11,5,2,12,11,19);}
             case ARROW->{rectangle(4,10,15,14);polygon(13,5,22,12,13,19);}
         }

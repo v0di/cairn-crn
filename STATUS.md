@@ -137,3 +137,8 @@ Windows packaging and native startup passed. Android 0.5.0 installed in place wi
 - The Network page includes local node creation and shutdown, phone pairing, and CPU/GPU mining. A pairing invitation is encoded once and rendered as a cached texture. The network pane preserves last verified information during a disconnect and clears it when the active node changes.
 - Windows and Android share solid icons and flat pastel surfaces. Release validation and screenshot evidence are tracked in `VALIDATION_REPORT.md`.
 - Activity is identified and searched by transaction ID. Both clients omit counterparty display and the notification inbox. Brief action feedback remains in place.
+
+## Wallet 0.6.3
+
+- The desktop sidebar wallet silhouette is shared by the header, wallet dialogs, and Android wallet controls. The eye uses one centered opening, Activity uses a receipt silhouette, and Copy uses two overlapping sheets.
+- The header displays a read-only network name and connection status. Its dot follows connection health. Network changes are made on the Network page.

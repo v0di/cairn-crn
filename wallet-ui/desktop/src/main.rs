@@ -499,67 +499,19 @@ impl Wallet {
                         AuthDialog::Lock
                     });
                 }
-                let label = node_label(&self.node, self.active_node().is_some());
-                let status = match self.node["state"].as_str() {
-                    Some("connected" | "behind") => "Connected",
-                    Some("disconnected") => "Offline",
-                    _ if self.active_node().is_some() => "Checking",
-                    _ => "No node",
+                let (status, color) = match self.node["state"].as_str() {
+                    Some("connected") => ("Connected", theme.green),
+                    Some("behind") => ("Node behind", theme.amber),
+                    Some("disconnected") => ("Offline", theme.red),
+                    _ if self.active_node().is_some() => ("Checking", theme.amber),
+                    _ => ("No node", theme.quiet),
                 };
-                let response = ui
-                    .add(
-                        egui::Button::new(heading(
-                            format!("  {}  \n  {status}  ", network_name(&self.network)),
-                            12.,
-                            theme.ink,
-                        ))
-                        .min_size(vec2(93., 40.)),
-                    )
-                    .on_hover_text(label);
-                icon(
-                    ui.painter(),
-                    pos2(response.rect.right() - 10., response.rect.center().y),
-                    13.,
-                    Icon::Chevron,
-                    theme.quiet,
-                );
-                egui::Popup::menu(&response)
-                    .frame(
-                        egui::Frame::new()
-                            .fill(theme.paper)
-                            .stroke(Stroke::new(1., theme.line))
-                            .inner_margin(8),
-                    )
-                    .show(|ui| {
-                        for network in ["mainnet", "testnet", "regtest"] {
-                            if action(
-                                ui,
-                                theme,
-                                network_name(network),
-                                None,
-                                self.network == network,
-                                vec2(130., 37.),
-                            )
-                            .clicked()
-                            {
-                                self.switch(network.into());
-                                ui.close();
-                            }
-                        }
-                        if action(
-                            ui,
-                            theme,
-                            "Manage nodes",
-                            Some(Icon::Network),
-                            false,
-                            vec2(130., 37.),
-                        )
-                        .clicked()
-                        {
-                            self.nav_to(Page::Network);
-                            ui.close();
-                        }
-                    });
+                ui.vertical(|ui| {
+                    ui.set_min_width(85.);
+                    ui.spacing_mut().item_spacing.y = 2.;
+                    ui.label(heading(network_name(&self.network), 12., theme.ink));
+                    style::signal(ui, theme, status, color, 11.);
+                });
                 let name = str_field(&self.profile, "name").to_owned();
                 let wallet = if compact {
                     self.toolbar_icon(ui, theme, Icon::Wallet, "Choose wallet")
