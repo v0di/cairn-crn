@@ -155,13 +155,23 @@ impl Wallet {
                 Ok(form) => self.node_options = Some(form.for_restart()),
                 Err(_) => self.fail("node-launch-settings"),
             },
-            "start-local-node" | "local-node" | "use-node" | "remove-node" => {
-                let network = str_field(&value, "network").to_owned();
-                if !network.is_empty() && network != self.network {
-                    self.clear_private();
-                    self.network = network;
-                    self.saved_nodes = Value::Null;
+            "save-local-profile" | "start-local-node" | "shutdown-local-node" => {
+                self.saved_nodes = value;
+                if kind != "save-local-profile" {
+                    self.next_refresh = Instant::now();
+                    self.refresh_node = true;
                 }
+                if kind == "start-local-node" {
+                    self.node_options = None;
+                }
+                self.feedback(match kind {
+                    "save-local-profile" => "Local profile saved",
+                    "start-local-node" => "Node started",
+                    _ => "Node stopped and database closed",
+                });
+            }
+            "inspect-local-node" => self.node_detail = Some(value),
+            "use-node" | "remove-node" => {
                 let next = value["nodes"]
                     .as_array()
                     .into_iter()
@@ -177,23 +187,18 @@ impl Wallet {
                     self.contact = None;
                     self.node = Value::Null;
                 }
+                if let Some(catalog) = value.get("savedCatalog") {
+                    self.saved_nodes = catalog.clone();
+                }
                 self.profile = value;
                 self.next_refresh = Instant::now();
                 self.refresh_node = true;
-                self.node_options = None;
-                self.feedback(match kind {
-                    "start-local-node" => "Local node started",
-                    "local-node" | "use-node" => "Node selected",
-                    _ => "Node removed",
+                self.feedback(if kind == "use-node" {
+                    "Node selected"
+                } else {
+                    "Node removed"
                 });
             }
-            "shutdown-local-node" => {
-                self.profile = value;
-                self.next_refresh = Instant::now();
-                self.refresh_node = true;
-                self.feedback("Node stopped and database closed");
-            }
-            "node-test" => self.feedback("Saved node verified"),
             "backup" => {
                 self.forms.sensitive = None;
                 self.feedback("Encrypted backup saved");
@@ -570,15 +575,19 @@ impl Wallet {
                     {
                         self.node_options = Some(NodeOptions::new(&self.root, &self.network));
                     }
-                    if action(
-                        ui,
-                        t,
-                        "Choose local profile",
-                        Some(Icon::Folder),
-                        false,
-                        vec2(170., 38.),
-                    )
-                    .clicked()
+                    if ui
+                        .add_enabled_ui(self.busy.is_none(), |ui| {
+                            action(
+                                ui,
+                                t,
+                                "Choose local profile",
+                                Some(Icon::Folder),
+                                false,
+                                vec2(170., 38.),
+                            )
+                        })
+                        .inner
+                        .clicked()
                         && let Some(path) = rfd::FileDialog::new().pick_folder()
                     {
                         let name = path
@@ -588,104 +597,259 @@ impl Wallet {
                                 name.chars().count() <= 48 && !name.chars().any(char::is_control)
                             })
                             .unwrap_or("Local node");
-                        self.send("local-node", Command::LocalNode(name.into(), path));
+                        self.send(
+                            "save-local-profile",
+                            Command::SaveLocalProfile(name.into(), path),
+                        );
                     }
                 });
             });
-            let nodes = self.profile["nodes"]
+            if let Some(unavailable) = self.saved_nodes["unavailable"].as_array()
+                && !unavailable.is_empty()
+            {
+                let names = unavailable
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(network_name)
+                    .collect::<Vec<_>>();
+                style::signal(
+                    ui,
+                    t,
+                    &format!("Couldn’t read saved profiles for {}.", names.join(", ")),
+                    t.amber,
+                    13.,
+                );
+            }
+            const PAGE_SIZE: usize = 12;
+            let entries = self.saved_nodes["nodes"]
                 .as_array()
+                .map_or(&[][..], Vec::as_slice);
+            let pages = entries.len().div_ceil(PAGE_SIZE);
+            self.node_page = self.node_page.min(pages.saturating_sub(1));
+            let nodes = entries
+                .iter()
+                .skip(self.node_page * PAGE_SIZE)
+                .take(PAGE_SIZE)
                 .cloned()
-                .unwrap_or_default();
-            for row in nodes.iter().filter(|row| row["local"] == true) {
-                let id = str_field(row, "id");
-                let name = str_field(row, "name");
-                let active = row["active"] == true;
-                let state = self.saved_nodes[id].as_str().unwrap_or("checking");
-                let running = state == "running";
-                let stopped = state == "stopped";
-                let (status, hue, glyph) = match state {
-                    "running" if active && self.node["state"] == "disconnected" => {
-                        ("Node unreachable", t.red, Icon::NetworkOff)
+                .collect::<Vec<_>>();
+            for row in &nodes {
+                self.saved_node_card(ui, t, row);
+            }
+            if pages > 1 {
+                ui.horizontal_wrapped(|ui| {
+                    if ui
+                        .add_enabled(self.node_page > 0, egui::Button::new("Previous"))
+                        .clicked()
+                    {
+                        self.node_page -= 1;
                     }
-                    "running" => ("Running", t.green, Icon::Network),
-                    "stopped" => ("Stopped", t.red, Icon::NetworkOff),
-                    "busy" => ("Profile busy", t.amber, Icon::NetworkOff),
-                    "unknown" => ("Status unavailable", t.amber, Icon::NetworkOff),
-                    _ => ("Checking status", t.quiet, Icon::NetworkOff),
-                };
-                card(ui, t, 15, |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        let (slot, _) =
-                            ui.allocate_exact_size(vec2(28., 28.), egui::Sense::hover());
-                        icon(ui.painter(), slot.center(), 21., glyph, hue);
-                        ui.label(heading(name, 17., t.ink));
-                        if active {
-                            ui.label(heading("Selected", 12., t.teal));
-                        }
-                    });
-                    style::signal(ui, t, status, hue, 13.);
-                    ui.add_enabled_ui(self.busy.is_none(), |ui| {
-                        ui.horizontal_wrapped(|ui| {
-                            if running {
-                                if !active
-                                    && action(ui, t, "Use this node", None, true, vec2(104., 35.))
-                                        .clicked()
-                                {
-                                    self.cancel_mining();
-                                    self.call("use-node", json!({"op":"use-node","id":id}));
-                                }
-                                if active
-                                    && action(
-                                        ui,
-                                        t,
-                                        "Pair my phone",
-                                        Some(Icon::Scan),
-                                        false,
-                                        vec2(132., 35.),
-                                    )
-                                    .clicked()
-                                {
-                                    self.begin_pairing();
-                                }
-                                if action(ui, t, "Stop", None, false, vec2(70., 35.)).clicked() {
-                                    self.operator_dialog = Some(OperatorDialog {
-                                        id: id.into(),
-                                        name: name.into(),
-                                        remove: false,
-                                    });
-                                }
-                            } else if stopped
-                                && action(
-                                    ui,
-                                    t,
-                                    "Configure and start",
-                                    Some(Icon::Network),
-                                    true,
-                                    vec2(158., 35.),
-                                )
-                                .clicked()
-                            {
-                                self.send(
-                                    "configure-local-node",
-                                    Command::ConfigureNode(
-                                        id.into(),
-                                        name.into(),
-                                        self.network.clone(),
-                                    ),
-                                );
-                            }
-                            if action(ui, t, "Remove", None, false, vec2(80., 35.)).clicked() {
-                                self.operator_dialog = Some(OperatorDialog {
-                                    id: id.into(),
-                                    name: name.into(),
-                                    remove: true,
-                                });
-                            }
-                        });
-                    });
+                    ui.label(format!("Page {} of {pages}", self.node_page + 1));
+                    if ui
+                        .add_enabled(self.node_page + 1 < pages, egui::Button::new("Next"))
+                        .clicked()
+                    {
+                        self.node_page += 1;
+                    }
                 });
             }
         });
+    }
+
+    fn saved_node_card(&mut self, ui: &mut Ui, t: Theme, row: &Value) {
+        let id = str_field(row, "id");
+        let name = str_field(row, "name");
+        let network = str_field(row, "network");
+        let active = row["active"] == true;
+        let state = str_field(row, "state");
+        let (status, hue, glyph) = self.node_style(t, state, active);
+        let available = self.busy.is_none();
+        card(ui, t, 15, |ui| {
+            let summary = ui.vertical(|ui| {
+                ui.set_min_width(ui.available_width());
+                ui.horizontal_wrapped(|ui| {
+                    let (slot, _) = ui.allocate_exact_size(vec2(28., 28.), egui::Sense::hover());
+                    icon(ui.painter(), slot.center(), 21., glyph, hue);
+                    ui.label(heading(name, 17., t.ink));
+                    ui.label(heading(network_name(network), 12., t.quiet));
+                    if active {
+                        ui.label(heading("Selected", 12., t.teal));
+                    }
+                });
+                style::signal(ui, t, status, hue, 13.);
+                if let Some(bytes) = row["bytes"].as_u64() {
+                    ui.label(
+                        RichText::new(format!("Database · {} KiB", bytes / 1024)).color(t.quiet),
+                    );
+                }
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(str_field(row, "folder"))
+                            .monospace()
+                            .small()
+                            .color(t.quiet),
+                    )
+                    .truncate(),
+                );
+            });
+            let hit = ui.interact(
+                summary.response.rect,
+                ui.scope_id().with(("saved-node", network, id)),
+                egui::Sense::click(),
+            );
+            let hint = format!("Details for {name}");
+            hit.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, available, &hint));
+            if available && (hit.hovered() || hit.has_focus()) {
+                ui.painter().rect_stroke(
+                    hit.rect.expand(3.),
+                    0,
+                    Stroke::new(1., t.teal),
+                    egui::StrokeKind::Outside,
+                );
+            }
+            if available && hit.on_hover_text(&hint).clicked() {
+                self.send(
+                    "inspect-local-node",
+                    Command::InspectNode(id.into(), network.into()),
+                );
+            }
+            ui.add_enabled_ui(available, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    if state == "running" {
+                        if !active
+                            && network == self.network
+                            && action(ui, t, "Use this node", None, true, vec2(104., 35.)).clicked()
+                        {
+                            self.cancel_mining();
+                            self.call("use-node", json!({"op":"use-node","id":id}));
+                        }
+                        if active
+                            && action(
+                                ui,
+                                t,
+                                "Pair my phone",
+                                Some(Icon::Scan),
+                                false,
+                                vec2(132., 35.),
+                            )
+                            .clicked()
+                        {
+                            self.begin_pairing();
+                        }
+                        if action(ui, t, "Stop", None, false, vec2(70., 35.)).clicked() {
+                            self.operator_dialog = Some(OperatorDialog {
+                                id: id.into(),
+                                network: network.into(),
+                                name: name.into(),
+                                remove: false,
+                            });
+                        }
+                    } else if state == "stopped"
+                        && action(
+                            ui,
+                            t,
+                            "Configure and start",
+                            Some(Icon::Network),
+                            true,
+                            vec2(158., 35.),
+                        )
+                        .clicked()
+                    {
+                        self.send(
+                            "configure-local-node",
+                            Command::ConfigureNode(id.into(), name.into(), network.into()),
+                        );
+                    }
+                    if action(ui, t, "Remove", None, false, vec2(80., 35.)).clicked() {
+                        self.operator_dialog = Some(OperatorDialog {
+                            id: id.into(),
+                            network: network.into(),
+                            name: name.into(),
+                            remove: true,
+                        });
+                    }
+                });
+            });
+        });
+    }
+
+    fn node_style(
+        &self,
+        t: Theme,
+        state: &str,
+        active: bool,
+    ) -> (&'static str, egui::Color32, Icon) {
+        match state {
+            "running" if active && self.node["state"] == "disconnected" => {
+                ("Node unreachable", t.red, Icon::NetworkOff)
+            }
+            "running" => ("Running", t.green, Icon::Network),
+            "stopped" => ("Stopped", t.red, Icon::NetworkOff),
+            "busy" => ("Profile busy", t.amber, Icon::NetworkOff),
+            "unknown" => ("Status unavailable", t.amber, Icon::NetworkOff),
+            _ => ("Checking status", t.quiet, Icon::NetworkOff),
+        }
+    }
+
+    pub(super) fn node_detail_dialog(&mut self, ctx: &egui::Context, t: Theme) {
+        let Some(detail) = &self.node_detail else {
+            return;
+        };
+        let response = style::dialog(ctx, t, "saved-node-details", 466., |ui| {
+            ui.label(heading(str_field(detail, "name"), 21., t.ink));
+            let (status, hue, _) = self.node_style(t, str_field(detail, "state"), false);
+            style::signal(ui, t, status, hue, 13.);
+            self.data_row(
+                ui,
+                t,
+                "Network",
+                network_name(str_field(detail, "network")),
+                false,
+            );
+            let chain = &detail["chain"];
+            for (label, key) in [
+                ("Chain height", "height"),
+                ("Connected peers", "connections"),
+                ("Queued transactions", "mempool"),
+                ("Next block work", "nextBlockWork"),
+            ] {
+                let number = chain[key].as_u64().map(|n| n.to_string());
+                let value = number
+                    .as_deref()
+                    .or_else(|| chain[key].as_str())
+                    .unwrap_or("—");
+                self.data_row(ui, t, label, value, true);
+            }
+            let size = detail["bytes"]
+                .as_u64()
+                .map(|bytes| format!("{} KiB", bytes / 1024));
+            self.data_row(ui, t, "Database size", size.as_deref().unwrap_or("—"), true);
+            for (label, field) in [
+                ("Last desktop launch peer port", "peer"),
+                ("Last desktop launch phone port", "phone"),
+            ] {
+                if let Some(port) = detail["lastPorts"][field].as_u64() {
+                    self.data_row(ui, t, label, &port.to_string(), true);
+                }
+            }
+            ui.label(heading("Data folder", 13., t.ink));
+            ui.add(
+                egui::Label::new(RichText::new(str_field(detail, "folder")).monospace())
+                    .wrap()
+                    .selectable(true),
+            );
+            if let Some(tip) = chain["tip"].as_str() {
+                ui.label(heading("Chain tip", 13., t.ink));
+                ui.add(
+                    egui::Label::new(RichText::new(tip).monospace())
+                        .wrap()
+                        .selectable(true),
+                );
+            }
+            action(ui, t, "Close", None, false, vec2(94., 36.)).clicked()
+        });
+        if response.inner || response.should_close() {
+            self.node_detail = None;
+        }
     }
 
     pub(super) fn send_details(&mut self, ui: &mut Ui, t: Theme) {

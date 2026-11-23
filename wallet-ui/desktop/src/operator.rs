@@ -26,6 +26,8 @@ pub struct NodeOptions {
     phone_bind: String,
     phone_advertise: String,
     advanced: bool,
+    #[serde(default)]
+    pub last_ports: Option<LaunchPorts>,
     #[serde(skip)]
     existing: bool,
 }
@@ -39,15 +41,21 @@ pub struct Launch {
     settings: NodeOptions,
 }
 
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LaunchPorts {
+    peer: u16,
+    phone: u16,
+}
+
 impl NodeOptions {
     pub fn new(root: &Path, network: &str) -> Self {
-        let port = Network::named(network).expect("supported network").port();
         Self {
             network: network.into(),
             name: "Local node".into(),
             directory: root.join(network).join("node-v2"),
             bind: "127.0.0.1".into(),
-            port: port.to_string(),
+            port: "0".into(),
             rpc_port: "0".into(),
             peers: String::new(),
             allow_local: network == "regtest",
@@ -57,6 +65,7 @@ impl NodeOptions {
             phone_bind: String::new(),
             phone_advertise: String::new(),
             advanced: false,
+            last_ports: None,
             existing: false,
         }
     }
@@ -158,7 +167,11 @@ fn lan_ip() -> Ipv4Addr {
 }
 
 impl Launch {
-    pub fn run(&self) -> RunResult<()> {
+    pub fn run(&self) -> RunResult<LaunchPorts> {
+        #[cfg(test)]
+        if let Some(cli) = std::env::var_os("CAIRN_TEST_BIN") {
+            return self.run_with(Path::new(&cli));
+        }
         let cli = std::env::current_exe()?.with_file_name(if cfg!(windows) {
             "cairn-rust.exe"
         } else {
@@ -167,7 +180,7 @@ impl Launch {
         self.run_with(&cli)
     }
 
-    fn run_with(&self, cli: &Path) -> RunResult<()> {
+    fn run_with(&self, cli: &Path) -> RunResult<LaunchPorts> {
         if self.name.is_empty()
             || self.name.chars().count() > 48
             || self.name.chars().any(char::is_control)
@@ -231,8 +244,19 @@ impl Launch {
             let _ = std::io::copy(&mut stdout, &mut std::io::sink());
         });
         let answer = start.recv_timeout(Duration::from_secs(20));
-        let ready = matches!(&answer, Ok(Some(message)) if message["ready"] == true && message["network"] == self.network);
-        if !ready {
+        let ports = answer
+            .as_ref()
+            .ok()
+            .and_then(|message| message.as_ref())
+            .filter(|message| message["ready"] == true && message["network"] == self.network)
+            .and_then(|message| {
+                Some(LaunchPorts {
+                    peer: message["port"].as_u64()?.try_into().ok()?,
+                    phone: message["walletPort"].as_u64()?.try_into().ok()?,
+                })
+            })
+            .filter(|ports| ports.peer != 0 && ports.phone != 0);
+        let Some(ports) = ports else {
             if child.try_wait()?.is_none() {
                 let _ = child.kill();
             }
@@ -243,17 +267,19 @@ impl Launch {
                 "node-launch-settings"
             }
             .into());
-        }
+        };
         thread::spawn(move || {
             let _ = child.wait();
         });
-        Ok(())
+        Ok(ports)
     }
 
-    pub fn save_settings(&self) -> RunResult<()> {
+    pub fn save_settings(&self, ports: LaunchPorts) -> RunResult<()> {
+        let mut settings = self.settings.clone();
+        settings.last_ports = Some(ports);
         cairn_rust::store::replace_private(
             &self.directory.join(NodeOptions::SETTINGS),
-            &serde_json::to_vec(&self.settings)?,
+            &serde_json::to_vec(&settings)?,
         )
     }
 }
@@ -727,15 +753,22 @@ impl Wallet {
             (confirm, cancel)
         });
         if window.inner.0 {
-            if self.active_node().is_some_and(|row| row["id"] == dialog.id)
+            if dialog.network == self.network
+                && self.active_node().is_some_and(|row| row["id"] == dialog.id)
                 && let Some(run) = &self.mining_form.candidate
             {
                 run.job.stop();
             }
             if dialog.remove {
-                self.call("remove-node", json!({"op":"remove-node","id":dialog.id}));
+                self.send(
+                    "remove-node",
+                    Command::RemoveNode(dialog.id, dialog.network),
+                );
             } else {
-                self.send("shutdown-local-node", Command::StopNode(dialog.id));
+                self.send(
+                    "shutdown-local-node",
+                    Command::StopNode(dialog.id, dialog.network),
+                );
             }
             self.operator_dialog = None;
         } else if window.inner.1 || window.should_close() {
@@ -747,6 +780,7 @@ impl Wallet {
 #[derive(Clone)]
 pub(super) struct OperatorDialog {
     pub id: String,
+    pub network: String,
     pub name: String,
     pub remove: bool,
 }
@@ -754,6 +788,67 @@ pub(super) struct OperatorDialog {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires the packaged CLI and isolated loopback access"]
+    fn starts_multiple_nodes_without_switching_the_wallet() -> RunResult<()> {
+        use cairn_rust::wallet_client::Workspace;
+
+        let root = std::env::temp_dir().join(format!(
+            "cairn-independent-{}",
+            hex::encode(cairn_rust::wallet::random::<12>()?)
+        ));
+        let mut active = Some(Workspace::open(&root, "testnet", true)?);
+        let mut profiles = Vec::new();
+        let mut peer_ports = std::collections::BTreeSet::new();
+        let result = (|| -> RunResult<()> {
+            for (index, network) in ["regtest", "mainnet", "regtest"].into_iter().enumerate() {
+                let mut config = NodeOptions::new(&root, network);
+                config.name = format!("Isolated node {}", index + 1);
+                config.directory = root.join(format!("node-{index}"));
+                config.phone_bind = "127.0.0.1:0".into();
+                let launch = config.launch();
+                profiles.push((config.directory.clone(), Network::named(network)?));
+                let catalog =
+                    model::perform(&root, &mut active, Command::StartNode(Box::new(launch)))?;
+                let rows = catalog["nodes"].as_array().ok_or("catalog-missing")?;
+                assert_eq!(rows.len(), index + 1);
+                assert!(
+                    rows.iter()
+                        .all(|row| row["state"] == "running" && row["active"] == false)
+                );
+                assert_eq!(
+                    active.as_ref().ok_or("workspace-missing")?.network().name(),
+                    "testnet"
+                );
+                let row = rows
+                    .iter()
+                    .find(|row| row["name"] == config.name)
+                    .ok_or("node-missing")?;
+                let detail = model::perform(
+                    &root,
+                    &mut active,
+                    Command::InspectNode(str_field(row, "id").into(), network.into()),
+                )?;
+                assert_eq!(detail["network"], network);
+                assert_eq!(detail["chain"]["height"], 0);
+                let peer_port = detail["lastPorts"]["peer"]
+                    .as_u64()
+                    .ok_or("peer-port-missing")?;
+                assert!(peer_ports.insert(peer_port));
+            }
+            Ok(())
+        })();
+        let shutdowns = profiles
+            .iter()
+            .map(|(path, net)| cairn_rust::rpc::stop_profile(path, *net))
+            .collect::<Vec<_>>();
+        result?;
+        for stopped in shutdowns {
+            drop(stopped?);
+        }
+        Ok(())
+    }
 
     #[test]
     #[ignore = "requires the packaged CLI and isolated loopback access"]
@@ -768,10 +863,10 @@ mod tests {
         config.port = "0".into();
         config.phone_bind = "127.0.0.1:0".into();
         let launch = config.launch();
-        launch.run_with(Path::new(&cli))?;
+        let ports = launch.run_with(Path::new(&cli))?;
         let endpoint = Endpoint::for_profile(&launch.directory, net)?;
         let result = (|| -> RunResult<()> {
-            launch.save_settings()?;
+            launch.save_settings(ports)?;
             let saved = NodeOptions::saved(&launch.name, launch.directory.clone(), "regtest")?;
             assert!(saved.existing);
             assert_eq!(saved.port, "0");

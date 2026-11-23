@@ -26,6 +26,20 @@ use crate::{
 
 const RPC_FILE: &str = "rust-rpc.token";
 
+/// Read the local listener's declared network without contacting it.
+pub(crate) fn profile_network(profile: &Path) -> RunResult<Network> {
+    let raw = bounded(&profile.join(RPC_FILE), 1024)?;
+    let value = wire::decode(&raw)?;
+    wire::fields(&value, &["address", "network", "token", "version"])?;
+    let network = ["mainnet", "testnet", "regtest"]
+        .into_iter()
+        .filter_map(|name| Network::named(name).ok())
+        .find(|network| value["network"] == network.id)
+        .ok_or("rpc-network-version")?;
+    Endpoint::for_profile(profile, network)?;
+    Ok(network)
+}
+
 // The storage lease remains held while node workers drain and redb closes.
 pub(crate) fn idle_profile(profile: &Path) -> RunResult<Option<fs::File>> {
     let lease = fs::OpenOptions::new()

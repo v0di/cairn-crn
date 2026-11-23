@@ -558,6 +558,37 @@ fn ancestors(
 }
 
 impl Store {
+    /// Identify a local profile without starting its node or opening the database for writes.
+    pub fn profile_network(dir: &Path) -> RunResult<Network> {
+        let path = dir.join("chain.redb");
+        if !path.is_file() {
+            return Err("node-profile-missing".into());
+        }
+        let _lease = match crate::rpc::idle_profile(dir) {
+            Ok(Some(lease)) => Some(lease),
+            Ok(None) => {
+                return crate::rpc::profile_network(dir).map_err(|_| "node-profile-busy".into());
+            }
+            Err(error)
+                if error
+                    .downcast_ref::<std::io::Error>()
+                    .is_some_and(|source| source.kind() == std::io::ErrorKind::NotFound) =>
+            {
+                None
+            }
+            Err(error) => return Err(error),
+        };
+        let database = redb::ReadOnlyDatabase::open(&path).map_err(|_| "node-profile-format")?;
+        let read = database.begin_read()?;
+        let meta = read.open_table(META)?;
+        let format = meta.get("format")?.ok_or("node-profile-format")?;
+        ["mainnet", "testnet", "regtest"]
+            .into_iter()
+            .filter_map(|name| Network::named(name).ok())
+            .find(|network| format.value() == [FORMAT, network.id as u8])
+            .ok_or_else(|| "node-profile-format".into())
+    }
+
     pub fn open(dir: &Path, net: Network, keep: Option<u32>, max_disk: u64) -> RunResult<Self> {
         if keep.is_some_and(|value| value < 8) || max_disk < 16 * 1024 * 1024 {
             return Err("resource-policy".into());

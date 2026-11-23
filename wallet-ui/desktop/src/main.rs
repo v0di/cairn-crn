@@ -103,6 +103,8 @@ struct Wallet {
     activity: Value,
     node: Value,
     saved_nodes: Value,
+    node_page: usize,
+    node_detail: Option<Value>,
     reviewed: Value,
     page: Page,
     hidden: bool,
@@ -171,6 +173,8 @@ impl Wallet {
             activity: Value::Null,
             node: Value::Null,
             saved_nodes: Value::Null,
+            node_page: 0,
+            node_detail: None,
             reviewed: Value::Null,
             page: Page::Overview,
             hidden: false,
@@ -235,6 +239,7 @@ impl Wallet {
         self.contact = None;
         self.receive_qr = None;
         self.reset_operator();
+        self.node_detail = None;
         self.close_pairing();
         self.profile["address"] = Value::Null;
         self.profile["uncertain"] = Value::Null;
@@ -279,6 +284,9 @@ impl Wallet {
                             self.node = Value::Null;
                             self.saved_nodes = Value::Null;
                         }
+                        if let Some(catalog) = value.get("savedCatalog") {
+                            self.saved_nodes = catalog.clone();
+                        }
                         self.profile = value;
                         self.forms.reset_setup();
                         self.forms.add_wallet = false;
@@ -299,7 +307,7 @@ impl Wallet {
                         self.next_refresh = Instant::now();
                     }
                     "node-status" | "reconnect" => {
-                        self.saved_nodes = value["savedStates"].clone();
+                        self.saved_nodes = value["savedCatalog"].clone();
                         update_node(&mut self.node, value);
                     }
                     "issue-invitation" => {
@@ -1367,6 +1375,11 @@ fn public_error(code: &str) -> &str {
         }
         "node-launch-timeout" => "Startup timed out. Check the node settings and try again.",
         "auto-lock-save" => "The auto-lock preference could not be saved.",
+        "node-profile-format" => "Cairn could not read the selected node’s chain database.",
+        "node-profile-busy" => "The node is changing state. Try choosing its folder again shortly.",
+        "node-profile-missing" => {
+            "Choose the data folder containing the node’s chain.redb database."
+        }
         "node-local-unavailable" => "Connect to a running local node to use this control.",
         "address-format" | "address-length" => {
             "Enter a valid reward or recipient address for this network."
@@ -1450,7 +1463,12 @@ impl Wallet {
         });
         app.balance = json!({"spendable":"42507318649275","confirmed":"42791818649275","unconfirmed":"286501000000","immature":"5000000000","reserved":"75000000000"});
         app.node = json!({"state":"connected","chain":{"height":1248460,"bytes":2341580,"connections":5,"nextBlockWork":"256"},"lastContact":cairn_rust::now()-180});
-        app.saved_nodes = json!({"fixture-node":"running","fixture-stopped":"stopped"});
+        app.saved_nodes = json!({"nodes":[
+            {"id":"fixture-node","name":"Harbor Test Node","network":"testnet","state":"running","active":true,
+                "bytes":2341580,"folder":"C:/CAIRN/testnet/harbor"},
+            {"id":"fixture-stopped","name":"Regtest Sandbox","network":"regtest","state":"stopped","active":false,
+                "bytes":450560,"folder":"C:/CAIRN/regtest/sandbox"}
+        ]});
         app.profile["nodes"] = json!([
             {"id":"fixture-node","active":true,"local":true,"name":"Harbor Test Node"},
             {"id":"fixture-stopped","active":false,"local":true,"name":"Backup Test Node"}
@@ -1468,7 +1486,7 @@ impl Wallet {
         app.page = match view {
             "review" => Page::Review,
             "transaction" => Page::Activity,
-            "network" | "pairing" | "launch" => Page::Network,
+            "network" | "pairing" | "launch" | "node-detail" => Page::Network,
             "wallets" => Page::Wallets,
             "mining" => Page::Mining,
             "settings" => Page::Settings,
@@ -1491,6 +1509,11 @@ impl Wallet {
                     image,
                     egui::TextureOptions::NEAREST,
                 ));
+            }
+            "node-detail" => {
+                let mut detail = app.saved_nodes["nodes"][0].clone();
+                detail["chain"] = app.node["chain"].clone();
+                app.node_detail = Some(detail);
             }
             "launch" => {
                 let sample = PathBuf::from(if cfg!(windows) { "C:/CAIRN" } else { "/CAIRN" });

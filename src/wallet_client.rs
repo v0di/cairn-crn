@@ -134,7 +134,11 @@ impl Workspace {
             return Err("workspace-reopen".into());
         }
         next.revision = revision.checked_add(1).ok_or("workspace-revision")?;
-        store::replace_private(&self.index_path(), &serde_json::to_vec(&next)?)?;
+        let raw = serde_json::to_vec(&next)?;
+        if raw.len() > MAX_INDEX {
+            return Err("workspace-size".into());
+        }
+        store::replace_private(&self.index_path(), &raw)?;
         self.index = next;
         Ok(())
     }
@@ -305,31 +309,32 @@ impl Workspace {
         let name = label(name)?;
         let endpoint = Endpoint::for_profile(profile, self.net)?;
         endpoint.call("status", json!({}))?;
-        let path = encode_path(profile)?;
         let mut updated = self.index.clone();
-        let id = if let Some(existing) = updated
-            .nodes
-            .iter_mut()
-            .find(|row| row.local.as_ref() == Some(&path))
-        {
-            existing.name = name;
-            existing.id.clone()
-        } else {
-            let id = new_id()?;
-            updated.nodes.push(NodeRow {
-                id: id.clone(),
-                name,
-                endpoint: "Local node".into(),
-                local: Some(path),
-            });
-            id
-        };
+        let row = local_row(&mut updated, name.clone(), profile)?;
+        row.name = name;
+        let id = row.id.clone();
         updated.connected = Some(id);
         self.commit(updated)?;
         self.wallet
             .select_connection(Some(endpoint), Some("Local node".into()));
         self.latest_contact = Some(now());
         self.note("success", "Local node connected");
+        self.wallet_info()
+    }
+
+    /// Remember an existing local database without connecting to it or changing selection.
+    pub fn save_local(&mut self, name: &str, profile: &Path) -> RunResult<Value> {
+        if !self.local || !profile.is_absolute() {
+            return Err("node-local-unavailable".into());
+        }
+        if !profile.join("chain.redb").is_file() {
+            return Err("node-profile-missing".into());
+        }
+        let mut updated = self.index.clone();
+        local_row(&mut updated, label(name)?, profile)?;
+        if updated.nodes.len() != self.index.nodes.len() {
+            self.commit(updated)?;
+        }
         self.wallet_info()
     }
 
@@ -381,22 +386,88 @@ impl Workspace {
             let Some(path) = row.local.as_ref().and_then(|path| decode_path(path).ok()) else {
                 continue;
             };
-            let state = match rpc::idle_profile(&path) {
-                Ok(Some(_)) => "stopped",
-                Ok(None) if Endpoint::for_profile(&path, self.net).is_ok() => "running",
-                Ok(None) => "busy",
-                Err(error)
-                    if error
-                        .downcast_ref::<std::io::Error>()
-                        .is_some_and(|err| err.kind() == ErrorKind::NotFound) =>
-                {
-                    "stopped"
-                }
-                Err(_) => "unknown",
-            };
+            let state = local_node_state(&path, self.net);
             states.insert(row.id.clone(), json!(state));
         }
         Value::Object(states)
+    }
+
+    /// List local profiles across networks without opening their wallet sessions.
+    pub fn local_node_catalog(&self) -> Value {
+        let mut nodes = Vec::new();
+        let mut unavailable = Vec::new();
+        for network in ["mainnet", "testnet", "regtest"] {
+            let net = Network::named(network).expect("supported network");
+            let index;
+            let current = self.net.id == net.id;
+            let view = if current {
+                &self.index
+            } else {
+                let root = self.base.join(network);
+                match read_index(&root).and_then(|index| {
+                    index.map_or_else(
+                        || {
+                            let mut fallback = Index::default();
+                            let profile = root.join("node-v2");
+                            if profile.join("chain.redb").is_file() {
+                                fallback.nodes.push(default_local_node(&profile)?);
+                            }
+                            Ok(fallback)
+                        },
+                        Ok,
+                    )
+                }) {
+                    Ok(saved) => index = saved,
+                    Err(_) => {
+                        unavailable.push(network);
+                        continue;
+                    }
+                }
+                &index
+            };
+            for row in &view.nodes {
+                let Some(path) = row.local.as_ref().and_then(|path| decode_path(path).ok()) else {
+                    continue;
+                };
+                let bytes = path
+                    .join("chain.redb")
+                    .metadata()
+                    .ok()
+                    .map(|meta| meta.len());
+                if row.id == DESKTOP_NODE && bytes.is_none() {
+                    continue;
+                }
+                nodes.push(json!({
+                    "id":row.id,"name":row.name,"network":network,"bytes":bytes,
+                    "folder":path.to_string_lossy(),"state":local_node_state(&path, net),
+                    "active":current && view.connected.as_ref() == Some(&row.id),
+                }));
+            }
+        }
+        json!({"nodes":nodes,"unavailable":unavailable})
+    }
+
+    pub fn local_node_details(&self, id: &str) -> RunResult<Value> {
+        let profile = self.local_profile(id)?;
+        let row = self
+            .index
+            .nodes
+            .iter()
+            .find(|row| row.id == id)
+            .ok_or("node-selection")?;
+        let state = local_node_state(&profile, self.net);
+        let chain = if state == "running" {
+            Endpoint::for_profile(&profile, self.net)
+                .and_then(|endpoint| endpoint.call("status", json!({})))
+                .ok()
+        } else {
+            None
+        };
+        Ok(json!({
+            "name":row.name,"network":self.net.name(),"state":state,
+            "folder":profile.to_string_lossy(),"chain":chain,
+            "bytes":profile.join("chain.redb").metadata().ok().map(|meta| meta.len()),
+        }))
     }
 
     pub fn execute(&mut self, request: Value, password: &[u8]) -> RunResult<Value> {
@@ -838,12 +909,7 @@ fn old_index(root: &Path, net: Network, desktop: bool) -> RunResult<Index> {
             }
         }
         let profile = root.join("node-v2");
-        index.nodes.push(NodeRow {
-            id: DESKTOP_NODE.into(),
-            name: "Local node".into(),
-            endpoint: "Local node".into(),
-            local: Some(encode_path(&profile)?),
-        });
+        index.nodes.push(default_local_node(&profile)?);
     }
     let previous = root.join("connection.token");
     if previous.try_exists()? {
@@ -863,7 +929,7 @@ fn old_index(root: &Path, net: Network, desktop: bool) -> RunResult<Index> {
 }
 
 fn validate_index(index: &Index, root: &Path, desktop: bool) -> RunResult<()> {
-    if index.wallet.len() > MAX_WALLETS || index.nodes.len() > MAX_NODES {
+    if index.wallet.len() > MAX_WALLETS || (!desktop && index.nodes.len() > MAX_NODES) {
         return Err("workspace-size".into());
     }
     let mut ids = std::collections::BTreeSet::new();
@@ -918,6 +984,49 @@ fn validate_index(index: &Index, root: &Path, desktop: bool) -> RunResult<()> {
         return Err("workspace-selection".into());
     }
     Ok(())
+}
+
+fn local_node_state(path: &Path, net: Network) -> &'static str {
+    match rpc::idle_profile(path) {
+        Ok(Some(_)) => "stopped",
+        Ok(None) if Endpoint::for_profile(path, net).is_ok() => "running",
+        Ok(None) => "busy",
+        Err(error)
+            if error
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(|err| err.kind() == ErrorKind::NotFound) =>
+        {
+            "stopped"
+        }
+        Err(_) => "unknown",
+    }
+}
+
+fn default_local_node(profile: &Path) -> RunResult<NodeRow> {
+    Ok(NodeRow {
+        id: DESKTOP_NODE.into(),
+        name: "Local node".into(),
+        endpoint: "Local node".into(),
+        local: Some(encode_path(profile)?),
+    })
+}
+
+fn local_row<'a>(index: &'a mut Index, name: String, profile: &Path) -> RunResult<&'a mut NodeRow> {
+    let path = encode_path(profile)?;
+    if let Some(position) = index
+        .nodes
+        .iter()
+        .position(|row| row.local.as_ref() == Some(&path))
+    {
+        return Ok(&mut index.nodes[position]);
+    }
+    index.nodes.push(NodeRow {
+        id: new_id()?,
+        name,
+        endpoint: "Local node".into(),
+        local: Some(path),
+    });
+    Ok(index.nodes.last_mut().expect("just inserted node"))
 }
 
 fn encode_path(path: &Path) -> RunResult<String> {

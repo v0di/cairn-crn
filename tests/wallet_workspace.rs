@@ -133,6 +133,45 @@ fn selecting_an_offline_saved_node_keeps_the_working_connection() -> RunResult<(
 }
 
 #[test]
+fn saving_local_profiles_preserves_selection_and_persists_stopped_nodes() -> RunResult<()> {
+    let root = Directory::new()?;
+    let net = Network::named("testnet")?;
+    let active = LocalNode::start(&root.0.join("testnet/node-v2"), net)?;
+    let stopped = root.0.join("offline");
+    drop(Store::open(&stopped, net, None, DEFAULT_DISK)?);
+    let running = root.0.join("running");
+    let _running = LocalNode::start(&running, net)?;
+    assert_eq!(Store::profile_network(&stopped)?.name(), "testnet");
+    assert_eq!(Store::profile_network(&running)?.name(), "testnet");
+    let mut ui = Workspace::open(&root.0, "testnet", true)?;
+    assert!(ui.save_local("Missing", &root.0).is_err());
+    let saved = ui.save_local("Offline", &stopped)?;
+    assert_eq!(saved["nodes"][0]["active"], true);
+    assert_eq!(saved["nodes"][1]["active"], false);
+    assert_eq!(
+        ui.saved_local_states()[saved["nodes"][1]["id"].as_str().unwrap()],
+        "stopped"
+    );
+    assert!(!stopped.join("rust-rpc.token").exists());
+    assert_eq!(
+        ui.save_local("Duplicate", &stopped)?["nodes"],
+        saved["nodes"]
+    );
+    let saved = ui.save_local("Running", &running)?;
+    assert_eq!(saved["nodes"][2]["active"], false);
+    drop(ui);
+    let mut reopened = Workspace::open(&root.0, "testnet", true)?;
+    assert_eq!(
+        reopened.execute(json!({"op":"workspace"}), &[])?["nodes"],
+        saved["nodes"]
+    );
+    let status = reopened.execute(json!({"op":"node-status"}), &[])?;
+    assert_eq!(status["state"], "connected");
+    assert_eq!(status["chain"], active.engine.status()?);
+    Ok(())
+}
+
+#[test]
 fn existing_encrypted_wallet_stays_intact_and_requires_its_own_password() -> RunResult<()> {
     let root = Directory::new()?;
     let network = Network::named("regtest")?;

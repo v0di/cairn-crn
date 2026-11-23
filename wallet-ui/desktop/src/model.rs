@@ -16,10 +16,12 @@ pub enum Command {
     Existing(String, PathBuf, Zeroizing<Vec<u8>>),
     Restore(String, PathBuf, Zeroizing<Vec<u8>>),
     Backup(PathBuf, Zeroizing<Vec<u8>>),
-    LocalNode(String, PathBuf),
+    SaveLocalProfile(String, PathBuf),
     StartNode(Box<crate::operator::Launch>),
     ConfigureNode(String, String, String),
-    StopNode(String),
+    StopNode(String, String),
+    RemoveNode(String, String),
+    InspectNode(String, String),
     Mine(
         std::sync::Arc<crate::mining::Job>,
         String,
@@ -82,7 +84,7 @@ impl Service {
     }
 }
 
-fn perform(
+pub(super) fn perform(
     path: &std::path::Path,
     active: &mut Option<Workspace>,
     job: Command,
@@ -92,7 +94,8 @@ fn perform(
     if let Command::Open(network) = job {
         let mut next = Workspace::open(path, &network, true)?;
         next.select_local_profiles();
-        let profile = next.execute(json!({"op":"workspace"}), &[])?;
+        let mut profile = next.execute(json!({"op":"workspace"}), &[])?;
+        profile["savedCatalog"] = next.local_node_catalog();
         *active = Some(next);
         return Ok(profile);
     }
@@ -102,42 +105,62 @@ fn perform(
             let include_states = matches!(input["op"].as_str(), Some("node-status" | "reconnect"));
             let mut response = core.execute(input, &secret)?;
             if include_states {
-                response["savedStates"] = core.saved_local_states();
+                response["savedCatalog"] = core.local_node_catalog();
             }
             Ok(response)
         }
-        Command::LocalNode(name, path) => core.attach_local(&name, &path),
+        Command::SaveLocalProfile(name, directory) => {
+            let net = store::Store::profile_network(&directory)?;
+            with_network(core, path, net.name(), |target| {
+                target.save_local(&name, &directory)
+            })?;
+            Ok(core.local_node_catalog())
+        }
         Command::StartNode(launch) => {
             let net = cairn_rust::consensus::Network::named(&launch.network)?;
-            let same_network = core.network().id == net.id;
-            let mut other = if same_network {
-                None
-            } else {
-                let mut next = Workspace::open(path, &launch.network, true)?;
-                next.select_local_profiles();
-                Some(next)
-            };
-            let target = other.as_mut().unwrap_or(core);
-            launch.run()?;
-            let result = launch
-                .save_settings()
-                .and_then(|()| target.attach_local(&launch.name, &launch.directory));
+            let ports = launch.run()?;
+            let result = launch.save_settings(ports).and_then(|()| {
+                with_network(core, path, &launch.network, |target| {
+                    target.save_local(&launch.name, &launch.directory)
+                })
+            });
             if result.is_err() {
                 rpc::stop_profile(&launch.directory, net)
                     .map_err(|_| "node-started-not-attached")?;
                 return Err("node-start-registration".into());
             }
-            if let Some(other) = other {
-                *active = Some(other);
-            }
-            result
+            Ok(core.local_node_catalog())
         }
         Command::ConfigureNode(id, name, network) => {
-            let directory = core.local_profile(&id)?;
+            let directory = with_network(core, path, &network, |target| target.local_profile(&id))?;
             let settings = crate::operator::NodeOptions::saved(&name, directory, &network)?;
             Ok(serde_json::to_value(settings)?)
         }
-        Command::StopNode(id) => core.stop_local_node(&id),
+        Command::StopNode(id, network) => {
+            with_network(core, path, &network, |target| target.stop_local_node(&id))?;
+            Ok(core.local_node_catalog())
+        }
+        Command::RemoveNode(id, network) => {
+            with_network(core, path, &network, |target| {
+                target.execute(json!({"op":"remove-node","id":id}), &[])
+            })?;
+            let mut profile = core.execute(json!({"op":"workspace"}), &[])?;
+            profile["savedCatalog"] = core.local_node_catalog();
+            Ok(profile)
+        }
+        Command::InspectNode(id, network) => with_network(core, path, &network, |target| {
+            let mut detail = target.local_node_details(&id)?;
+            let directory = target.local_profile(&id)?;
+            let ports = crate::operator::NodeOptions::saved(
+                str_field(&detail, "name"),
+                directory,
+                &network,
+            )
+            .ok()
+            .and_then(|settings| settings.last_ports);
+            detail["lastPorts"] = serde_json::to_value(ports)?;
+            Ok(detail)
+        }),
         Command::Mine(job, address, count, engine, done) => {
             let endpoint = core.local_endpoint()?;
             let net = endpoint.network();
@@ -165,6 +188,19 @@ fn perform(
             Ok(json!({"saved":true}))
         }
         Command::Open(_) => unreachable!(),
+    }
+}
+
+fn with_network<T>(
+    current: &mut Workspace,
+    base: &std::path::Path,
+    network: &str,
+    operate: impl FnOnce(&mut Workspace) -> RunResult<T>,
+) -> RunResult<T> {
+    if current.network().name() == network {
+        operate(current)
+    } else {
+        operate(&mut Workspace::open(base, network, true)?)
     }
 }
 

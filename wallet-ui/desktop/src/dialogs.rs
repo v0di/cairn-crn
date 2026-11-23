@@ -93,6 +93,8 @@ impl Wallet {
             self.pairing_dialog(ctx, t);
         } else if self.auth.is_some() {
             self.auth_dialog(ctx, t);
+        } else if self.node_detail.is_some() {
+            self.node_detail_dialog(ctx, t);
         } else if self.forms.detail_open {
             let response = style::dialog(ctx, t, "transaction-detail", 440., |ui| {
                 self.transaction(ui, t);
