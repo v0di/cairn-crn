@@ -161,7 +161,7 @@ fn workspace_pairs_and_authorizes_an_exact_payment_through_the_existing_gateway(
     assert_eq!(view["history"]["entries"][0]["time"], GENESIS_TIME + 80);
     let recipient = wallet::address(fixture.engine.store.net, [45; 32])?;
     let draft = json!({"op":"prepare","address":recipient,"amount":"1.00000001"});
-    let reviewed = client.execute(draft.clone(), &[])?;
+    let reviewed = client.execute(draft, &[])?;
     assert_eq!(reviewed["amount"], "100000001");
     assert_eq!(
         reviewed["total"],
@@ -169,15 +169,27 @@ fn workspace_pairs_and_authorizes_an_exact_payment_through_the_existing_gateway(
     );
     let rejected = client.execute(
         json!({"op":"send","approval":reviewed["approval"]}),
-        b"incorrect",
+        b"incorrect-password",
     );
-    assert!(rejected.is_err());
-    let reviewed = client.execute(draft, &[])?;
+    assert_eq!(
+        rejected.unwrap_err().to_string(),
+        "wallet-authentication-failed"
+    );
     let result = client.execute(
         json!({"op":"send","approval":reviewed["approval"]}),
         password,
     )?;
     assert!(result["uncertain"].is_null());
+    assert_eq!(
+        client
+            .execute(
+                json!({"op":"send","approval":reviewed["approval"]}),
+                password
+            )
+            .unwrap_err()
+            .to_string(),
+        "payment-review-expired"
+    );
     let id = &result["txid"];
     assert_eq!(
         client.execute(json!({"op":"payment-status","txid":id}), &[])?["state"],

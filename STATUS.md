@@ -165,3 +165,10 @@ Windows packaging and native startup passed. Android 0.5.0 installed in place wi
 - **Choose local profile** registers an existing running or stopped profile. The saved node card shows its network, state, folder, and available storage details. Opening it shows additional metadata and live details when available.
 - Network lists all saved nodes together. Saved profiles can start independently across Mainnet, Testnet, and Regtest. **Use this node** verifies and selects the running node and its network. Offline selection is in **Settings → Wallet network**.
 - The Desktop shortcut opens the verified 0.6.7 build. The companion Android APK and bundle retain the 0.6.5 build. Windows reported the phone offline during the update check. Windows also held files open in the older Desktop 0.6.5 package, which remains in place.
+
+## Engineering review and 0.6.8 candidate
+
+- The active checklist, findings, run status and platform limitations are in [ENGINEERING_REVIEW.md](ENGINEERING_REVIEW.md). Review scratch outputs are in `var/review-068`.
+- The 0.6.7 Windows baseline passed the core and desktop suites. The packaged CLI passed the isolated three-chain start, mine, sync and replay check. The Linux CLI archive passed the Alpine guest recovery and isolated 8 MiB disk-full test.
+- A new wallet regression demonstrated that an incorrect password made the next attempt with the existing review expire. The candidate holds the review through failed authentication and consumes it before recording the authorized transaction. Android also clears old payment drafts after node changes and waits for successful file close before reporting a backup saved.
+- Candidate validation and packaging are in progress. The installed wallet and phone app are outside the review test profiles.

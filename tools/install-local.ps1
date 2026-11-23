@@ -6,7 +6,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $releaseInfo = Get-Content -LiteralPath (Join-Path $root 'wallet-release.json') -Raw | ConvertFrom-Json
-& (Join-Path $PSScriptRoot 'check-wallet-release.ps1') | Out-Null
+& (Join-Path $PSScriptRoot 'check-wallet-release.ps1') -LegacyOnly | Out-Null
 $desktopPath = (Resolve-Path -LiteralPath $Desktop).Path
 $destination = Join-Path $desktopPath $FolderName
 if (Test-Path -LiteralPath $destination) { throw 'The candidate destination already exists' }

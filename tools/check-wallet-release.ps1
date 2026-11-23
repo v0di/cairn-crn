@@ -1,3 +1,5 @@
+param([switch]$LegacyOnly)
+
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $release = Get-Content -LiteralPath (Join-Path $root 'wallet-release.json') -Raw | ConvertFrom-Json
@@ -16,4 +18,24 @@ if ([regex]::Matches($android, "(?m)^\s*versionName\s+'$version'\s*$").Count -ne
     [regex]::Matches($ios, "(?m)^\s*CURRENT_PROJECT_VERSION\s*=\s*$build;\s*$").Count -ne 2) {
     throw 'Android and iOS versions must match wallet-release.json'
 }
-[ordered]@{version=$release.version;build=$build;desktop=$release.desktop} | ConvertTo-Json
+if ($LegacyOnly) {
+    [ordered]@{version=$release.version;build=$build;desktop=$release.desktop} | ConvertTo-Json
+    return
+}
+$ui = $release.walletUi
+if ($ui.desktopVersion -cnotmatch '^\d+\.\d+\.\d+$' -or
+    $ui.androidVersion -cnotmatch '^\d+\.\d+\.\d+$' -or
+    ($ui.androidBuild -isnot [long] -and $ui.androidBuild -isnot [int]) -or $ui.androidBuild -lt 1) {
+    throw 'Invalid primary wallet metadata'
+}
+$desktopManifest = Get-Content -LiteralPath (Join-Path $root 'wallet-ui/desktop/Cargo.toml') -Raw
+$uiGradle = Get-Content -LiteralPath (Join-Path $root 'wallet-ui/android/build.gradle') -Raw
+$desktopVersion = [regex]::Escape($ui.desktopVersion)
+$androidVersion = [regex]::Escape($ui.androidVersion)
+$androidBuild = $ui.androidBuild
+if ([regex]::Matches($desktopManifest, "(?m)^version = `"$desktopVersion`"\s*$").Count -ne 1 -or
+    [regex]::Matches($uiGradle, "(?m)^\s*versionName\s+'$androidVersion'\s*$").Count -ne 1 -or
+    [regex]::Matches($uiGradle, "(?m)^\s*versionCode\s+$androidBuild\s*$").Count -ne 1) {
+    throw 'The primary desktop and Android sources must match wallet-release.json'
+}
+[ordered]@{version=$release.version;build=$build;desktop=$release.desktop;walletUi=$ui} | ConvertTo-Json

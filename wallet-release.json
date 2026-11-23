@@ -1,5 +1,10 @@
 {
   "version": "0.4.1",
   "build": 16,
-  "desktop": "cairn-wallet-windows-x64-banking-041"
+  "desktop": "cairn-wallet-windows-x64-banking-041",
+  "walletUi": {
+    "desktopVersion": "0.6.8",
+    "androidVersion": "0.6.8",
+    "androidBuild": 24
+  }
 }

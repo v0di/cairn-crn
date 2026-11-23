@@ -321,15 +321,19 @@ impl MobileWallet {
             }
             "send" => {
                 wire::fields(&value, &["op", "approval"])?;
-                let saved = self.pending.take().ok_or("payment-review-expired")?;
+                let saved = self.pending.as_ref().ok_or("payment-review-expired")?;
                 if saved.approval != crate::hex_array(wire::text(&value, "approval")?)? {
+                    self.pending = None;
                     return Err("payment-review-changed".into());
                 }
-                let endpoint = self.endpoint()?;
+                let endpoint = self.endpoint.as_ref().ok_or("phone-not-paired")?;
                 endpoint.check_input_proofs(&saved.unsigned, saved.fee)?;
                 let key = wallet::unlock(&self.file, self.net, password)?;
                 let signed = wallet::sign(&saved.unsigned, self.net, &key)?;
                 drop(key);
+                // Keep the review available through failed authorization. Consume it before
+                // recording or broadcasting, since either operation can succeed partially.
+                let saved = self.pending.take().ok_or("payment-review-expired")?;
                 let id = saved.intents.record(&signed)?;
                 if self.track_broadcast {
                     saved.intents.mark_broadcast(id)?;

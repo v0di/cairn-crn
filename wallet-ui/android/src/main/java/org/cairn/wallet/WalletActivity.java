@@ -428,12 +428,17 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
         byte[] envelope=pendingBackup;pendingBackup=null;
         if(envelope==null)return;
         if(uri==null){Arrays.fill(envelope,(byte)0);return;}
+        long scope=version;
         worker.execute(()->{
-            try(var output=getContentResolver().openOutputStream(uri,"w")){
+            try(var output=getContentResolver().openOutputStream(uri,"wt")){
                 if(output==null)throw new IOException("wallet-backup-write");
-                output.write(envelope);runOnUiThread(()->confirm("Encrypted backup saved"));
-            }catch(IOException error){runOnUiThread(()->failure(error));}
+                output.write(envelope);
+            }catch(IOException|SecurityException error){
+                runOnUiThread(()->{if(!stale(scope))failure(new IOException("wallet-backup-write"));});
+                return;
+            }
             finally{Arrays.fill(envelope,(byte)0);}
+            runOnUiThread(()->{if(!stale(scope))confirm("Encrypted backup saved");});
         });
     }
 
@@ -444,7 +449,7 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
         }
         call(next->{
             if(operation.equals("test-node"))confirm("Saved node verified");
-            else{profile=next;view=new JSONObject();review=new JSONObject();node=new JSONObject();outcome=new JSONObject();refreshed=false;requestStatus(false);}
+            else{adoptNode(next);}
         },operation,"id",row.optString("id"));
     }
 
@@ -460,10 +465,13 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
         }
         String name=nodeName.trim().isEmpty()?"Paired node":nodeName.trim();
         call(next->{
-            profile=next;view=new JSONObject();review=new JSONObject();outcome=new JSONObject();node=new JSONObject();
-            inspected=new JSONObject();inspectedCode="";invitation="";scanned="";refreshed=false;
-            screen=NETWORK;confirm("Node paired");requestStatus(false);
+            adoptNode(next);confirm("Node paired");
         },"pair-node","name",name,"invitation",inspectedCode);
+    }
+
+    private void adoptNode(JSONObject next){
+        ++version;wipePrivate();profile=next;node=new JSONObject();screen=NETWORK;
+        requestStatus(false);
     }
 
     boolean needsLocalNetworkPermission(){
@@ -597,6 +605,7 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
             case "wallet-authentication-failed"->"That password didn’t unlock this wallet.";
             case "wallet-file-missing"->"Choose the wallet’s encrypted file or restore a backup.";
             case "wallet-size"->"Choose an encrypted Cairn wallet file smaller than 4 KiB.";
+            case "wallet-backup-write"->"The backup couldn’t be saved. Choose a writable destination and try again.";
             case "phone-connect","rpc-connect","rpc-timeout"->"The node didn’t answer. Check its endpoint and try again.";
             case "rpc-profile-not-running"->"Start the node, then select Reconnect.";
             case "android-local-permission"->"Allow local network access to connect to your Wi-Fi node. You can also grant it in Android Settings.";

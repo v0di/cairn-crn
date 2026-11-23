@@ -1,6 +1,6 @@
 # CAIRN Wallet 0.6.7 interface
 
-The Wallet 0.6.7 package contains the Windows 0.6.7 wallet and Android 0.6.5. Both use the existing Rust wallet and node implementation. An iOS build of this interface is outstanding.
+The Wallet 0.6.8 candidate uses the existing Rust wallet and node implementation on Windows and Android. See the validation report for the exact candidate artifacts and test platforms. An iOS build of this interface is outstanding.
 
 ## Windows
 
