@@ -403,40 +403,31 @@ impl Wallet {
             let active = page == self.page;
             let ink = if active { theme.teal } else { theme.quiet };
             let width = ui.available_width().max(42.);
-            let empty = if compact {
-                String::new()
-            } else {
-                format!("       {}", page.name())
-            };
-            let response = ui.add(
-                egui::Button::new(heading(empty, 14., ink))
-                    .frame(active)
-                    .fill(if active { theme.selected } else { theme.paper })
-                    .stroke(Stroke::NONE)
-                    .corner_radius(0)
-                    .min_size(vec2(width, 44.)),
-            );
-            icon(
-                ui.painter(),
-                pos2(
-                    response.rect.left()
-                        + if compact {
-                            response.rect.width() / 2.
-                        } else {
-                            21.
-                        },
-                    response.rect.center().y,
-                ),
-                20.,
-                glyph,
-                ink,
-            );
+            let (bounds, response) = ui.allocate_exact_size(vec2(width, 44.), egui::Sense::click());
+            if active || response.is_pointer_button_down_on() {
+                ui.painter().rect_filled(bounds, 0, theme.selected);
+            }
             if response.hovered() || response.has_focus() {
                 ui.painter().rect_stroke(
-                    response.rect,
-                    8,
-                    Stroke::new(1., theme.teal),
+                    bounds,
+                    0,
+                    Stroke::new(if response.has_focus() { 2. } else { 1. }, theme.teal),
                     egui::StrokeKind::Inside,
+                );
+            }
+            let center = if compact {
+                bounds.center()
+            } else {
+                pos2(bounds.left() + 21., bounds.center().y)
+            };
+            icon(ui.painter(), center, 21., glyph, ink);
+            if !compact {
+                ui.painter().text(
+                    pos2(bounds.left() + 40., center.y),
+                    egui::Align2::LEFT_CENTER,
+                    page.name(),
+                    FontId::new(14., egui::FontFamily::Name("heading".into())),
+                    ink,
                 );
             }
             response
@@ -569,11 +560,11 @@ impl Wallet {
         );
         response
             .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label));
-        icon(ui.painter(), response.rect.center(), 19., glyph, theme.ink);
+        icon(ui.painter(), response.rect.center(), 21., glyph, theme.ink);
         if response.has_focus() {
             ui.painter().rect_stroke(
                 response.rect,
-                7,
+                0,
                 Stroke::new(2., theme.teal),
                 egui::StrokeKind::Inside,
             );
@@ -866,12 +857,12 @@ impl Wallet {
                 }
                 let delta = str_field(row, "net");
                 let incoming = !delta.starts_with('-');
-                let kind = if row["coinbase"] == true {
-                    "Mining reward"
+                let (kind, glyph) = if row["coinbase"] == true {
+                    ("Mining reward", Icon::Reward)
                 } else if incoming {
-                    "Received CRN"
+                    ("Received CRN", Icon::Receive)
                 } else {
-                    "Sent CRN"
+                    ("Sent CRN", Icon::Send)
                 };
                 let date = date(row["time"].as_u64(), true).unwrap_or_else(|| {
                     row["height"]
@@ -901,11 +892,11 @@ impl Wallet {
                         theme,
                         &[&date, kind, &short_id, &amount, status],
                         width,
-                        Some(incoming),
+                        Some((glyph, incoming)),
                     );
                 } else {
                     ui.horizontal(|ui| {
-                        self.direction_icon(ui, theme, incoming);
+                        self.direction_icon(ui, theme, glyph, incoming);
                         ui.vertical(|ui| {
                             ui.label(heading(kind, 14., theme.ink));
                             ui.label(RichText::new(date).color(theme.quiet).size(12.));
@@ -961,7 +952,7 @@ impl Wallet {
         }
     }
 
-    fn direction_icon(&self, ui: &mut Ui, theme: Theme, incoming: bool) {
+    fn direction_icon(&self, ui: &mut Ui, theme: Theme, glyph: Icon, incoming: bool) {
         let (r, _) = ui.allocate_exact_size(vec2(32., 32.), egui::Sense::hover());
         ui.painter()
             .rect_filled(r, 7, if incoming { theme.selected } else { theme.fill });
@@ -969,7 +960,7 @@ impl Wallet {
             ui.painter(),
             r.center(),
             16.,
-            if incoming { Icon::Receive } else { Icon::Send },
+            glyph,
             if incoming { theme.teal } else { theme.quiet },
         );
     }
@@ -980,7 +971,7 @@ impl Wallet {
         theme: Theme,
         cells: &[&str; 5],
         width: f32,
-        dir: Option<bool>,
+        dir: Option<(Icon, bool)>,
     ) {
         let space = ui.spacing().item_spacing.x;
         let width = width - 4. * space;
@@ -999,9 +990,9 @@ impl Wallet {
                 {
                     let ui = &mut cell;
                     if i == 1
-                        && let Some(incoming) = dir
+                        && let Some((glyph, incoming)) = dir
                     {
-                        self.direction_icon(ui, theme, incoming);
+                        self.direction_icon(ui, theme, glyph, incoming);
                     }
                     let color = if dir.is_none() {
                         theme.quiet
@@ -1448,7 +1439,7 @@ impl Wallet {
              "txid":"8b2eac33769a9ee50b1b6592beae47511e6c4d2686beabd4214e878728d7ab92"},
             {"time":1795332900u64,"net":"-64725100365","confirmations":26,"fee":"1000",
              "txid":"74d0dc33769a9ee50b1b6592beae47511e6c4d2686beabd4214e878728d7ab91"},
-            {"time":1795220100u64,"net":"1500000000000","confirmations":58,
+            {"time":1795220100u64,"net":"1500000000000","confirmations":58,"coinbase":true,
              "txid":"71cddc33769a9ee50b1b6592beae47511e6c4d2686beabd4214e878728d7ab93"}
         ]});
         app.reviewed = json!({"amount":"64725100365","fee":"1000","total":"64725101365","address":wallet::address(network,[94;32]).unwrap()});

@@ -235,7 +235,7 @@ final class Controls {
         var connection=box(ui,body,"Network");
         button(ui,connection,"Network settings",NETWORK,false,()->owner.navigate(WalletPane.Screen.NETWORK));
         var about=box(ui,body,"About CAIRN");
-        description(ui,about,"Wallet 0.6.3 · Rust core 0.3.0");
+        description(ui,about,"Wallet 0.6.4 · Rust core 0.3.0");
     }
 
     private void activity(Ink ui,LinearLayout body){

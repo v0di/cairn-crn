@@ -141,6 +141,16 @@ pub fn fonts(ctx: &egui::Context) {
     fonts
         .families
         .insert(FontFamily::Name("heading".into()), semibold);
+    fonts.font_data.insert(
+        "Phosphor Fill".into(),
+        Arc::new(FontData::from_static(include_bytes!(
+            "../../assets/Phosphor-Fill.ttf"
+        ))),
+    );
+    fonts.families.insert(
+        FontFamily::Name("icons".into()),
+        vec!["Phosphor Fill".into()],
+    );
     ctx.set_fonts(fonts);
 }
 
@@ -209,6 +219,7 @@ pub enum Icon {
     Settings,
     Send,
     Receive,
+    Reward,
     Scan,
     Eye,
     EyeOff,
@@ -219,142 +230,44 @@ pub enum Icon {
     Plus,
 }
 
-pub fn icon(p: &egui::Painter, center: Pos2, extent: f32, glyph: Icon, color: Color32) {
-    let extent = if matches!(glyph, Icon::Wallet) {
-        20.
-    } else {
-        extent
-    };
-    let at = |x: f32, y: f32| center + vec2(x - 12., y - 12.) * extent / 24.;
-    let rect = |x, y, a, b| {
-        p.rect_filled(Rect::from_min_max(at(x, y), at(a, b)), 0, color);
-    };
-    let circle = |x, y, radius| {
-        p.circle_filled(at(x, y), radius * extent / 24., color);
-    };
-    let poly = |points: &[(f32, f32)]| {
-        p.add(egui::Shape::convex_polygon(
-            points.iter().map(|&(x, y)| at(x, y)).collect(),
-            color,
-            Stroke::NONE,
-        ));
-    };
-    let bar = |a: (f32, f32), b: (f32, f32)| {
-        p.line_segment(
-            [at(a.0, a.1), at(b.0, b.1)],
-            Stroke::new(3.2 * extent / 24., color),
-        );
-    };
-    match glyph {
-        Icon::Dashboard => {
-            for y in [3., 14.] {
-                for x in [3., 14.] {
-                    rect(x, y, x + 7., y + 7.);
-                }
-            }
-        }
-        Icon::Activity => {
-            rect(4., 3., 20., 7.);
-            rect(4., 7., 7., 9.);
-            rect(17., 7., 20., 9.);
-            rect(4., 9., 20., 12.);
-            rect(4., 12., 7., 14.);
-            rect(14., 12., 20., 14.);
-            rect(4., 14., 20., 18.);
-            for x in [4., 8., 12., 16.] {
-                poly(&[(x, 18.), (x + 4., 18.), (x + 2., 21.)]);
-            }
-        }
-        Icon::Wallet => {
-            rect(4., 4., 18., 7.);
-            rect(3., 8., 14., 20.);
-            rect(14., 8., 20., 11.);
-            rect(14., 17., 20., 20.);
-            rect(15., 12., 22., 16.);
-        }
-        Icon::Network => {
-            for y in [3., 10., 17.] {
-                rect(3., y, 17., y + 4.);
-                rect(19., y, 21., y + 4.);
-            }
-        }
-        Icon::Settings => {
-            for (x, y) in [(9., 5.), (15., 12.), (9., 19.)] {
-                rect(3., y - 0.9, 21., y + 0.9);
-                circle(x, y, 2.8);
-            }
-        }
-        Icon::Send => {
-            bar((5., 19.), (17., 7.));
-            poly(&[(9., 4.), (20., 4.), (20., 15.)]);
-        }
-        Icon::Receive => {
-            bar((7., 17.), (19., 5.));
-            poly(&[(4., 9.), (4., 20.), (15., 20.)]);
-        }
-        Icon::Scan => {
-            for (x, y, dx, dy) in [
-                (3., 3., 1., 1.),
-                (21., 3., -1., 1.),
-                (3., 21., 1., -1.),
-                (21., 21., -1., -1.),
-            ] {
-                bar((x, y), (x + dx * 4., y));
-                bar((x, y), (x, y + dy * 4.));
-            }
-            rect(8., 11., 16., 13.);
-        }
-        Icon::Eye => {
-            const SEGMENTS: u32 = 24;
-            let mut contour = egui::Mesh::default();
-            for i in 0..SEGMENTS {
-                let angle = i as f32 * std::f32::consts::TAU / SEGMENTS as f32;
-                let (y, x) = angle.sin_cos();
-                contour.colored_vertex(at(12. + 10. * x, 12. + 5.8 * y * y.abs().sqrt()), color);
-                contour.colored_vertex(at(12. + 3.1 * x, 12. + 3.1 * y), color);
-            }
-            for i in 0..SEGMENTS {
-                let a = i * 2;
-                let b = ((i + 1) % SEGMENTS) * 2;
-                contour.add_triangle(a, b, a + 1);
-                contour.add_triangle(a + 1, b, b + 1);
-            }
-            p.add(egui::Shape::mesh(contour));
-        }
-        Icon::EyeOff => {
-            p.add(egui::epaint::CubicBezierShape::from_points_stroke(
-                [at(3., 9.), at(8., 16.), at(16., 16.), at(21., 9.)],
-                false,
-                Color32::TRANSPARENT,
-                Stroke::new(2.8 * extent / 24., color),
-            ));
-        }
-        Icon::Lock => {
-            rect(5., 10., 19., 21.);
-            bar((8., 10.), (8., 5.));
-            bar((8., 5.), (16., 5.));
-            bar((16., 5.), (16., 10.));
-        }
-        Icon::Arrow => {
-            rect(4., 10., 15., 14.);
-            poly(&[(13., 5.), (22., 12.), (13., 19.)]);
-        }
-        Icon::Back => {
-            rect(9., 10., 20., 14.);
-            poly(&[(11., 5.), (2., 12.), (11., 19.)]);
-        }
-        Icon::Copy => {
-            rect(3., 3., 16., 6.);
-            rect(3., 6., 6., 16.);
-            rect(8., 8., 21., 21.);
-        }
-        Icon::Plus => {
-            rect(10., 4., 14., 20.);
-            rect(4., 10., 20., 14.);
+impl Icon {
+    // Phosphor Web 2.1.2 Fill code points. Android uses the same font and map.
+    fn codepoint(self) -> char {
+        match self {
+            Self::Dashboard => '\u{e464}', // squares-four
+            Self::Activity => '\u{e3ec}',  // receipt
+            Self::Wallet => '\u{e68a}',
+            Self::Network => '\u{e2a0}',  // hard-drives
+            Self::Settings => '\u{e434}', // sliders-horizontal
+            Self::Send => '\u{e522}',     // arrow-fat-line-up
+            Self::Receive => '\u{e51c}',  // arrow-fat-line-down
+            Self::Reward => '\u{e1da}',   // cube
+            Self::Scan => '\u{ebb6}',
+            Self::Eye => '\u{e220}',
+            Self::EyeOff => '\u{e224}', // eye-slash
+            Self::Lock => '\u{e308}',   // lock-simple
+            Self::Arrow => '\u{e06c}',  // arrow-right
+            Self::Copy => '\u{e1ca}',
+            Self::Back => '\u{e058}', // arrow-left
+            Self::Plus => '\u{e3d4}',
         }
     }
 }
 
+fn icon_layout(p: &egui::Painter, extent: f32, glyph: Icon, color: Color32) -> Arc<egui::Galley> {
+    p.layout_no_wrap(
+        glyph.codepoint().to_string(),
+        FontId::new(extent, FontFamily::Name("icons".into())),
+        color,
+    )
+}
+
+pub fn icon(p: &egui::Painter, center: Pos2, extent: f32, glyph: Icon, color: Color32) {
+    let galley = icon_layout(p, extent, glyph, color);
+    // Center the visible shape in its slot, independent of the font's baseline.
+    let origin = center - galley.mesh_bounds.center().to_vec2();
+    p.galley(origin, galley, color);
+}
 pub fn action(
     ui: &mut Ui,
     theme: Theme,
@@ -374,7 +287,8 @@ pub fn action(
         FontId::new(13., FontFamily::Name("heading".into())),
         ink,
     );
-    let reserved = if glyph.is_some() { 24. } else { 0. };
+    let icon_size = 18.;
+    let reserved = if glyph.is_some() { icon_size + 7. } else { 0. };
     let content_width = text.size().x + reserved;
     let (rect, response) = ui.allocate_exact_size(
         vec2(size.x.max(content_width + 23.), size.y.max(32.)),
@@ -426,8 +340,8 @@ pub fn action(
     if let Some(glyph) = glyph {
         icon(
             ui.painter(),
-            rect.center() - vec2(content_width / 2. - 8., 0.),
-            16.,
+            rect.center() + vec2((icon_size - content_width) / 2., 0.),
+            icon_size,
             glyph,
             ink,
         );
@@ -503,4 +417,58 @@ pub fn toggle(ui: &mut Ui, theme: Theme, value: &mut bool, label: &str) {
         FontId::proportional(14.),
         theme.ink,
     );
+}
+
+#[cfg(test)]
+mod icon_tests {
+    use super::*;
+
+    #[test]
+    fn every_icon_has_distinct_visible_ink_at_toolbar_densities() {
+        let icons = [
+            Icon::Dashboard,
+            Icon::Activity,
+            Icon::Wallet,
+            Icon::Network,
+            Icon::Settings,
+            Icon::Send,
+            Icon::Receive,
+            Icon::Reward,
+            Icon::Scan,
+            Icon::Eye,
+            Icon::EyeOff,
+            Icon::Lock,
+            Icon::Arrow,
+            Icon::Copy,
+            Icon::Back,
+            Icon::Plus,
+        ];
+        let ctx = egui::Context::default();
+        fonts(&ctx);
+        for density in [1., 1.25, 1.5, 2.] {
+            let mut input = egui::RawInput::default();
+            input
+                .viewports
+                .get_mut(&egui::ViewportId::ROOT)
+                .unwrap()
+                .native_pixels_per_point = Some(density);
+            let _ = ctx.run_ui(input, |ui| {
+                for extent in [16., 18., 21.] {
+                    let mut glyphs = std::collections::BTreeSet::new();
+                    for glyph in icons {
+                        let galley = icon_layout(ui.painter(), extent, glyph, Color32::WHITE);
+                        assert_eq!(galley.pixels_per_point, density);
+                        let bounds = galley.mesh_bounds;
+                        let size = bounds.size();
+                        assert!(bounds.is_finite());
+                        assert!(size.x > 0. && size.y > 0.);
+                        assert!(size.x <= extent + 2. && size.y <= extent + 2.);
+                        let raster = galley.rows[0].glyphs[0].uv_rect;
+                        assert!(!raster.is_nothing());
+                        assert!(glyphs.insert((raster.min, raster.max)));
+                    }
+                }
+            });
+        }
+    }
 }

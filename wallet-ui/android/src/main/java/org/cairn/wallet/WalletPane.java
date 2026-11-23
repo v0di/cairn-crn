@@ -27,9 +27,7 @@ import org.json.JSONObject;
 
 final class WalletPane {
     enum Screen { HOME, REVIEW, LOCKED, ACTIVITY, WALLETS, NETWORK, SETTINGS, SEND, AUTHORIZE, RESULT, RECEIVE, SCANNER, SETUP, TRANSACTION }
-    record Entry(String type,String date,String grains,String status,boolean received,String txid) {
-        Entry(String type,String date,String grains,String status,boolean received){this(type,date,grains,status,received,"");}
-    }
+    record Entry(String type,String date,String grains,String status,boolean received,boolean coinbase,String txid) {}
     record Account(String name,String network,String node,String chain,String contact,String connection,
                    String available,String confirmed,String pending,String immature,String reserved,String freshness,
                    List<Entry> history,String amount,String fee,String total,String recipient,String issue) {
@@ -256,7 +254,8 @@ final class WalletPane {
             var entry=a.history.get(i);
             if(i>0)ui.rule(list,9);
             var row=ui.row();
-            var direction=ui.icon(entry.received?RECEIVE:SEND,entry.received?ui.p.teal():ui.p.quiet());
+            Ink.Glyph glyph = entry.coinbase ? REWARD : entry.received ? RECEIVE : SEND;
+            var direction=ui.icon(glyph,entry.received?ui.p.teal():ui.p.quiet());
             direction.setPadding(ui.dp(7),ui.dp(7),ui.dp(7),ui.dp(7));
             direction.setBackground(ui.surface(entry.received?ui.p.selected():ui.p.layer(),8,0));
             var position=new LinearLayout.LayoutParams(ui.dp(35),ui.dp(35));position.setMarginEnd(ui.dp(8));row.addView(direction,position);
@@ -400,10 +399,11 @@ final class WalletPane {
             var item=rows.optJSONObject(i);if(item==null)continue;
             String net=item.optString("net");
             boolean received=!net.startsWith("-");
-            String title=item.optBoolean("coinbase")?"Mining reward":received?"Received CRN":"Sent CRN";
+            boolean coinbase=item.optBoolean("coinbase");
+            String title=coinbase?"Mining reward":received?"Received CRN":"Sent CRN";
             String date=item.isNull("time")?"Block "+item.optLong("height"):DateTimeFormatter.ofPattern("MMM d", Locale.getDefault())
                 .withZone(ZoneOffset.UTC).format(Instant.ofEpochSecond(item.optLong("time")));
-            list.add(new Entry(title,date,net,item.optLong("confirmations")==0?"Pending":"Confirmed",received,item.optString("txid")));
+            list.add(new Entry(title,date,net,item.optLong("confirmations")==0?"Pending":"Confirmed",received,coinbase,item.optString("txid")));
         }
         return list;
     }

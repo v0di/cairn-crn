@@ -15,9 +15,9 @@ public final class FixtureActivity extends Activity {
         String name="Harbor Reserve and Long-term Savings";
         WalletPane.Account example=new WalletPane.Account(name,"Testnet","Harbor Test Node","Height 1,248,460","Contact 3 min ago","Node is behind",
             "42507318649275","42791818649275","286501000000","5000000000","75000000000","Cached balance · 3 min ago",List.of(
-                new WalletPane.Entry("Received CRN","Nov 22","185000000000","Pending",true),
-                new WalletPane.Entry("Sent CRN","Nov 22","-64725100365","Confirmed",false),
-                new WalletPane.Entry("Received CRN","Nov 21","1500000000000","Confirmed",true)),
+                new WalletPane.Entry("Received CRN","Nov 22","185000000000","Pending",true,false,""),
+                new WalletPane.Entry("Sent CRN","Nov 22","-64725100365","Confirmed",false,false,""),
+                new WalletPane.Entry("Mining reward","Nov 21","1500000000000","Confirmed",true,true,"")),
             "64725100365","1000","64725101365",
             "tcrn1qq4zaz5e6cvt780vv4ea6deu3x9t63c0s739gtaphy8ykqvm25g49n3h2zghfhsw8s","");
         Ink ink=new Ink(this,dark);

@@ -1,6 +1,6 @@
-# CAIRN Wallet 0.6.3 interface
+# CAIRN Wallet 0.6.4 interface
 
-This folder contains the desktop and Android interfaces used by the Wallet 0.6.3 package. Both use the existing Rust wallet and node implementation. An iOS build of this interface is outstanding.
+This folder contains the desktop and Android interfaces used by the Wallet 0.6.4 package. Both use the existing Rust wallet and node implementation. An iOS build of this interface is outstanding.
 
 ## Windows
 

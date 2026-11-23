@@ -7,7 +7,7 @@ import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
-import android.graphics.Path;
+import android.graphics.Rect;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
@@ -25,7 +25,19 @@ import android.widget.TextView;
 import java.io.IOException;
 
 final class Ink {
-    enum Glyph { GRID, LIST, WALLET, NETWORK, GEAR, SEND, RECEIVE, SCAN, EYE, CLOSED_EYE, LOCK, CHEVRON, CHECK, COPY, BACK, ARROW }
+    // Phosphor Web 2.1.2 Fill code points. Desktop uses the same font and map.
+    enum Glyph {
+        GRID('\ue464'), LIST('\ue3ec'), WALLET('\ue68a'), NETWORK('\ue2a0'),
+        GEAR('\ue434'), SEND('\ue522'), RECEIVE('\ue51c'), REWARD('\ue1da'), SCAN('\uebb6'),
+        EYE('\ue220'), CLOSED_EYE('\ue224'), LOCK('\ue308'), CHEVRON('\ue136'),
+        COPY('\ue1ca'), BACK('\ue058'), ARROW('\ue06c');
+
+        final String character;
+
+        Glyph(char character) {
+            this.character = Character.toString(character);
+        }
+    }
     record Palette(int canvas,int paper,int layer,int text,int quiet,int line,int teal,int action,int actionText,int selected,int green,int amber,int red,
                    int balanceFill,int balanceInk,int balanceQuiet,int balanceRule) {}
 
@@ -40,13 +52,14 @@ final class Ink {
     final Context context;
     final Palette p;
     final boolean dark;
-    private final Typeface regular, semibold;
+    private final Typeface regular, semibold, icons;
     private final Bitmap mountain;
 
     Ink(Context context, boolean dark) {
         this.context=context; this.dark=dark; p=palette(dark);
         regular=Typeface.createFromAsset(context.getAssets(),"Inter-Regular.ttf");
         semibold=Typeface.createFromAsset(context.getAssets(),"Inter-SemiBold.ttf");
+        icons=Typeface.createFromAsset(context.getAssets(),"Phosphor-Fill.ttf");
         try(var stream=context.getAssets().open("cairn-mark.png")) {
             mountain=BitmapFactory.decodeStream(stream);
         }catch(IOException error){throw new IllegalStateException("brand-asset",error);}
@@ -165,7 +178,7 @@ final class Ink {
         image.setContentDescription("CAIRN mountain");
         return image;
     }
-    View icon(Glyph glyph,int color){return new SolidIcon(context,glyph,color);}
+    View icon(Glyph glyph,int color){return new SolidIcon(context,icons,glyph,color);}
     View iconButton(Glyph glyph,String title,Runnable handler){
         var frame=new FrameLayout(context);
         frame.setMinimumWidth(dp(44));frame.setMinimumHeight(dp(44));
@@ -195,87 +208,39 @@ final class Ink {
 }
 
 final class SolidIcon extends View {
-    private final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Path silhouette=new Path();
+    private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.SUBPIXEL_TEXT_FLAG);
+    private final Rect ink = new Rect();
+    private final String character;
+    private float x;
+    private float baseline;
+    private boolean drawable;
 
-    public SolidIcon(Context owner){this(owner,Ink.Glyph.GRID,Color.BLACK);}
-    SolidIcon(Context owner,Ink.Glyph glyph,int color){
+    public SolidIcon(Context owner) {
+        this(owner, Typeface.createFromAsset(owner.getAssets(), "Phosphor-Fill.ttf"),
+            Ink.Glyph.GRID, Color.BLACK);
+    }
+
+    SolidIcon(Context owner, Typeface face, Ink.Glyph glyph, int color) {
         super(owner);
+        character = glyph.character;
+        paint.setTypeface(face);
         paint.setColor(color);
-        buildShape(glyph);
         setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
     }
 
-    private void polygon(float...points){
-        silhouette.moveTo(points[0],points[1]);
-        for(int i=2;i<points.length;i+=2)silhouette.lineTo(points[i],points[i+1]);
-        silhouette.close();
+    @Override protected void onSizeChanged(int width, int height, int oldWidth, int oldHeight) {
+        int availableWidth = width - getPaddingLeft() - getPaddingRight();
+        int availableHeight = height - getPaddingTop() - getPaddingBottom();
+        int extent = Math.min(availableWidth, availableHeight);
+        drawable = extent > 0;
+        if (!drawable) return;
+        paint.setTextSize(extent);
+        paint.getTextBounds(character, 0, character.length(), ink);
+        x = getPaddingLeft() + availableWidth / 2f - ink.exactCenterX();
+        baseline = getPaddingTop() + availableHeight / 2f - ink.exactCenterY();
     }
 
-    private void bar(float x,float y,float a,float b){
-        float length=(float)Math.hypot(a-x,b-y);
-        float nx=(b-y)/length*1.6f,ny=(x-a)/length*1.6f;
-        polygon(x+nx,y+ny,a+nx,b+ny,a-nx,b-ny,x-nx,y-ny);
-        disk(x,y,1.6f);disk(a,b,1.6f);
-    }
-
-    private void rectangle(float x,float y,float a,float b){
-        silhouette.addRect(x,y,a,b,Path.Direction.CW);
-    }
-
-    private void disk(float x,float y,float radius){
-        silhouette.addCircle(x,y,radius,Path.Direction.CW);
-    }
-
-    private void buildShape(Ink.Glyph glyph){
-        switch(glyph){
-            case GRID->{for(int y:new int[]{3,14})for(int x:new int[]{3,14})rectangle(x,y,x+7,y+7);}
-            case LIST->{
-                rectangle(4,3,20,7);rectangle(4,7,7,9);rectangle(17,7,20,9);rectangle(4,9,20,12);
-                rectangle(4,12,7,14);rectangle(14,12,20,14);rectangle(4,14,20,18);
-                for(int x=4;x<=16;x+=4)polygon(x,18,x+4,18,x+2,21);
-            }
-            case WALLET->{rectangle(4,4,18,7);rectangle(3,8,14,20);rectangle(14,8,20,11);rectangle(14,17,20,20);rectangle(15,12,22,16);}
-            case NETWORK->{for(int y=3;y<=17;y+=7){rectangle(3,y,17,y+4);rectangle(19,y,21,y+4);}}
-            case GEAR->{for(int y=5;y<=19;y+=7){rectangle(3,y-.9f,21,y+.9f);disk(y==12?15:9,y,2.8f);}}
-            case SEND->{bar(5,19,17,7);polygon(9,4,20,4,20,15);}
-            case RECEIVE->{bar(7,17,19,5);polygon(4,9,4,20,15,20);}
-            case SCAN->{for(int x:new int[]{3,21})for(int y:new int[]{3,21}){
-                bar(x,y,x+(x==3?4:-4),y);bar(x,y,x,y+(y==3?4:-4));
-            } rectangle(8,11,16,13);}
-            case EYE->{
-                silhouette.moveTo(2,12);
-                silhouette.cubicTo(7,4,17,4,22,12);
-                silhouette.cubicTo(17,20,7,20,2,12);
-                silhouette.close();
-                silhouette.setFillType(Path.FillType.EVEN_ODD);
-                disk(12,12,3.1f);
-            }
-            case CLOSED_EYE->{
-                silhouette.moveTo(2,10);
-                silhouette.cubicTo(8,18,16,18,22,10);
-                silhouette.lineTo(20,8);
-                silhouette.cubicTo(15,14,9,14,4,8);
-                silhouette.close();
-            }
-            case LOCK->{rectangle(5,10,19,21);bar(8,10,8,5);bar(8,5,16,5);bar(16,5,16,10);}
-            case CHEVRON->polygon(5,9,19,9,12,16);
-            case CHECK->{bar(4,12,10,18);bar(10,18,20,7);}
-            case COPY->{rectangle(3,3,16,6);rectangle(3,6,6,16);rectangle(8,8,21,21);}
-            case BACK->{rectangle(9,10,20,14);polygon(11,5,2,12,11,19);}
-            case ARROW->{rectangle(4,10,15,14);polygon(13,5,22,12,13,19);}
-        }
-    }
-
-    @Override protected void onDraw(Canvas canvas){
-        int width=getWidth()-getPaddingLeft()-getPaddingRight();
-        int height=getHeight()-getPaddingTop()-getPaddingBottom();
-        float size=Math.min(width,height);
-        if(size<=0)return;
-        canvas.save();
-        canvas.translate(getPaddingLeft()+(width-size)/2f,getPaddingTop()+(height-size)/2f);
-        canvas.scale(size/24,size/24);
-        canvas.drawPath(silhouette,paint);
-        canvas.restore();
+    @Override protected void onDraw(Canvas canvas) {
+        if (drawable) canvas.drawText(character, x, baseline, paint);
     }
 }

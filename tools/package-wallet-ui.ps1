@@ -21,7 +21,8 @@ $files = @(
     @($AndroidApk, 'Android/CairnNativeWallet-live-debug.apk', '.apk'),
     @($AndroidBundle, 'Android/CairnNativeWallet-live-release-unsigned.aab', '.aab'),
     @((Join-Path $repo 'LICENSE'), 'LICENSE', ''),
-    @((Join-Path $repo 'wallet-ui/assets/OFL-Inter.txt'), 'OFL-Inter.txt', '.txt')
+    @((Join-Path $repo 'wallet-ui/assets/OFL-Inter.txt'), 'OFL-Inter.txt', '.txt'),
+    @((Join-Path $repo 'wallet-ui/assets/LICENSE-Phosphor.txt'), 'LICENSE-Phosphor.txt', '.txt')
 )
 foreach ($inventory in $Inventories) {
     $files += ,@($inventory, ('Inventory/' + [IO.Path]::GetFileName($inventory)), '.json')
