@@ -148,5 +148,5 @@ Windows packaging and native startup passed. Android 0.5.0 installed in place wi
 
 - The primary Windows and Android wallets use one MIT-licensed Phosphor Fill asset for their interface glyphs. Send and receive use the fat line arrows. The history field that identifies mining rewards selects the cube. The launcher uses the original CAIRN mountain.
 - The rendered glyph test covers 16 desktop icons at three control sizes and four display scale factors. The source-to-upstream check covers all 17 desktop and Android glyph names. The isolated Regtest operator test passed.
-- Android builds and artifact checks passed. The current debug certificate differs from the 0.6.3 test APK. Device testing and an in-place phone update remain pending.
+- Android builds and artifact checks passed. The updated test APK matches the 0.6.3 signing certificate. Device testing and installation remain pending while the phone is offline.
 - The Desktop shortcut launches 0.6.4. The private branch and artifact manifest identify revision 5a8c9136acab0276b63d038c4d63e1b66a179888. The smoke test opened an isolated profile and closed the wallet cleanly.

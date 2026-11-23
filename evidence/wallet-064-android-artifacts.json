@@ -2,7 +2,7 @@
   "artifacts": [
     {
       "artifact": "Cairn-Wallet-rustdev.apk",
-      "entries": 454,
+      "entries": 457,
       "abis": [
         "arm64-v8a",
         "x86_64"
@@ -15,7 +15,7 @@
         "x86_64/libimage_processing_util_jni.so",
         "x86_64/libsurface_util_jni.so"
       ],
-      "sha256": "66d92a5941d51fe45e4a48e73371cf1f399fd4296419bff753057a772dc6d30f"
+      "sha256": "e6ca22a65482331f832c7ebf0becaec39e31f43bb0e68b3404feb7700db5f9f8"
     },
     {
       "artifact": "Cairn-Wallet-unsigned.aab",

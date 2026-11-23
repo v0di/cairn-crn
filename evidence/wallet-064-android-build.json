@@ -4,7 +4,7 @@
   "versionCode": 22,
   "fontSha256": "a53f5d2630cab5e3b7536ecb9d69d71519a2190298c22b1f8d770dd37bc2940a",
   "bothArtifactsIncludeLicense": true,
-  "debugCertificateMatches063": false,
+  "debugCertificateMatches063": true,
   "resolvedDependencyRows": 263,
   "unitTests": [
     {
