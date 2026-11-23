@@ -1,0 +1,19 @@
+{
+  "font": "Phosphor Fill 2.1.2",
+  "fontSha256": "a53f5d2630cab5e3b7536ecb9d69d71519a2190298c22b1f8d770dd37bc2940a",
+  "upstreamNamesVerified": 17,
+  "windowsLauncherSizes": [
+    16,
+    20,
+    24,
+    32,
+    40,
+    48,
+    64,
+    96,
+    128,
+    256
+  ],
+  "androidLauncherMatchesProjectCurves": true,
+  "source": "5a8c9136acab0276b63d038c4d63e1b66a179888"
+}

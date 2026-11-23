@@ -1,0 +1,20 @@
+{
+  "releaseRevision": "5a8c9136acab0276b63d038c4d63e1b66a179888",
+  "verifiedSourceFiles": 306,
+  "verifiedArtifactFiles": 753,
+  "startupMilliseconds": 3639,
+  "startupProfile": "isolated",
+  "defaultShortcutUpdated": true,
+  "screenshotSizes": [
+    "1320x800",
+    "420x760",
+    "1080x750",
+    "1000x740",
+    "760x690"
+  ],
+  "reproducedLauncherAssets": [
+    "PNG",
+    "ICO",
+    "RES"
+  ]
+}

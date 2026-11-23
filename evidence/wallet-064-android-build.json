@@ -1,0 +1,19 @@
+{
+  "apkPackage": "org.cairn.wallet.rustdev",
+  "version": "0.6.4",
+  "versionCode": 22,
+  "fontSha256": "a53f5d2630cab5e3b7536ecb9d69d71519a2190298c22b1f8d770dd37bc2940a",
+  "bothArtifactsIncludeLicense": true,
+  "debugCertificateMatches063": false,
+  "resolvedDependencyRows": 263,
+  "unitTests": [
+    {
+      "name": "org.cairn.wallet.WalletLogicTest",
+      "tests": "2",
+      "failures": "0",
+      "errors": "0",
+      "skipped": "0"
+    }
+  ],
+  "physicalInstall": false
+}

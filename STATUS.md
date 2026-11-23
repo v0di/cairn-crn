@@ -143,3 +143,10 @@ Windows packaging and native startup passed. Android 0.5.0 installed in place wi
 - The desktop sidebar wallet silhouette is shared by the header, wallet dialogs, and Android wallet controls. The eye uses one centered opening, Activity uses a receipt silhouette, and Copy uses two overlapping sheets.
 - The header displays a read-only network name and connection status. Its dot follows connection health. Network changes are made on the Network page.
 - The Desktop shortcut selects 0.6.3. The private GitHub source, checksum manifest and native startup verification refer to release revision a6fd1157182120db49460b5495607b33070dbe67.
+
+## Wallet 0.6.4
+
+- The primary Windows and Android wallets use one MIT-licensed Phosphor Fill asset for their interface glyphs. Send and receive use the fat line arrows. The history field that identifies mining rewards selects the cube. The launcher uses the original CAIRN mountain.
+- The rendered glyph test covers 16 desktop icons at three control sizes and four display scale factors. The source-to-upstream check covers all 17 desktop and Android glyph names. The isolated Regtest operator test passed.
+- Android builds and artifact checks passed. The current debug certificate differs from the 0.6.3 test APK. Device testing and an in-place phone update remain pending.
+- The Desktop shortcut launches 0.6.4. The private branch and artifact manifest identify revision 5a8c9136acab0276b63d038c4d63e1b66a179888. The smoke test opened an isolated profile and closed the wallet cleanly.
