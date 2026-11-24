@@ -92,6 +92,8 @@ New-Item -ItemType Directory -Path $licenses -Force | Out-Null
 Copy-Item -LiteralPath $first,(Join-Path $root 'LICENSE'),(Join-Path $root 'LINUX.md') -Destination $stage
 $demo = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'demo-linux.sh')).Replace([string][char]13,'')
 [IO.File]::WriteAllText((Join-Path $stage 'demo.sh'),$demo)
+$installer = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'install-linux.sh')).Replace([string][char]13,'')
+[IO.File]::WriteAllText((Join-Path $stage 'install.sh'),$installer)
 Copy-Item -LiteralPath $inventoryPath -Destination (Join-Path $stage 'CORE-SBOM.json')
 foreach ($dependency in $selected) {
     $notices = Join-Path $licenses ($dependency.name + '-' + $dependency.version)
@@ -125,7 +127,7 @@ try {
                 $name = [IO.Path]::GetRelativePath($stage,$file.FullName).Replace('\','/')
                 $entry = [System.Formats.Tar.UstarTarEntry]::new([System.Formats.Tar.TarEntryType]::RegularFile,"Cairn-Rust-0.3-linux-x64/$name")
                 $entry.ModificationTime = [DateTimeOffset]::FromUnixTimeSeconds(1794614400)
-                $entry.Mode = if ($name -cin @('cairn-rust','demo.sh')) { [IO.UnixFileMode]493 } else { [IO.UnixFileMode]420 }
+                $entry.Mode = if ($name -cin @('cairn-rust','demo.sh','install.sh')) { [IO.UnixFileMode]493 } else { [IO.UnixFileMode]420 }
                 $payload = [IO.File]::OpenRead($file.FullName)
                 try { $entry.DataStream = $payload; $tar.WriteEntry($entry) } finally { $payload.Dispose() }
             }

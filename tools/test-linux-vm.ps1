@@ -66,6 +66,12 @@ printf 'Verified package payload hashes: '
 wc -l < /tmp/checksums.log
 uname -srmo
 ./cairn-rust --help > /tmp/help.log
+if [ -f ./install.sh ]; then
+    ./install.sh --prefix /tmp/cairn-installed
+    cmp ./cairn-rust /tmp/cairn-installed/bin/cairn-rust
+    /tmp/cairn-installed/bin/cairn-rust --help > /tmp/installed-help.log
+    printf '%s\n' 'Installed and verified the Linux executable as an unprivileged user'
+fi
 ./demo.sh
 if [ -f /cairn-disk-full.sh ]; then
     sh /cairn-disk-full.sh "$PWD/cairn-rust"

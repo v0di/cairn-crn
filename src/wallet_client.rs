@@ -79,7 +79,7 @@ pub struct Workspace {
 impl Workspace {
     pub fn open(base: &Path, network: &str, desktop: bool) -> RunResult<Self> {
         let net = Network::named(network)?;
-        let root = base.join(network);
+        let root = base.join(net.storage_name());
         store::private_directory(&root)?;
         let mut wallet = MobileWallet::open(base, network)?;
         wallet.track_broadcast();
@@ -419,7 +419,7 @@ impl Workspace {
             let view = if current {
                 &self.index
             } else {
-                let root = self.base.join(network);
+                let root = self.base.join(net.storage_name());
                 match read_index(&root).and_then(|index| {
                     index.map_or_else(
                         || {

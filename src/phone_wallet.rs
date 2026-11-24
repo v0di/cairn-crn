@@ -46,7 +46,7 @@ impl MobileWallet {
             return Err("wallet-private-path".into());
         }
         let net = Network::named(network)?;
-        let root = directory.join(net.name());
+        let root = directory.join(net.storage_name());
         private_directory(&root)?;
         let file = root.join("local.wallet");
         let connection_file = root.join("connection.token");

@@ -57,10 +57,6 @@ final class WalletPane {
         root=ui.column();root.setBackgroundColor(ui.p.canvas());
         surface=new FrameLayout(activity);
         surface.addView(root,new FrameLayout.LayoutParams(-1,-1));
-        WindowCompat.setDecorFitsSystemWindows(activity.getWindow(),false);
-        var controller=WindowCompat.getInsetsController(activity.getWindow(),root);
-        controller.setAppearanceLightStatusBars(!ui.dark);
-        controller.setAppearanceLightNavigationBars(!ui.dark);
         ViewCompat.setOnApplyWindowInsetsListener(root,(view,insets)->{
             var bars=insets.getInsets(WindowInsetsCompat.Type.systemBars()|WindowInsetsCompat.Type.displayCutout());
             var ime=insets.getInsets(WindowInsetsCompat.Type.ime());
@@ -87,6 +83,20 @@ final class WalletPane {
             case NETWORK->{connection();input.mount(screen,this,content);}
             default->input.mount(screen,this,content);
         }
+        // Samsung can create the decor view only when the first content view is installed.
+        surface.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+            @Override public void onViewAttachedToWindow(View attached) {
+                attached.removeOnAttachStateChangeListener(this);
+                var window=activity.getWindow();
+                WindowCompat.setDecorFitsSystemWindows(window,false);
+                var controller=WindowCompat.getInsetsController(window,attached);
+                controller.setAppearanceLightStatusBars(!ui.dark);
+                controller.setAppearanceLightNavigationBars(!ui.dark);
+                root.requestApplyInsets();
+            }
+
+            @Override public void onViewDetachedFromWindow(View detached) {}
+        });
         return surface;
     }
 

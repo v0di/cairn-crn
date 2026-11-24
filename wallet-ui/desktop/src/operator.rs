@@ -53,7 +53,13 @@ impl NodeOptions {
         Self {
             network: network.into(),
             name: "Local node".into(),
-            directory: root.join(network).join("node-v2"),
+            directory: root
+                .join(
+                    Network::named(network)
+                        .expect("supported network")
+                        .storage_name(),
+                )
+                .join("node-v2"),
             bind: "127.0.0.1".into(),
             port: "0".into(),
             rpc_port: "0".into(),
@@ -287,15 +293,25 @@ impl Launch {
 pub(super) struct MiningRun {
     pub job: Arc<mining::Job>,
     pub finished: mpsc::Receiver<Result<(), String>>,
-    pub count: u32,
+    worker: Option<thread::JoinHandle<()>>,
     started: Instant,
+}
+
+impl Drop for MiningRun {
+    fn drop(&mut self) {
+        self.job.stop();
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
 }
 
 #[derive(Default)]
 pub(super) struct MiningForm {
     address: String,
-    count: String,
-    engine: mining::Engine,
+    settings: mining::Settings,
+    adapters: Option<Vec<wgpu::Adapter>>,
+    discovery: Option<mpsc::Receiver<Vec<wgpu::Adapter>>>,
     candidate: Option<MiningRun>,
 }
 
@@ -317,6 +333,19 @@ impl Wallet {
     }
 
     pub(super) fn poll_mining(&mut self) {
+        if let Some(incoming) = &self.mining_form.discovery {
+            match incoming.try_recv() {
+                Ok(adapters) => {
+                    self.mining_form.adapters = Some(adapters);
+                    self.mining_form.discovery = None;
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.mining_form.adapters = Some(Vec::new());
+                    self.mining_form.discovery = None;
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+        }
         let Some(run) = &self.mining_form.candidate else {
             return;
         };
@@ -375,7 +404,7 @@ impl Wallet {
                     ui,
                     t,
                     if running {
-                        "Mining job active"
+                        "Mining session active"
                     } else if available {
                         "Ready"
                     } else {
@@ -412,12 +441,22 @@ impl Wallet {
                                 } else {
                                     Icon::Gpu
                                 }),
-                                self.mining_form.engine == engine,
+                                self.mining_form.settings.engine == engine,
                                 vec2(92., 36.),
                             )
                             .clicked()
                             {
-                                self.mining_form.engine = engine;
+                                self.mining_form.settings.engine = engine;
+                                if engine == mining::Engine::Gpu
+                                    && self.mining_form.adapters.is_none()
+                                    && self.mining_form.discovery.is_none()
+                                {
+                                    let (out, incoming) = mpsc::sync_channel(1);
+                                    self.mining_form.discovery = Some(incoming);
+                                    thread::spawn(move || {
+                                        let _ = out.send(mining::gpu_adapters());
+                                    });
+                                }
                             }
                         }
                     });
@@ -443,23 +482,35 @@ impl Wallet {
                     {
                         self.mining_form.address = str_field(&self.profile, "address").into();
                     }
-                    Self::edit(
-                        ui,
-                        t,
-                        "Blocks per job",
-                        "1 to 100",
-                        &mut self.mining_form.count,
-                        false,
-                    );
+                    self.mining_hardware(ui, t);
                 });
                 if let Some(run) = &self.mining_form.candidate {
                     let accepted = run.job.completed();
                     let rate =
                         run.job.attempts() as f64 / run.started.elapsed().as_secs_f64().max(0.2);
                     self.data_row(ui, t, "Average hash rate", &format!("{rate:.0} H/s"), true);
-                    ui.add(
-                        egui::ProgressBar::new(accepted as f32 / run.count as f32)
-                            .text(format!("{accepted} / {} blocks accepted", run.count)),
+                    self.data_row(ui, t, "Blocks accepted", &accepted.to_string(), true);
+                    self.data_row(ui, t, "Hashes", &run.job.attempts().to_string(), true);
+                    self.data_row(
+                        ui,
+                        t,
+                        "Templates checked",
+                        &run.job.templates().to_string(),
+                        true,
+                    );
+                    self.data_row(
+                        ui,
+                        t,
+                        "Unselected solutions",
+                        &run.job.stale().to_string(),
+                        true,
+                    );
+                    self.data_row(
+                        ui,
+                        t,
+                        "Session time",
+                        &format!("{} s", run.started.elapsed().as_secs()),
+                        true,
                     );
                     if action(
                         ui,
@@ -497,37 +548,163 @@ impl Wallet {
         });
     }
 
-    fn start_mining(&mut self) {
-        let Ok(count) = self.mining_form.count.trim().parse::<u32>() else {
-            self.fail("mining-block-count");
-            return;
-        };
-        if !(1..=mining::MAX_BLOCKS).contains(&count) {
-            self.fail("mining-block-count");
-            return;
+    fn mining_hardware(&mut self, ui: &mut Ui, t: Theme) {
+        let settings = &mut self.mining_form.settings;
+        match settings.engine {
+            mining::Engine::Cpu => {
+                let available = thread::available_parallelism().map_or(1, |count| count.get());
+                ui.label(format!("{available} logical CPU threads available"));
+                ui.add(
+                    egui::Slider::new(&mut settings.threads, 1..=mining::cpu_threads())
+                        .text("Mining threads"),
+                );
+            }
+            mining::Engine::Gpu => match &self.mining_form.adapters {
+                None => {
+                    style::signal(ui, t, "Detecting compute adapters…", t.amber, 13.);
+                }
+                Some(adapters) if adapters.is_empty() => {
+                    style::signal(ui, t, "No compatible GPU found", t.red, 13.);
+                }
+                Some(adapters) => {
+                    let caption = settings
+                        .adapter
+                        .as_ref()
+                        .map_or_else(|| "Automatic".to_owned(), |adapter| adapter.get_info().name);
+                    egui::ComboBox::from_id_salt("mining-adapter")
+                        .selected_text(caption)
+                        .show_ui(ui, |ui| {
+                            if ui
+                                .selectable_label(settings.adapter.is_none(), "Automatic")
+                                .clicked()
+                            {
+                                settings.adapter = None;
+                            }
+                            for (index, adapter) in adapters.iter().enumerate() {
+                                let info = adapter.get_info();
+                                if ui
+                                    .selectable_label(
+                                        settings.adapter.as_ref() == Some(adapter),
+                                        format!(
+                                            "{} · {} ({:?})",
+                                            index + 1,
+                                            info.name,
+                                            info.backend
+                                        ),
+                                    )
+                                    .clicked()
+                                {
+                                    settings.adapter = Some(adapter.clone());
+                                }
+                            }
+                        });
+                }
+            },
         }
-        let job = Arc::new(mining::Job::default());
-        let (out, finished) = mpsc::sync_channel(1);
-        self.send(
-            "start-mining",
-            Command::Mine(
-                job.clone(),
-                self.mining_form.address.trim().into(),
-                count,
-                self.mining_form.engine,
-                out,
-            ),
+        ui.add(
+            egui::Slider::new(&mut settings.batch, 64..=mining::MAX_BATCH).text("Hashes per batch"),
         );
-        if self.busy == Some("start-mining") {
-            self.mining_form.candidate = Some(MiningRun {
-                job,
-                finished,
-                count,
-                started: Instant::now(),
-            });
+        ui.label("Smaller batches check for stops and fresh work more often.");
+        let mut pause = settings.pause.as_millis() as u32;
+        if ui
+            .add(egui::Slider::new(&mut pause, 0..=250).text("Pause after a batch (ms)"))
+            .changed()
+        {
+            settings.pause = Duration::from_millis(u64::from(pause));
+        }
+        let mut age = settings.refresh.as_secs();
+        if ui
+            .add(egui::Slider::new(&mut age, 1..=30).text("Refresh template after (s)"))
+            .changed()
+        {
+            settings.refresh = Duration::from_secs(age);
         }
     }
 
+    pub(super) fn mining_banner(&mut self, ui: &mut Ui, t: Theme) {
+        let Some(run) = &self.mining_form.candidate else {
+            return;
+        };
+        let rate = run.job.attempts() as f64 / run.started.elapsed().as_secs_f64().max(0.2);
+        let state = if run.job.stopping() {
+            "Stopping miner"
+        } else if run.job.waiting_for_time() {
+            "Waiting for a valid block time"
+        } else if run.job.templates() == 0 {
+            "Starting miner"
+        } else {
+            "Mining"
+        };
+        ui.horizontal_wrapped(|ui| {
+            style::signal(
+                ui,
+                t,
+                state,
+                if run.job.stopping() || run.job.waiting_for_time() {
+                    t.amber
+                } else {
+                    t.green
+                },
+                13.,
+            );
+            ui.label(format!("{} accepted · {rate:.0} H/s", run.job.completed()));
+            if !run.job.stopping() && ui.button("Stop").clicked() {
+                run.job.stop();
+            }
+        });
+    }
+
+    pub(super) fn mining_active(&self) -> bool {
+        self.mining_form.candidate.is_some()
+    }
+
+    fn start_mining(&mut self) {
+        let address = self.mining_form.address.trim().to_owned();
+        let settings = self.mining_form.settings.clone();
+        let job = Arc::new(mining::Job::default());
+        let worker_job = job.clone();
+        let (out, finished) = mpsc::sync_channel(1);
+        let (endpoint_tx, endpoint_rx) = mpsc::sync_channel::<Endpoint>(1);
+        let worker = thread::Builder::new()
+            .name("cairn-miner".into())
+            .spawn(move || {
+                while !worker_job.stopping() {
+                    match endpoint_rx.recv_timeout(Duration::from_millis(40)) {
+                        Ok(endpoint) => {
+                            let net = endpoint.network();
+                            let result = cairn_rust::wallet::decode_address(net, &address)
+                                .map_err(Into::into)
+                                .and_then(|_| {
+                                    worker_job.run_with(&endpoint, net, &address, None, &settings)
+                                })
+                                .map_err(|error| {
+                                    cairn_rust::wallet_client::public_error(&error.to_string())
+                                        .to_owned()
+                                });
+                            let _ = out.send(result);
+                            return;
+                        }
+                        Err(mpsc::RecvTimeoutError::Timeout) => {}
+                        Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                    }
+                }
+                let _ = out.send(Ok(()));
+            });
+        let Ok(worker) = worker else {
+            self.fail("mining-worker");
+            return;
+        };
+        let run = MiningRun {
+            job,
+            worker: Some(worker),
+            finished,
+            started: Instant::now(),
+        };
+        self.send("start-mining", Command::MiningEndpoint(endpoint_tx));
+        if self.busy == Some("start-mining") {
+            self.mining_form.candidate = Some(run);
+        }
+    }
     pub(super) fn operator_windows(&mut self, ctx: &egui::Context, t: Theme) {
         if let Some(form) = self.node_options.as_mut() {
             let starting = self.busy == Some("start-local-node");
@@ -917,6 +1094,7 @@ mod tests {
         let launch = config.launch();
         let ports = launch.run_with(Path::new(&cli))?;
         let endpoint = Endpoint::for_profile(&launch.directory, net)?;
+        let mut expected_height = 2;
         let result = (|| -> RunResult<()> {
             launch.save_settings(ports)?;
             let saved = NodeOptions::saved(&launch.name, launch.directory.clone(), "regtest")?;
@@ -935,6 +1113,54 @@ mod tests {
             assert_eq!(job.completed(), 2);
             assert!(job.attempts() >= 2);
             assert_eq!(phone.call("status", json!({}))?["height"], 2);
+            let continuous = Arc::new(mining::Job::default());
+            let read_until = Instant::now() + Duration::from_secs(20);
+            thread::scope(|scope| -> RunResult<()> {
+                let mine = scope.spawn(|| {
+                    continuous.run_with(
+                        &endpoint,
+                        net,
+                        &address,
+                        None,
+                        &mining::Settings {
+                            threads: mining::cpu_threads().min(2),
+                            batch: 256,
+                            pause: Duration::from_millis(4),
+                            ..mining::Settings::default()
+                        },
+                    )
+                });
+                let observers: Vec<_> = (0..4)
+                    .map(|_| {
+                        scope.spawn(|| {
+                            let mut work = 0;
+                            while continuous.completed() < 3 && Instant::now() < read_until {
+                                let next = continuous.attempts();
+                                assert!(next >= work);
+                                work = next;
+                                thread::sleep(Duration::from_millis(1));
+                            }
+                            let completed = continuous.completed();
+                            continuous.stop();
+                            completed
+                        })
+                    })
+                    .collect();
+                let observed = observers
+                    .into_iter()
+                    .all(|reader| reader.join().unwrap() >= 3);
+                mine.join().unwrap()?;
+                assert!(
+                    observed,
+                    "continuous session should exceed the prior bounded run"
+                );
+                assert_eq!(
+                    endpoint.call("status", json!({}))?["height"],
+                    2 + continuous.completed()
+                );
+                Ok(())
+            })?;
+            expected_height += continuous.completed();
             let mut workspace = cairn_rust::wallet_client::Workspace::open(&root, "regtest", true)?;
             let view = workspace.attach_local("Regtest lifecycle", &launch.directory)?;
             let id = view["nodes"][0]["id"].as_str().ok_or("node-selection")?;
@@ -956,7 +1182,7 @@ mod tests {
             None,
             cairn_rust::store::DEFAULT_DISK,
         )?;
-        assert_eq!(store.status()?["height"], 2);
+        assert_eq!(store.status()?["height"], expected_height);
         Ok(())
     }
 }

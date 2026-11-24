@@ -36,7 +36,11 @@ impl NewWallet {
 }
 
 fn suggested_path(root: &Path, network: &str) -> PathBuf {
-    let directory = root.join(network);
+    let directory = root.join(
+        Network::named(network)
+            .expect("supported network")
+            .storage_name(),
+    );
     let label = network_name(network);
     for number in 1..=100 {
         let stem = if number == 1 {
@@ -154,7 +158,11 @@ impl Cairn {
             return;
         }
         let net = Network::named(creation.network).expect("listed network");
-        let settings = self.root.join(creation.network);
+        let settings = self.root.join(
+            Network::named(creation.network)
+                .expect("supported network")
+                .storage_name(),
+        );
         let node = if creation.network == self.network {
             self.profile.path()
         } else {

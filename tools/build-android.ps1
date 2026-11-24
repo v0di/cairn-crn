@@ -23,6 +23,9 @@ New-Item -ItemType Directory -Force $staging | Out-Null
 $previous = $env:CARGO_ENCODED_RUSTFLAGS
 $previousLibraries = $env:CAIRN_ANDROID_LIBS
 $manifest = Join-Path $repo 'mobile/rust/Cargo.toml'
+$metadata = & $Cargo metadata --manifest-path $manifest --locked --offline --no-deps --format-version 1
+if ($LASTEXITCODE -ne 0) { throw 'Cannot locate the Android Cargo target directory' }
+$buildTarget = ($metadata | ConvertFrom-Json).target_directory
 $gradleArguments = @('--no-daemon','--max-workers=2')
 $cargoArguments = @('--manifest-path',$manifest,'--locked','--release')
 $fetchArguments = @('--manifest-path',$manifest,'--locked','--target','aarch64-linux-android','--target','x86_64-linux-android')
@@ -61,7 +64,7 @@ try {
         }
         $output = Join-Path $staging $abi
         New-Item -ItemType Directory -Force $output | Out-Null
-        Copy-Item -LiteralPath (Join-Path $repo "mobile/rust/target/$rustTarget/release/libcairn_mobile.so") -Destination $output
+        Copy-Item -LiteralPath (Join-Path $buildTarget "$rustTarget/release/libcairn_mobile.so") -Destination $output
     }
     if ($NativeOnly) { return }
     $env:CAIRN_ANDROID_LIBS = $staging

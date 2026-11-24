@@ -67,7 +67,7 @@ fn testnet_workspace_detects_a_late_start_shutdown_and_restart() -> RunResult<()
     let root = Directory::new()?;
     let net = Network::named("testnet")?;
     let mut ui = Workspace::open(&root.0, "testnet", true)?;
-    let profile = root.0.join("testnet/node-v2");
+    let profile = root.0.join("testnet-5m/node-v2");
     assert_eq!(
         ui.execute(json!({"op":"node-status"}), &[])?["problem"],
         "rpc-profile-not-running"
@@ -106,7 +106,7 @@ fn testnet_workspace_detects_a_late_start_shutdown_and_restart() -> RunResult<()
 fn selecting_an_offline_saved_node_keeps_the_working_connection() -> RunResult<()> {
     let root = Directory::new()?;
     let net = Network::named("testnet")?;
-    let first_path = root.0.join("testnet/node-v2");
+    let first_path = root.0.join("testnet-5m/node-v2");
     let other_path = root.0.join("another-node");
     let _first = LocalNode::start(&first_path, net)?;
     let second = LocalNode::start(&other_path, net)?;
@@ -136,7 +136,7 @@ fn selecting_an_offline_saved_node_keeps_the_working_connection() -> RunResult<(
 fn saving_local_profiles_preserves_selection_and_persists_stopped_nodes() -> RunResult<()> {
     let root = Directory::new()?;
     let net = Network::named("testnet")?;
-    let active = LocalNode::start(&root.0.join("testnet/node-v2"), net)?;
+    let active = LocalNode::start(&root.0.join("testnet-5m/node-v2"), net)?;
     let stopped = root.0.join("offline");
     drop(Store::open(&stopped, net, None, DEFAULT_DISK)?);
     let running = root.0.join("running");

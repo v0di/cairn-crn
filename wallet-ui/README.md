@@ -1,6 +1,6 @@
-# CAIRN Wallet 0.6.9 interface
+# CAIRN Wallet 0.7.0 interface
 
-The Wallet 0.6.9 package includes the Windows 0.6.9 wallet and the verified Android 0.6.8 build. An iOS build of this interface is outstanding.
+Windows wallet 0.7.0 and Android wallet 0.7.1 select the new five-minute Mainnet and Testnet. See the [network transition](../FIVE_MINUTE.md) for legacy wallets and nodes.
 
 ## Windows
 
@@ -17,7 +17,7 @@ To launch a node from a source build, place the matching `cairn-rust` executable
 
 The node process stays running when the wallet closes. **Stop** issues authenticated shutdown and waits for the database lease. **Remove** also waits before removing the entry. Chain files remain in their data folder. The default peer listener binds to loopback. Each desktop-created node starts a phone listener that prefers a local IPv4 address and port 39491. Advanced settings can specify a listener and advertised address. **Pair my phone** generates the QR for Android. Desktop wallet connections use local profiles.
 
-The **Mining** page uses the selected running local node. Choose CPU or GPU, supply a reward address for its network, and select up to 100 blocks per job. The page shows accepted blocks and average hash rate and lets you cancel. The miner obtains fresh work when a batch finds no solution or the node selects another chain.
+The **Mining** page uses the selected running local node. Choose CPU or GPU, supply a reward address for its network, and set the CPU worker count or GPU adapter, then configure batch size, pause, and template refresh time. Mining continues until stopped, node selection changes, or the app closes. The live strip on every page shows accepted blocks and hash rate. The Mining page also reports hashes, elapsed time, fetched templates and solutions that did not enter the selected chain. Stop waits for the current operation. A solution already submitted can still be accepted.
 
 ## Android
 

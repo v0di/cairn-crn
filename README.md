@@ -11,7 +11,7 @@ cargo build --release --locked
 cargo build --release --locked --manifest-path wallet-ui/desktop/Cargo.toml
 ```
 
-Use the Rust version in `rust-toolchain.toml`. In the Wallet 0.6.9 package, open `Windows/cairn-wallet-desktop.exe`. `Windows/cairn-rust.exe` provides the node, CLI wallet, and miner. On Windows the wallet uses the existing encrypted wallet workspace by default. Node administration uses a separate authenticated loopback service. [Wallet builds and packaging](wallet-ui/README.md)
+Use the Rust version in `rust-toolchain.toml`. In the Wallet 0.7.0 package, open `Windows/cairn-wallet-desktop.exe`. `Windows/cairn-rust.exe` provides the node, CLI wallet, and miner. On Windows the wallet uses the existing workspace. Mainnet and Testnet open the separate five-minute network namespaces. Node administration uses a separate authenticated loopback service. [Wallet builds and packaging](wallet-ui/README.md)
 
 Use **Wallets** to create, open, restore, or back up a wallet. The header opens the wallet picker and lock controls. **Overview** shows available, confirmed, pending, immature and reserved amounts beside the payment actions. Select an **Activity** entry for transaction details. **Settings** offers System, Light, and Dark appearances and an auto-lock delay. The initial delay is five minutes of inactivity.
 
@@ -28,12 +28,12 @@ See [Validation](VALIDATION_REPORT.md), [Economics](ECONOMICS.md), and the [rele
 From PowerShell 7 in the project directory, run the two-node Regtest demo. It mines, relays a payment, restores the receiver’s backup, checks the exact balance, and verifies both chains.
 
 ```powershell
-./tools/demo.ps1 -Exe dist/Cairn-Wallet-0.6.9/Windows/cairn-rust.exe
+./tools/demo.ps1 -Exe dist/Cairn-Wallet-0.7.0/Windows/cairn-rust.exe
 ```
 
 Add `-Nodes 5 -TransferRounds 24` for a longer loopback run with five isolated nodes. It reports peer relay and convergence poll times, sampled process memory, database growth, and the final restored balance.
 
-Set `$exe = (Resolve-Path 'dist/Cairn-Wallet-0.6.9/Windows/cairn-rust.exe').Path` in two PowerShell terminals. For a local build use `target/release/cairn-rust.exe`. Start a fresh isolated node.
+Set `$exe = (Resolve-Path 'dist/Cairn-Wallet-0.7.0/Windows/cairn-rust.exe').Path` in two PowerShell terminals. For a local build use `target/release/cairn-rust.exe`. Start a fresh isolated node.
 
 ```powershell
 & $exe node start --network regtest --dir var/rust-demo --bind 127.0.0.1 --port 39771 --rpc-port 39772 --allow-local
@@ -82,3 +82,11 @@ Run the Windows loopback peer-churn check with `./tools/test-peer-churn.ps1 -Exe
 See [Windows GNU build and packaging instructions](BUILD.md), [validation results](VALIDATION_REPORT.md) and the [source review](REVIEW.md) for the tested scope and platform limitations. Use isolated Regtest profiles for demonstrations and migration rehearsals.
 
 The [release checklist](RELEASE_CHECKLIST.md) tracks platform verification and public operation separately.
+
+## Installing the five-minute release
+
+The 0.7.0 Mainnet and Testnet use new chain identities. Read FIVE_MINUTE.md before switching a node or wallet with balances on a two-minute chain.
+
+On Windows, verify the distribution checksum, extract the Windows wallet package, and run .\Install-Cairn.ps1 from PowerShell. The per-user installer checks the package manifest and installs the wallet and CLI together under LocalAppData\Programs\Cairn. Open Cairn Wallet from the Start menu. The executable can also run directly from the Windows subfolder of the package.
+
+On x86-64 Linux, verify the archive checksum with sha256sum -c, extract the archive and run ./install.sh. It verifies the payload and installs the standalone node, miner and CLI to ~/.local/bin. Pass --prefix /absolute/path to use a different location. The Linux archive is a CLI distribution.

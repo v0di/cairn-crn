@@ -24,13 +24,7 @@ pub enum Command {
     RenameNode(String, String, String),
     UseNode(String, String),
     InspectNode(String, String),
-    Mine(
-        std::sync::Arc<crate::mining::Job>,
-        String,
-        u32,
-        crate::mining::Engine,
-        SyncSender<Result<(), String>>,
-    ),
+    MiningEndpoint(SyncSender<cairn_rust::rpc::Endpoint>),
 }
 
 pub struct Reply {
@@ -189,16 +183,9 @@ pub(super) fn perform(
             detail["lastPorts"] = serde_json::to_value(ports)?;
             Ok(detail)
         }),
-        Command::Mine(job, address, count, engine, done) => {
-            let endpoint = core.local_endpoint()?;
-            let net = endpoint.network();
-            cairn_rust::wallet::decode_address(net, &address)?;
-            thread::spawn(move || {
-                let outcome = job
-                    .run(&endpoint, net, &address, count, engine)
-                    .map_err(|error| wallet_client::public_error(&error.to_string()).to_owned());
-                let _ = done.send(outcome);
-            });
+        Command::MiningEndpoint(out) => {
+            out.try_send(core.local_endpoint()?)
+                .map_err(|_| "mining-stopped")?;
             Ok(json!({"started":true}))
         }
         Command::Existing(name, path, secret) => core.open_file(&name, &path, &secret),

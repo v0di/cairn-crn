@@ -23,17 +23,26 @@ pub struct Network {
     limit_bits: usize,
     pub maturity: u32,
     genesis_nonce: u64,
+    genesis_time: u64,
 }
 
 impl Network {
     pub fn named(name: &str) -> Result<Self> {
-        let (id, interval, half_life, initial_bits, limit_bits, maturity, genesis_nonce) =
-            match name {
-                "mainnet" => (1, 120, 172_800, 240, 244, 100, 24_991),
-                "testnet" => (2, 120, 172_800, 248, 252, 100, 897),
-                "regtest" => (3, 10, 60, 252, 255, 3, 21),
-                _ => return Err("network"),
-            };
+        let (
+            id,
+            interval,
+            half_life,
+            initial_bits,
+            limit_bits,
+            maturity,
+            genesis_nonce,
+            genesis_time,
+        ) = match name {
+            "mainnet" => (4, 300, 172_800, 240, 244, 100, 50_672, 1_795_478_400),
+            "testnet" => (5, 300, 172_800, 248, 252, 100, 133, 1_795_478_400),
+            "regtest" => (3, 10, 60, 252, 255, 3, 21, GENESIS_TIME),
+            _ => return Err("network"),
+        };
         Ok(Self {
             id,
             interval,
@@ -42,6 +51,7 @@ impl Network {
             limit_bits,
             maturity,
             genesis_nonce,
+            genesis_time,
         })
     }
 
@@ -52,7 +62,7 @@ impl Network {
             height: 0,
             parent: [0; 32],
             merkle: merkle(&[]),
-            time: GENESIS_TIME,
+            time: self.genesis_time,
             target: limited_target(max_target(self.initial_bits)),
             nonce: self.genesis_nonce,
         }
@@ -60,17 +70,26 @@ impl Network {
 
     pub fn name(self) -> &'static str {
         match self.id {
-            1 => "mainnet",
-            2 => "testnet",
+            4 => "mainnet",
+            5 => "testnet",
             _ => "regtest",
         }
     }
 
     pub fn address_prefix(self) -> &'static str {
         match self.id {
-            1 => "crn",
-            2 => "tcrn",
+            4 => "crn5",
+            5 => "tcrn5",
             _ => "rcrn",
+        }
+    }
+
+    /// The profile and invitation namespace isolates replacement chains.
+    pub fn storage_name(self) -> &'static str {
+        match self.id {
+            4 => "mainnet-5m",
+            5 => "testnet-5m",
+            _ => "regtest",
         }
     }
 
@@ -141,7 +160,8 @@ pub fn subsidy(height: u32) -> u64 {
 }
 
 pub fn asert(net: Network, height: u32, time: u64) -> Id {
-    let offset = i128::from(time) - i128::from(GENESIS_TIME) - net.interval * i128::from(height);
+    let offset =
+        i128::from(time) - i128::from(net.genesis_time) - net.interval * i128::from(height);
     let exp = offset * 65_536 / net.half_life;
     let shift = exp >> 16;
     let limit = max_target(net.limit_bits);
@@ -271,7 +291,7 @@ pub struct Scan {
 pub fn scan(header: &Header, limit: u32) -> Result<Scan> {
     require(limit > 0 && limit <= MAX_HASHES, "hash-budget")?;
     require(
-        (1..=3).contains(&header.network) && header.target != [0; 32],
+        (3..=5).contains(&header.network) && header.target != [0; 32],
         "block-identity",
     )?;
     let mut prefix = tagged(b"block");

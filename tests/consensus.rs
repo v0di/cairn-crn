@@ -10,11 +10,11 @@ fn published_genesis_commitments_and_canonical_bytes() {
     for (name, id) in [
         (
             "mainnet",
-            "0000bf2bdfb22079b98210c03a4f09df14a5cf43e2c00a88b2e1869cf53c46a6",
+            "00003ee44d5647d42587e5dca56a6c2da51656c6d019b8c2b6047203c92d5cff",
         ),
         (
             "testnet",
-            "00afc1a8f2108d8f4c79755431c1b6402eaba1fc3743d43641a5edcca760ac11",
+            "00909da5c90a06a5e672d3caf90bcdffee6b26baf949fdeb25841e3d27389f5b",
         ),
         (
             "regtest",
@@ -73,6 +73,34 @@ fn network_start_and_maximum_targets_imply_distinct_hash_budgets() {
         assert_eq!(
             work(&asert(net, 1, u64::MAX)).unwrap(),
             BigUint::from(easiest)
+        );
+    }
+}
+
+#[test]
+fn new_chains_follow_the_five_minute_asert_schedule() {
+    for (name, old_id, port) in [("mainnet", 1, 49_371), ("testnet", 2, 59_371)] {
+        let net = Network::named(name).unwrap();
+        let genesis = net.genesis();
+        let scheduled = genesis.time + 300 * 600;
+        assert_ne!(net.id, old_id);
+        assert_eq!(net.port(), port);
+        assert_eq!(asert(net, 600, scheduled), genesis.target);
+        assert!(asert(net, 600, genesis.time + 120 * 600) < genesis.target);
+        let work_at_schedule = work(&genesis.target).unwrap();
+        let work_when_ahead = work(&asert(net, 600, scheduled - 172_800)).unwrap();
+        assert_eq!(work_when_ahead, &work_at_schedule * 2u8);
+        let mut template = genesis.clone();
+        template.nonce = 0;
+        assert!(
+            scan(&template, genesis.nonce as u32)
+                .unwrap()
+                .solution
+                .is_none()
+        );
+        assert_eq!(
+            scan(&template, genesis.nonce as u32 + 1).unwrap().solution,
+            Some((genesis.nonce, block_id(&genesis)))
         );
     }
 }

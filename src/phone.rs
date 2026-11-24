@@ -142,7 +142,7 @@ fn decode_invitation(encoded: &str, net: Network) -> RunResult<(Invitation, Host
     }
     let raw = Zeroizing::new(URL_SAFE_NO_PAD.decode(encoded)?);
     let invitation: Invitation = serde_json::from_slice(&raw)?;
-    if invitation.network != net.name() {
+    if invitation.network != net.storage_name() {
         return Err("phone-invitation-network".into());
     }
     let now = crate::now();
@@ -205,7 +205,7 @@ impl Pairing {
             certificate: URL_SAFE_NO_PAD.encode(self.cert.as_ref()),
             code: hex::encode(*code),
             expires: crate::now().saturating_add(INVITE_SECONDS),
-            network: self.net.name().to_owned(),
+            network: self.net.storage_name().to_owned(),
         })?);
         Ok(format!(
             "{PREFIX}{}",
@@ -545,7 +545,7 @@ impl PhoneClient {
             address: self.address(),
             certificate: URL_SAFE_NO_PAD.encode(&self.certificate),
             expires: self.expires,
-            network: self.net.name().to_owned(),
+            network: self.net.storage_name().to_owned(),
             token: token.to_string(),
         })?);
         crate::store::replace_private(path, &bytes)
@@ -554,7 +554,7 @@ impl PhoneClient {
     pub(crate) fn open(path: &std::path::Path, net: Network) -> RunResult<Self> {
         let bytes = Zeroizing::new(rpc::bounded(path, 4096)?);
         let saved: SavedConnection = serde_json::from_slice(&bytes)?;
-        if saved.network != net.name()
+        if saved.network != net.storage_name()
             || saved.expires <= crate::now()
             || saved.expires.saturating_sub(crate::now()) > SESSION_SECONDS + 30
         {

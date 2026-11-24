@@ -88,6 +88,7 @@ struct Wallet {
     receive_qr: Option<egui::TextureHandle>,
     node_options: Option<NodeOptions>,
     mining_form: MiningForm,
+    closing_for_mining: bool,
     operator_dialog: Option<OperatorDialog>,
     notice: Option<(Instant, String, bool)>,
     idle_minutes: u64,
@@ -159,6 +160,7 @@ impl Wallet {
             receive_qr: None,
             node_options: None,
             mining_form: MiningForm::default(),
+            closing_for_mining: false,
             operator_dialog: None,
             notice: None,
             idle_minutes: 5,
@@ -1291,6 +1293,19 @@ impl eframe::App for Wallet {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.process(&ctx);
+        if ctx.input(|i| i.viewport().close_requested()) && self.mining_active() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.closing_for_mining = true;
+            self.cancel_mining();
+        }
+        if self.closing_for_mining {
+            if self.mining_active() {
+                ctx.request_repaint_after(Duration::from_millis(80));
+            } else {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                self.closing_for_mining = false;
+            }
+        }
         let theme = Theme::new(match self.appearance.as_str() {
             "dark" => true,
             "light" => false,
@@ -1320,6 +1335,15 @@ impl eframe::App for Wallet {
                         .inner_margin(Margin::symmetric(if compact { 16 } else { 28 }, 10)),
                 )
                 .show(ui, |ui| self.header(ui, theme, compact_header));
+            if self.mining_active() {
+                egui::Panel::top("mining session")
+                    .frame(
+                        egui::Frame::new()
+                            .fill(theme.paper)
+                            .inner_margin(Margin::symmetric(16, 5)),
+                    )
+                    .show(ui, |ui| self.mining_banner(ui, theme));
+            }
         }
         egui::CentralPanel::no_frame().show(ui, |ui| {
             egui::ScrollArea::vertical()
@@ -1352,6 +1376,10 @@ impl eframe::App for Wallet {
 
 fn public_error(code: &str) -> &str {
     match code {
+        "mining-worker" => "The mining worker stopped unexpectedly.",
+        "mining-gpu-unavailable" => "This GPU could not mine. Choose another GPU or CPU.",
+        "mining-settings" => "Review the mining settings and try again.",
+        "mining-stopped" => "Mining was stopped.",
         "local-pairing-required" | "phone-listener-disabled" => {
             "Launch or select a local node with phone pairing enabled."
         }

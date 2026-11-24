@@ -4,7 +4,8 @@ use std::{
         atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
         mpsc,
     },
-    time::Duration,
+    thread,
+    time::{Duration, Instant},
 };
 
 use cairn_rust::{
@@ -17,7 +18,8 @@ use cairn_rust::{
 };
 use serde_json::json;
 
-const BATCH: u32 = 16_384;
+pub(super) const MAX_BATCH: u32 = 16_384;
+const MAX_THREADS: usize = 64;
 const GROUP: u32 = 64;
 const DOMAIN: &[u8; 14] = b"CAIRN/1/block\0";
 const WORK_WORDS: usize = 43;
@@ -40,10 +42,40 @@ impl Engine {
     }
 }
 
+pub(super) fn cpu_threads() -> usize {
+    thread::available_parallelism().map_or(1, |count| count.get().min(MAX_THREADS))
+}
+
+#[derive(Clone)]
+pub(super) struct Settings {
+    pub engine: Engine,
+    pub threads: usize,
+    pub adapter: Option<wgpu::Adapter>,
+    pub batch: u32,
+    pub pause: Duration,
+    pub refresh: Duration,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            engine: Engine::Cpu,
+            threads: 1,
+            adapter: None,
+            batch: MAX_BATCH,
+            pause: Duration::ZERO,
+            refresh: Duration::from_secs(3),
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Job {
     stopped: AtomicBool,
+    waiting: AtomicBool,
     completed: AtomicU32,
+    templates: AtomicU64,
+    stale: AtomicU64,
     attempts: AtomicU64,
 }
 
@@ -60,10 +92,15 @@ impl Job {
         self.completed.load(Ordering::Relaxed)
     }
 
+    pub(super) fn waiting_for_time(&self) -> bool {
+        self.waiting.load(Ordering::Relaxed)
+    }
+
     pub(super) fn attempts(&self) -> u64 {
         self.attempts.load(Ordering::Relaxed)
     }
 
+    #[allow(dead_code)] // Also used by the compatibility desktop client.
     pub(super) fn run(
         &self,
         endpoint: &Endpoint,
@@ -75,55 +112,113 @@ impl Job {
         if !(1..=MAX_BLOCKS).contains(&count) {
             return Err("Mining accepts between 1 and 100 blocks per job.".into());
         }
+        let settings = Settings {
+            engine,
+            ..Settings::default()
+        };
+        self.run_with(endpoint, net, address, Some(count), &settings)
+    }
+
+    pub(super) fn templates(&self) -> u64 {
+        self.templates.load(Ordering::Relaxed)
+    }
+
+    pub(super) fn stale(&self) -> u64 {
+        self.stale.load(Ordering::Relaxed)
+    }
+
+    pub(super) fn run_with(
+        &self,
+        endpoint: &Endpoint,
+        net: Network,
+        address: &str,
+        count: Option<u32>,
+        settings: &Settings,
+    ) -> RunResult<()> {
+        if !(1..=cpu_threads()).contains(&settings.threads)
+            || !(64..=MAX_BATCH).contains(&settings.batch)
+            || settings.pause > Duration::from_millis(250)
+            || !(Duration::from_secs(1)..=Duration::from_secs(30)).contains(&settings.refresh)
+        {
+            return Err("mining-settings".into());
+        }
         if self.stopping() {
             return Ok(());
         }
-        let gpu = match engine {
+        let gpu = match settings.engine {
             Engine::Cpu => None,
-            Engine::Gpu => Some(GpuScanner::new()?),
+            Engine::Gpu => Some(GpuScanner::new(settings.adapter.as_ref())?),
         };
-        while self.completed() < count && !self.stopping() {
-            let template = endpoint.call("template", json!({"address":address}))?;
+        while count.is_none_or(|limit| self.completed() < limit) && !self.stopping() {
+            let template = match endpoint.call("template", json!({"address":address})) {
+                Ok(template) => template,
+                Err(error) if error.to_string() == "future" => {
+                    self.waiting.store(true, Ordering::Relaxed);
+                    self.pause(Duration::from_secs(1));
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
+            self.waiting.store(false, Ordering::Relaxed);
+            self.templates.fetch_add(1, Ordering::Relaxed);
             let mut raw = wire::from_hex(&template, "raw", MAX_BLOCK)?;
             let mut header = Header::decode(raw.get(..HEADER_BYTES).ok_or("template-header")?)?;
             if header.network != net.id || header.time > now().saturating_add(120) {
                 return Err("The node returned a template for a different network or time.".into());
             }
-            if !self.solve(&mut header, gpu.as_ref())? || self.stopping() {
+            if !self.solve(&mut header, gpu.as_ref(), settings)? || self.stopping() {
                 continue;
             }
             raw[..HEADER_BYTES].copy_from_slice(&header.encode());
             let reply = endpoint.call("submit-block", json!({"raw":hex::encode(raw)}))?;
-            if reply["selected"] != true {
+            if reply["selected"] != true || reply["new"] != true {
                 // A peer can advance the tip while this job hashes a candidate.
+                self.stale.fetch_add(1, Ordering::Relaxed);
                 continue;
             }
             debug_assert!(self.attempts() > 0);
-            self.completed.fetch_add(1, Ordering::Relaxed);
+            let _ = self
+                .completed
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+                    Some(n.saturating_add(1))
+                });
         }
         Ok(())
     }
 
-    fn solve(&self, header: &mut Header, gpu: Option<&GpuScanner>) -> RunResult<bool> {
+    fn pause(&self, duration: Duration) {
+        let started = Instant::now();
+        while !self.stopping() && started.elapsed() < duration {
+            thread::sleep(
+                duration
+                    .saturating_sub(started.elapsed())
+                    .min(Duration::from_millis(20)),
+            );
+        }
+    }
+
+    fn solve(
+        &self,
+        header: &mut Header,
+        gpu: Option<&GpuScanner>,
+        settings: &Settings,
+    ) -> RunResult<bool> {
         let mut remaining = MAX_HASHES;
-        while remaining > 0 {
+        let started = Instant::now();
+        while remaining > 0 && started.elapsed() < settings.refresh {
             if self.stopping() {
                 return Ok(false);
             }
-            let count = batch_size(header.nonce, remaining);
+            let count = batch_size(header.nonce, settings.batch.min(remaining));
             let nonce = match gpu {
                 Some(gpu) => {
                     let nonce = gpu.find(header, count)?;
                     self.attempts.fetch_add(u64::from(count), Ordering::Relaxed);
                     nonce
                 }
-                None => {
-                    let result = scan(header, count)?;
-                    self.attempts
-                        .fetch_add(u64::from(result.attempts), Ordering::Relaxed);
-                    result.solution.map(|(nonce, _)| nonce)
-                }
+                None => self.cpu_batch(header, count, settings.threads)?,
             };
+            self.pause(settings.pause);
             if let Some(nonce) = nonce {
                 header.nonce = nonce;
                 return Ok(true);
@@ -137,12 +232,66 @@ impl Job {
         // Request a fresh template with a fresh coinbase commitment.
         Ok(false)
     }
+
+    fn cpu_batch(&self, header: &Header, count: u32, threads: usize) -> RunResult<Option<u64>> {
+        let chunk = count.div_ceil(threads as u32);
+        thread::scope(|scope| {
+            let mut workers = Vec::new();
+            let mut best = None;
+            for offset in (0..count).step_by(chunk as usize) {
+                let mut candidate = header.clone();
+                candidate.nonce += u64::from(offset);
+                let length = chunk.min(count - offset);
+                let find = move || -> RunResult<Option<u64>> {
+                    if self.stopping() {
+                        return Ok(None);
+                    }
+                    let result = scan(&candidate, length)?;
+                    self.attempts
+                        .fetch_add(u64::from(result.attempts), Ordering::Relaxed);
+                    Ok(result.solution.map(|(nonce, _)| nonce))
+                };
+                if threads == 1 {
+                    return find();
+                }
+                workers.push(thread::Builder::new().spawn_scoped(scope, find)?);
+            }
+            for worker in workers {
+                if let Some(nonce) = worker.join().map_err(|_| "mining-worker")?? {
+                    best = Some(best.map_or(nonce, |other: u64| other.min(nonce)));
+                }
+            }
+            Ok(best)
+        })
+    }
 }
 
 fn batch_size(nonce: u64, remaining: u32) -> u32 {
     (u64::MAX - nonce)
         .saturating_add(1)
-        .min(u64::from(BATCH.min(remaining))) as u32
+        .min(u64::from(MAX_BATCH.min(remaining))) as u32
+}
+
+pub(super) fn gpu_adapters() -> Vec<wgpu::Adapter> {
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    let mut adapters = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::PRIMARY));
+    adapters.retain(|adapter| {
+        matches!(
+            adapter.get_info().device_type,
+            wgpu::DeviceType::DiscreteGpu
+                | wgpu::DeviceType::IntegratedGpu
+                | wgpu::DeviceType::VirtualGpu
+        ) && adapter
+            .get_downlevel_capabilities()
+            .flags
+            .contains(wgpu::DownlevelFlags::COMPUTE_SHADERS)
+    });
+    adapters.sort_by_key(|adapter| match adapter.get_info().device_type {
+        wgpu::DeviceType::DiscreteGpu => 0,
+        wgpu::DeviceType::IntegratedGpu => 1,
+        _ => 2,
+    });
+    adapters
 }
 
 struct GpuScanner {
@@ -159,27 +308,10 @@ struct GpuScanner {
 }
 
 impl GpuScanner {
-    fn new() -> RunResult<Self> {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-        let mut adapters = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::PRIMARY));
-        adapters.sort_by_key(|adapter| match adapter.get_info().device_type {
-            wgpu::DeviceType::DiscreteGpu => 0,
-            wgpu::DeviceType::IntegratedGpu => 1,
-            wgpu::DeviceType::VirtualGpu => 2,
-            _ => 3,
-        });
+    fn new(selected: Option<&wgpu::Adapter>) -> RunResult<Self> {
+        let adapters = selected.map_or_else(gpu_adapters, |adapter| vec![adapter.clone()]);
         for adapter in adapters {
-            if matches!(
-                adapter.get_info().device_type,
-                wgpu::DeviceType::DiscreteGpu
-                    | wgpu::DeviceType::IntegratedGpu
-                    | wgpu::DeviceType::VirtualGpu
-            ) && adapter
-                .get_downlevel_capabilities()
-                .flags
-                .contains(wgpu::DownlevelFlags::COMPUTE_SHADERS)
-                && let Ok(scanner) = Self::open(&adapter)
-            {
+            if let Ok(scanner) = Self::open(&adapter) {
                 let vector = Network::named("mainnet")?.genesis();
                 if scanner
                     .find(&vector, 1)
@@ -189,7 +321,7 @@ impl GpuScanner {
                 }
             }
         }
-        Err("No GPU passed Cairn’s compute check. Select CPU or install a compatible graphics driver.".into())
+        Err("mining-gpu-unavailable".into())
     }
 
     fn open(adapter: &wgpu::Adapter) -> RunResult<Self> {
@@ -363,21 +495,21 @@ mod tests {
         assert!(checked_nonce(&header, 1, 1).is_err());
         assert_eq!(checked_nonce(&header, 1, u32::MAX)?, None);
         header.nonce = u64::MAX - 1;
-        assert_eq!(batch_size(header.nonce, BATCH), 2);
+        assert_eq!(batch_size(header.nonce, MAX_BATCH), 2);
         assert!(checked_nonce(&header, 3, 2).is_err());
         let input = work_bytes(&header, 2);
         assert_eq!(&input[160..168], &[255, 255, 255, 255, 254, 255, 255, 255]);
         assert_eq!(&input[168..], &2u32.to_le_bytes());
         let job = Job::default();
         job.stop();
-        assert!(!job.solve(&mut header, None)?);
+        assert!(!job.solve(&mut header, None, &Settings::default())?);
         Ok(())
     }
 
     #[test]
     #[ignore = "requires a physical graphics device with compute support"]
     fn gpu_matches_cpu_across_networks_and_nonce_boundaries() -> RunResult<()> {
-        let gpu = GpuScanner::new()?;
+        let gpu = GpuScanner::new(None)?;
         for name in ["mainnet", "testnet", "regtest"] {
             let mut header = Network::named(name)?.genesis();
             for start in [
@@ -403,17 +535,18 @@ mod tests {
                 let start = Instant::now();
                 for index in 0..samples {
                     let mut next = header.clone();
-                    next.nonce = u64::from(index * BATCH);
+                    next.nonce = u64::from(index * MAX_BATCH);
                     assert_eq!(scan_batch(&next)?, None);
                 }
                 Ok(start.elapsed().as_micros())
             };
-        let cpu = measurement(&|header| Ok(scan(header, BATCH)?.solution.map(|(nonce, _)| nonce)))?;
-        let accelerated = measurement(&|header| gpu.find(header, BATCH))?;
+        let cpu =
+            measurement(&|header| Ok(scan(header, MAX_BATCH)?.solution.map(|(nonce, _)| nonce)))?;
+        let accelerated = measurement(&|header| gpu.find(header, MAX_BATCH))?;
         println!(
             "adapter={} hashes={} cpu_us={cpu} gpu_us={accelerated}",
             gpu.name,
-            samples * BATCH
+            samples * MAX_BATCH
         );
         Ok(())
     }

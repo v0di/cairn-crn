@@ -399,7 +399,11 @@ impl Cairn {
         self.invite = None;
     }
     fn wallet_settings(&self) -> PathBuf {
-        self.root.join(self.network)
+        self.root.join(
+            Network::named(self.network)
+                .expect("supported network")
+                .storage_name(),
+        )
     }
     fn paths(&self) -> (Network, PathBuf, PathBuf) {
         (
@@ -2029,7 +2033,9 @@ mod tests {
         let mut app = Cairn::new(directory.clone());
         let mut creation = NewWallet::new(&directory, "testnet");
         let path = creation.path.path();
-        assert!(path.starts_with(directory.join("testnet")));
+        assert!(
+            path.starts_with(directory.join(Network::named("testnet").unwrap().storage_name()))
+        );
         creation.password = Zeroizing::new("disposable-testnet-wallet".into());
         creation.confirmation = Zeroizing::new("different confirmation".into());
         app.creation = Some(creation);
@@ -2050,7 +2056,7 @@ mod tests {
         }
         assert!(app.creation.is_none(), "{:?}", app.notice);
         assert_eq!(app.network, "testnet");
-        assert_eq!(app.profile.path(), directory.join("testnet/node-v2"));
+        assert_eq!(app.profile.path(), directory.join("testnet-5m/node-v2"));
         assert_eq!(app.saved_wallets.as_slice(), std::slice::from_ref(&path));
         let testnet = Network::named("testnet")?;
         let key = wallet::unlock(&path, testnet, b"disposable-testnet-wallet")?;

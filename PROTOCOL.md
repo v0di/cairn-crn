@@ -1,14 +1,14 @@
-# Cairn protocol 1 (frozen 2026-11-14)
+# Cairn protocol 1 encoding and consensus
 
 Normative integers are unsigned big endian, except the explicitly signed intermediate ASERT exponent. No floats. All parsers reject trailing bytes, unsupported versions, invalid enum tags and declared limits before allocation. SHA-256 is the single SHA-256 digest. `H(tag,data)` is SHA256(ASCII(`CAIRN/1/` + tag + NUL) || data). Hash bytes are displayed in their stored order, no reversal.
 
 ## Networks and economics
 
-Network numbers: mainnet=1, testnet=2, regtest=3, encoded u32. Addresses prefixes `crn`, `tcrn`, `rcrn`; P2P ports 19371/29371/39371; RPC ports 19372/29372/39372; default directories `.cairn/mainnet`, `.cairn/testnet`, `.cairn/regtest`. Magic ASCII `CRN1` plus handshake identity prevents mixing. Node database and wallets bind network. Genesis time 1794614400, height 0, no transactions, zero parent, Merkle empty commitment. Genesis nonce is the first valid u64 from zero; reproducible generator commits results. Genesis grants no coins. Genesis work participates in all forks equally.
+[Active network IDs, address prefixes, ports, storage namespaces and genesis commitments](FIVE_MINUTE.md) distinguish the five-minute chains from legacy history. Network IDs are encoded as u32. Magic ASCII `CRN1` plus handshake identity prevents mixing. Node databases and wallets bind network. Genesis has height 0, no transactions, zero parent, and the Merkle empty commitment. Genesis nonce is the first valid u64 from zero; reproducible generator commits results. Genesis grants no coins. Genesis work participates in all forks equally.
 
 1 CRN = 100000000 grains. Subsidy at height h>=1 is `(5000000000 >> floor((h-1)/210000))` grains until shift >=33, then zero; genesis subsidy zero. All networks use identical emission. Exact maximum issuance is 210000 * sum(5000000000 >> k, k=0..32) = 2099999997690000 grains (20999999.97690000 CRN). A block may claim less, never more; fees are input sum minus output sum. Underclaims are destroyed. Fees alone incentivise mining after termination; sufficiency is unknown. Monetary cap is also the maximum per-transaction input/output sum. Normal zero-valued outputs are prohibited. A zero-valued coinbase output is allowed, commits its key but creates no UTXO, permitting empty blocks after subsidy termination. No privileged issuance.
 
-Coinbase maturity: main/test=100 blocks, regtest=3, measured spendHeight-createdHeight >= maturity. Block interval main/test=120s, regtest=10s. ASERT half-life main/test=172800s, regtest=60s. Initial targets: main=2^240-1, test=2^248-1, reg=2^252-1. Maximum targets main=2^244-1, test=2^252-1, reg=2^255-1. Minimum target=1. All PoW is real on all networks; regtest never bypasses validation.
+Coinbase maturity: main/test=100 blocks, regtest=3, measured spendHeight-createdHeight >= maturity. Block interval main/test=300s, regtest=10s. ASERT half-life main/test=172800s, regtest=60s. Initial targets: main=2^240-1, test=2^248-1, reg=2^252-1. Maximum targets main=2^244-1, test=2^252-1, reg=2^255-1. Minimum target=1. All PoW is real on all networks; regtest never bypasses validation.
 
 ## Transaction binary encoding
 

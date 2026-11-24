@@ -179,3 +179,9 @@ Windows packaging and native startup passed. Android 0.5.0 installed in place wi
 
 - **Rename** on each Network card edits the saved label for that node. Renaming works for running and stopped nodes independently of the wallet’s selected network.
 - The Windows wallet shortcut points to the verified 0.6.9 release in the Desktop Git checkout. The package includes the verified Android 0.6.8 APK and bundle.
+
+## Wallet 0.7.0 continuous mining and block cadence
+
+- Rule changes and independent genesis commitments are specified in FIVE_MINUTE.md. ECONOMICS.md derives the effect of the five-minute schedule on issuance, maturity, capacity, and fees.
+- The primary desktop miner owns and joins its worker. It reports mining throughout the app and applies real CPU thread count, GPU adapter, hash-batch budget, pause and template-refresh settings. Core and app builds, release smoke tests, and physical-device availability are tracked separately.
+- Build and test output is retained under var/mining-070. Two-minute profiles are separate from the replacement chains. Do not delete unknown or running profiles or any wallet files.

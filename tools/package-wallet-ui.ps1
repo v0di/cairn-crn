@@ -77,10 +77,12 @@ Copy-Item -LiteralPath (Join-Path $rustDocuments 'licenses'),(Join-Path $rustDoc
 if ($SourceRevision) {
     $SourceRevision | Set-Content -LiteralPath (Join-Path $stage 'SOURCE-REVISION') -Encoding utf8NoBOM
 }
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'install-wallet-windows.ps1') -Destination (Join-Path $stage 'Install-Cairn.ps1')
 @'
 CAIRN Wallet
 
-Windows: open Windows/cairn-wallet-desktop.exe. Windows/cairn-rust.exe is the node and wallet CLI.
+Windows: run Install-Cairn.ps1 from the extracted package to install for the current user.
+For portable use, open Windows/cairn-wallet-desktop.exe. Windows/cairn-rust.exe is the node and wallet CLI.
 Android: the debug APK is for testing. Updating an existing installation requires its original signing certificate.
 The release AAB needs an authorized Play signing workflow before upload.
 Inventory lists the resolved dependencies. Third-Party contains the Rust dependency and toolchain notices.
