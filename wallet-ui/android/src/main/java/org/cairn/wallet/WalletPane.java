@@ -26,7 +26,7 @@ import java.util.function.Consumer;
 import org.json.JSONObject;
 
 final class WalletPane {
-    enum Screen { HOME, REVIEW, LOCKED, ACTIVITY, WALLETS, NETWORK, SETTINGS, SEND, AUTHORIZE, RESULT, RECEIVE, SCANNER, SETUP, TRANSACTION }
+    enum Screen { HOME, REVIEW, LOCKED, ACTIVITY, WALLETS, NETWORK, SETTINGS, SEND, AUTHORIZE, RESULT, RECEIVE, SCANNER, PAIR_NODE, SETUP, TRANSACTION }
     record Entry(String type,String date,String grains,String status,boolean received,boolean coinbase,String txid) {}
     record Account(String name,String network,String node,String chain,String contact,String connection,
                    String available,String confirmed,String pending,String immature,String reserved,String freshness,
@@ -36,6 +36,7 @@ final class WalletPane {
     interface Input {
         void action(String operation);
         void unlock(EditText entry);
+        default boolean pairingScanner(){return false;}
         default void mount(Screen page,WalletPane pane,LinearLayout body){}
     }
     private final Activity activity;
@@ -74,7 +75,13 @@ final class WalletPane {
         content=ui.column();
         content.setPadding(ui.dp(14),ui.dp(11),ui.dp(14),ui.dp(12));
         scroll.addView(content,new ScrollView.LayoutParams(-1,-2));
-        if(tab) tabs(screen);
+        tabs(switch(screen){
+            case PAIR_NODE->Screen.NETWORK;
+            case SCANNER->input.pairingScanner()?Screen.NETWORK:Screen.HOME;
+            case TRANSACTION->Screen.ACTIVITY;
+            case SETTINGS,NETWORK,WALLETS,ACTIVITY->screen;
+            default->Screen.HOME;
+        });
         switch(screen){
             case HOME->home();
             case REVIEW->review();
@@ -158,14 +165,16 @@ final class WalletPane {
         return switch(screen){
             case REVIEW->"Review payment";case NETWORK->"Network";case SEND->"Send CRN";case AUTHORIZE->"Authorize payment";
             case RESULT->"Payment status";case RECEIVE->"Receive CRN";case SCANNER->"Scan QR code";
-            case SETUP->"Set up your wallet";case TRANSACTION->"Transaction details";default->"CAIRN Wallet";
+            case PAIR_NODE->"Pair node";case SETUP->"Set up your wallet";case TRANSACTION->"Transaction details";default->"CAIRN Wallet";
         };
     }
 
     private void topBar(Screen screen){
         var bar=ui.row();bar.setPadding(ui.dp(14),ui.dp(5),ui.dp(19),ui.dp(6));
         bar.setBackgroundColor(ui.p.paper());
-        bar.addView(ui.iconButton(BACK,"Go back",()->input.action("back")),new LinearLayout.LayoutParams(ui.dp(44),ui.dp(44)));
+        if(screen!=Screen.NETWORK&&screen!=Screen.SETUP){
+            bar.addView(ui.iconButton(BACK,"Go back",()->input.action("back")),new LinearLayout.LayoutParams(ui.dp(48),ui.dp(48)));
+        }
         var name=ui.label(title(screen),18,ui.p.text(),true);name.setPadding(ui.dp(11),0,0,0);ui.expand(bar,name);
         if(screen!=Screen.SETUP)bar.addView(networkStatus());
         ui.add(root,bar,0);ui.rule(root,0);
@@ -175,13 +184,14 @@ final class WalletPane {
         ui.rule(root,0);
         var bar=ui.row();bar.setPadding(ui.dp(7),ui.dp(5),ui.dp(7),ui.dp(5));bar.setBackgroundColor(ui.p.paper());
         record Item(Screen screen,String label,Ink.Glyph icon){}
-        for(var item:List.of(new Item(Screen.HOME,"Home",GRID),new Item(Screen.ACTIVITY,"Activity",LIST),new Item(Screen.WALLETS,"Wallets",WALLET),new Item(Screen.SETTINGS,"Settings",GEAR))){
+        for(var item:List.of(new Item(Screen.HOME,"Home",GRID),new Item(Screen.ACTIVITY,"Activity",LIST),new Item(Screen.WALLETS,"Wallets",WALLET),new Item(Screen.NETWORK,"Network",NETWORK),new Item(Screen.SETTINGS,"Settings",GEAR))){
             var tab=ui.column();tab.setGravity(Gravity.CENTER);tab.setMinimumHeight(ui.dp(52));
             int state=item.screen==selected?ui.p.teal():ui.p.quiet();
             tab.addView(ui.icon(item.icon,state),new LinearLayout.LayoutParams(ui.dp(21),ui.dp(21)));
-            var label=ui.label(item.label,11,state,item.screen==selected);label.setGravity(Gravity.CENTER);ui.add(tab,label,4);
+            var label=ui.label(item.label,11,state,item.screen==selected);label.setGravity(Gravity.CENTER);label.setSingleLine(true);label.setEllipsize(TextUtils.TruncateAt.END);ui.add(tab,label,4);
+            tab.setSelected(item.screen==selected);
             ui.clickable(tab,item.label,item.screen==selected?ui.p.selected():ui.p.paper(),0,()->input.action(item.screen.name()));
-            var slot=new LinearLayout.LayoutParams(0,-2,1);slot.setMarginStart(ui.dp(3));slot.setMarginEnd(ui.dp(3));
+            var slot=new LinearLayout.LayoutParams(0,-2,1);slot.setMarginStart(ui.dp(2));slot.setMarginEnd(ui.dp(2));
             bar.addView(tab,slot);
         }
         ui.add(root,bar,0);

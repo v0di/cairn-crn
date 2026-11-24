@@ -187,3 +187,9 @@ Windows packaging and native startup passed. Android 0.5.0 installed in place wi
 - Build and test output is retained under var/mining-070. Two-minute profiles are separate from the replacement chains. Do not delete unknown or running profiles or any wallet files.
 
 - Windows 0.7.0 and Linux x86-64 CLI installers are in dist with SHA-256 checksums. The Desktop shortcut opens the verified Windows build. Android 0.7.1 fixes the startup crash seen on the Samsung and passed two monitored cold launches after installation.
+
+## Android 0.7.2 pairing and navigation
+
+- Android was updated in place to 0.7.2. The bottom bar provides Home, Activity, Wallets, Network, and Settings across wallet, network, and detail screens. The back control uses the Phosphor Fill left caret.
+- Pair by QR opens a separate review with the node address and detected chain. The invitation stays out of editable fields. Paste invitation has the same review. A different chain requires explicit confirmation. Actual pairing still enforces the selected network, pinned TLS identity and invitation expiry.
+- Windows 0.7.0 remains the desktop package. Android artifacts and checksums are in dist/Cairn-Android-0.7.2. The phone and current listener shared a subnet. The local listener responded on the host, but the phone timed out. The Windows elevation request was canceled and no firewall rule was added.

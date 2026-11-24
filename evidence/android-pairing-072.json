@@ -1,0 +1,21 @@
+{
+  "androidVersion": "0.7.2",
+  "androidApi": 35,
+  "apkSha256": "cb7cc8754a72c6df38757caeb7834936409cd6b8e841004b13f152c4c173cdd8",
+  "bundleSha256": "90d2a9d5c34859e4460c1123a701616be8830455fc0567409419ee8fdd2ba67f",
+  "coldStartsPassed": 2,
+  "foregroundSeconds": 8,
+  "tabs": [
+    "Home",
+    "Activity",
+    "Wallets",
+    "Network",
+    "Settings"
+  ],
+  "networkNavigationPassed": true,
+  "rustPairingTestsPassed": 7,
+  "phoneAndListenerSameSubnet": true,
+  "hostReachedWalletListener": true,
+  "phoneTcpTimedOut": true,
+  "firewallChanged": false
+}

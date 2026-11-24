@@ -219,9 +219,14 @@ impl MobileWallet {
                     json!({"envelope":STANDARD.encode(wallet::encrypted_backup(&self.file,self.net)?)}),
                 )
             }
-            "inspect-invitation" => {
+            "inspect-invitation" | "preview-invitation" => {
                 wire::fields(&value, &["op", "invitation"])?;
-                let preview = phone::inspect(wire::text(&value, "invitation")?, self.net)?;
+                let invitation = wire::text(&value, "invitation")?;
+                let preview = if operation == "preview-invitation" {
+                    phone::inspect_any(invitation)?
+                } else {
+                    phone::inspect(invitation, self.net)?
+                };
                 Ok(
                     json!({"address":preview.address,"network":preview.network,"fingerprint":preview.fingerprint,"expires":preview.expires}),
                 )

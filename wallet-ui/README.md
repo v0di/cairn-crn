@@ -1,6 +1,6 @@
 # CAIRN Wallet 0.7.0 interface
 
-Windows wallet 0.7.0 and Android wallet 0.7.1 select the new five-minute Mainnet and Testnet. See the [network transition](../FIVE_MINUTE.md) for legacy wallets and nodes.
+Windows wallet 0.7.0 and Android wallet 0.7.2 select the new five-minute Mainnet and Testnet. See the [network transition](../FIVE_MINUTE.md) for legacy wallets and nodes.
 
 ## Windows
 

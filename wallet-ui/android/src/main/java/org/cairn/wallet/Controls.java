@@ -27,6 +27,7 @@ final class Controls {
             case SETUP->setup(ui,pane,body);
             case WALLETS->wallets(ui,pane,body);
             case NETWORK->network(ui,pane,body);
+            case PAIR_NODE->pairingReview(ui,pane,body);
             case SEND->send(ui,pane,body);
             case AUTHORIZE->authorize(ui,pane,body);
             case RESULT->result(ui,body);
@@ -117,7 +118,7 @@ final class Controls {
         button(ui,summary,"Change network",null,false,()->owner.action("network-picker"));
         String state=owner.node.optString("state");
         String issue=owner.node.optString("problem");
-        if(state.equals("unconfigured"))description(ui,summary,"Pair with a node on "+owner.networkTitle()+" using its wallet invitation.");
+        if(state.equals("unconfigured"))description(ui,summary,"Open Pair my phone on the desktop node to get its QR code.");
         if(state.equals("disconnected")&&!issue.isEmpty())description(ui,summary,WalletActivity.message(issue));
         if(owner.needsLocalNetworkPermission()){
             button(ui,summary,"Allow local network access",NETWORK,false,()->owner.allowLocalNetwork(()->owner.requestStatus(true)));
@@ -136,16 +137,37 @@ final class Controls {
         }
         var panel=box(ui,body,"Pair a node");
         button(ui,panel,"Pair by QR",SCAN,true,()->owner.startScan(true));
-        field(ui,panel,"Node name",owner.nodeName,InputType.TYPE_CLASS_TEXT,value->owner.nodeName=value);
-        field(ui,panel,"Pairing invitation",owner.invitation,InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_MULTI_LINE,value->owner.invitation=value);
-        button(ui,panel,"Review node",ARROW,false,owner::reviewNode);
-        if(owner.inspectedCode.equals(owner.invitation.trim()) && owner.inspected.has("fingerprint")){
-            ui.rule(panel,10);ui.add(panel,ui.label("Review node",16,ui.p.text(),true),8);
-            pane.pair(panel,"Network",owner.inspected.optString("network"),false);
-            description(ui,panel,"Endpoint");ui.add(panel,ui.identifier(owner.inspected.optString("address")),6);
-            description(ui,panel,"Identity fingerprint");ui.add(panel,ui.identifier(owner.inspected.optString("fingerprint")),6);
-            button(ui,panel,"Pair node",NETWORK,true,owner::pairNode);
+        button(ui,panel,"Paste invitation",null,false,owner::pastePairing);
+    }
+
+    private void pairingReview(Ink ui,WalletPane pane,LinearLayout body){
+        var panel=box(ui,body,"Node details");
+        if(!owner.inspected.has("fingerprint")){
+            if(owner.busy)description(ui,panel,"Checking invitation…");
+            else button(ui,panel,"Scan another QR",SCAN,true,()->owner.startScan(true));
+            return;
         }
+        String network=owner.inspected.optString("network");
+        String title=WalletActivity.networkTitle(network);
+        String address=owner.inspected.optString("address");
+        pane.pair(panel,"Network",title,false);
+        description(ui,panel,"Node address");
+        ui.add(panel,ui.identifier(address),5);
+        if(address.startsWith("127.")||address.startsWith("localhost:")||address.startsWith("[::1]:")){
+            ui.add(panel,ui.signal("This address requires USB forwarding. For Wi-Fi, use a QR with the computer's LAN address.",ui.p.amber(),13),8);
+        }
+        field(ui,panel,"Node name (optional)",owner.nodeName,InputType.TYPE_CLASS_TEXT,value->owner.nodeName=value);
+        var identity=ui.identifier(owner.inspected.optString("fingerprint"));
+        identity.setVisibility(View.GONE);
+        ui.add(panel,ui.button("Identity fingerprint",null,false,()->
+            identity.setVisibility(identity.getVisibility()==View.VISIBLE?View.GONE:View.VISIBLE)),8);
+        ui.add(panel,identity,6);
+        if(owner.busy){description(ui,panel,"Connecting…");return;}
+        if(owner.needsLocalNetworkPermission()&&!owner.problem.isEmpty()){
+            button(ui,panel,"Allow local network access",NETWORK,false,()->owner.allowLocalNetwork(owner::pairNode));
+            button(ui,panel,"Open Android app settings",GEAR,false,owner::openAppSettings);
+        }
+        button(ui,panel,network.equals(owner.network)?"Pair node":"Switch to "+title+" and pair",NETWORK,true,owner::pairNode);
     }
 
     private void send(Ink ui,WalletPane pane,LinearLayout body){
@@ -217,9 +239,14 @@ final class Controls {
         var torch=ui.button("Toggle torch",null,false,owner::torch);torch.setVisibility(View.GONE);ui.add(panel,torch,8);
         button(ui,panel,"Enable camera",SCAN,false,owner::askCamera);
         button(ui,panel,"Open QR image",SCAN,false,owner::chooseImage);
-        field(ui,panel,"Decoded value",owner.scanned,InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_MULTI_LINE,value->owner.scanned=value);
-        button(ui,panel,owner.pairingScan?"Review node":"Use recipient",ARROW,true,()->owner.acceptCode(owner.scanned.trim()));
-        owner.camera(camera,torch);
+        if(owner.pairingScan){
+            description(ui,panel,"Point the camera at the QR shown by your desktop node.");
+            button(ui,panel,"Paste invitation",null,false,owner::pastePairing);
+        }else{
+            field(ui,panel,"Recipient address",owner.scanned,InputType.TYPE_CLASS_TEXT,value->owner.scanned=value);
+            button(ui,panel,"Use recipient",ARROW,true,()->owner.acceptCode(owner.scanned.trim()));
+        }
+        if(!owner.busy)owner.camera(camera,torch);
     }
 
     private void settings(Ink ui,LinearLayout body){

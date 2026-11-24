@@ -60,7 +60,8 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
     private long fileContext;
     private ImagePick imagePick;
     private String recipientAfterUnlock="";
-    private Runnable localNetworkRetry;
+    private Runnable localNetworkRetry,localNetworkResume;
+    private record PairingChoice(String code,JSONObject preview,String name) {}
     private long localNetworkScope;
 
     private record ImagePick(long scope,boolean pairing,boolean needsUnlock) {}
@@ -68,7 +69,7 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
     JSONObject profile=new JSONObject(),node=new JSONObject(),view=new JSONObject(),review=new JSONObject();
     JSONObject outcome=new JSONObject(),inspected=new JSONObject(),selected=new JSONObject();
     WalletPane.Screen screen=SETUP;
-    String network="testnet",problem="",setupMode="",walletName="",imported="",nodeName="",invitation="",inspectedCode="";
+    String network="testnet",problem="",setupMode="",walletName="",imported="",nodeName="",invitation="";
     String recipient="",amount="",scanned="",query="";
     boolean busy,hidden,loadingProfile,storageFailed,pairingScan;
     int historyMode;
@@ -89,8 +90,10 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
         localNetworkAccess=registerForActivityResult(new ActivityResultContracts.RequestPermission(),granted->{
             Runnable retry=localNetworkRetry;
             localNetworkRetry=null;
-            if(stale(localNetworkScope)||!foreground)return;
-            if(granted){if(retry!=null)retry.run();}
+            if(stale(localNetworkScope))return;
+            if(granted){
+                if(retry!=null){if(foreground)retry.run();else localNetworkResume=retry;}
+            }
             else{problem=message("android-local-permission");render();}
         });
         getOnBackPressedDispatcher().addCallback(this,new OnBackPressedCallback(true){
@@ -101,6 +104,9 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
 
     @Override protected void onResume(){
         super.onResume();foreground=true;
+        Runnable resume=localNetworkResume;
+        localNetworkResume=null;
+        if(resume!=null&&!stale(localNetworkScope))resume.run();
         if(!isLocked() && profile.optBoolean("hasWallet"))requestStatus(false);
         cycle.removeCallbacks(refreshTimer);cycle.postDelayed(refreshTimer,7000);
     }
@@ -138,7 +144,9 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
         return bytes;
     }
 
-    void openNetwork(String next) {
+    void openNetwork(String next){openNetwork(next,null);}
+
+    private void openNetwork(String next,PairingChoice pending) {
         long scope=++version;
         closeDialog();stopCamera();wipePrivate();
         profile=new JSONObject();node=new JSONObject();network=next;screen=SETUP;
@@ -152,6 +160,10 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
                 runOnUiThread(()->{
                     if(stale(scope))return;
                     busy=false;loadingProfile=false;adopt(loaded);
+                    if(pending!=null&&foreground){
+                        invitation=pending.code();inspected=pending.preview();nodeName=pending.name();
+                        screen=PAIR_NODE;pairNode();
+                    }
                 });
             }catch(Exception error){runOnUiThread(()->{if(!stale(scope)){loadingProfile=false;storageFailed=true;failure(error);}});}
         });
@@ -249,8 +261,8 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
 
     private void wipePrivate(){
         view=new JSONObject();review=new JSONObject();outcome=new JSONObject();selected=new JSONObject();
-        inspected=new JSONObject();inspectedCode="";invitation="";scanned="";recipient="";amount="";query="";
-        imagePick=null;recipientAfterUnlock="";localNetworkRetry=null;
+        inspected=new JSONObject();invitation="";scanned="";recipient="";amount="";query="";
+        imagePick=null;recipientAfterUnlock="";localNetworkRetry=null;localNetworkResume=null;
         setupMode="";imported="";walletName="";feedback="";refreshed=false;requestingRefresh=false;
     }
 
@@ -266,6 +278,16 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
     void navigate(WalletPane.Screen next){
         if(busy)return;
         problem="";
+        if((next==HOME||next==ACTIVITY)&&isLocked())next=profile.optBoolean("hasWallet")?LOCKED:SETUP;
+        if((next==HOME||next==ACTIVITY||next==WALLETS||next==NETWORK||next==SETTINGS)&&next!=screen){
+            invitation="";inspected=new JSONObject();
+            if(screen==REVIEW||screen==AUTHORIZE){
+                final var destination=next;
+                review=new JSONObject();
+                call(ignored->{screen=destination;if(screen==HOME||screen==NETWORK)requestStatus(false);},"cancel");
+                return;
+            }
+        }
         if(next==SEND){
             if(!profile.isNull("uncertain")){
                 outcome=new JSONObject();
@@ -283,7 +305,7 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
     private void back(){
         switch(screen){
             case REVIEW->navigate(SEND);case AUTHORIZE->navigate(REVIEW);case TRANSACTION->navigate(ACTIVITY);
-            case SCANNER->navigate(pairingScan?NETWORK:SEND);default->navigate(isLocked()?(profile.optBoolean("hasWallet")?LOCKED:SETUP):HOME);
+            case SCANNER->navigate(pairingScan?NETWORK:SEND);case PAIR_NODE->navigate(NETWORK);default->navigate(isLocked()?(profile.optBoolean("hasWallet")?LOCKED:SETUP):HOME);
         }
     }
 
@@ -453,20 +475,42 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
         },operation,"id",row.optString("id"));
     }
 
-    void reviewNode(){
-        inspected=new JSONObject();inspectedCode=invitation.trim();
-        call(next->{inspected=next;screen=NETWORK;},"inspect-invitation","invitation",inspectedCode);
+    private void reviewNode(String code){
+        if(busy)return;
+        inspected=new JSONObject();nodeName="";
+        if(code.length()>2400){
+            invitation="";screen=PAIR_NODE;problem=message("phone-invitation-size");render();return;
+        }
+        invitation=code.trim();
+        screen=PAIR_NODE;
+        call(next->{inspected=next;},"preview-invitation","invitation",invitation);
     }
+
+    void pastePairing(){
+        if(busy)return;
+        var clip=getSystemService(ClipboardManager.class).getPrimaryClip();
+        if(clip==null||clip.getItemCount()==0||clip.getItemAt(0).getText()==null){
+            problem="Copy a pairing invitation from Cairn, then tap Paste invitation.";render();return;
+        }
+        reviewNode(clip.getItemAt(0).getText().toString());
+    }
+
     void pairNode(){
-        if(inspectedCode.isEmpty()||!inspectedCode.equals(invitation.trim())||!inspected.has("fingerprint"))return;
+        if(busy||invitation.isEmpty()||!inspected.has("fingerprint"))return;
         if(needsLocalNetworkPermission()&&localEndpoint(inspected.optString("address"))){
             allowLocalNetwork(this::pairNode);
             return;
         }
         String name=nodeName.trim().isEmpty()?"Paired node":nodeName.trim();
+        String target=inspected.optString("network");
+        if(!target.equals(network)){
+            getPreferences(MODE_PRIVATE).edit().putString("network",target).apply();
+            openNetwork(target,new PairingChoice(invitation,inspected,name));
+            return;
+        }
         call(next->{
             adoptNode(next);confirm("Node paired");
-        },"pair-node","name",name,"invitation",inspectedCode);
+        },"pair-node","name",name,"invitation",invitation);
     }
 
     private void adoptNode(JSONObject next){
@@ -500,6 +544,13 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
     }
 
     void startScan(boolean nodeMode){pairingScan=nodeMode;scanned="";navigate(SCANNER);if(checkSelfPermission(Manifest.permission.CAMERA)!=PackageManager.PERMISSION_GRANTED)askCamera();}
+    @Override public boolean pairingScanner(){return pairingScan;}
+
+    void openAppSettings(){
+        startActivity(new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            Uri.fromParts("package",getPackageName(),null)));
+    }
+
     void askCamera(){cameraAccess.launch(Manifest.permission.CAMERA);}
     void chooseImage(){
         if(busy||screen!=SCANNER)return;
@@ -543,8 +594,7 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
     void torch(){if(camera!=null)camera.toggleTorch();}
     void acceptCode(String value){
         if(busy||value.isBlank())return;
-        scanned=value;
-        if(pairingScan){invitation=value;reviewNode();}
+        if(pairingScan)reviewNode(value);
         else call(next->{recipient=next.optString("address");review=new JSONObject();screen=SEND;},"validate-address","address",value);
     }
 
@@ -606,7 +656,9 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
             case "wallet-file-missing"->"Choose the wallet’s encrypted file or restore a backup.";
             case "wallet-size"->"Choose an encrypted Cairn wallet file smaller than 4 KiB.";
             case "wallet-backup-write"->"The backup couldn’t be saved. Choose a writable destination and try again.";
-            case "phone-connect","rpc-connect","rpc-timeout"->"The node didn’t answer. Check its endpoint and try again.";
+            case "phone-connect","rpc-connect","rpc-timeout"->"Cairn could not reach the node. Check that it is running and Windows allows its wallet port on your Wi-Fi.";
+            case "phone-invitation-version","phone-invitation-size"->"Use a fresh Cairn node pairing QR from the desktop app.";
+            case "phone-invitation-unsupported-network"->"This invitation uses a retired or unsupported network. Open the current desktop app and create a fresh invitation.";
             case "rpc-profile-not-running"->"Start the node, then select Reconnect.";
             case "android-local-permission"->"Allow local network access to connect to your Wi-Fi node. You can also grant it in Android Settings.";
             case "phone-invitation-expired-or-clock"->"The invitation expired. Request a fresh code from the node.";
@@ -629,7 +681,8 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
     void theme(String next){
         getPreferences(MODE_PRIVATE).edit().putString("appearance",next).apply();getDelegate().setLocalNightMode(themeMode(next));render();
     }
-    String networkTitle(){return switch(network){case "mainnet"->"Mainnet";case "regtest"->"Regtest";default->"Testnet";};}
+    String networkTitle(){return networkTitle(network);}
+    static String networkTitle(String network){return switch(network){case "mainnet"->"Mainnet";case "regtest"->"Regtest";default->"Testnet";};}
     String funds(){return number(view.optJSONObject("balance"),"spendable");}
     private static String number(JSONObject data,String key){return data==null?"":data.optString(key);}
     private static String elapsed(long time){

@@ -119,6 +119,20 @@ fn testnet_wallet_pairs_and_reconnects_with_an_explicit_testnet_invitation() -> 
             .to_string(),
         "phone-invitation-network"
     );
+    let preview = mainnet.execute(
+        json!({"op":"preview-invitation","invitation":invitation}),
+        &[],
+    )?;
+    assert_eq!(preview["network"], "testnet");
+    assert!(
+        preview["fingerprint"]
+            .as_str()
+            .is_some_and(|value| value.len() == 64)
+    );
+    assert_eq!(
+        mainnet.execute(json!({"op":"workspace"}), &[])?["nodes"],
+        json!([])
+    );
     client.execute(request, &[])?;
     drop(client);
     let mut reopened = Workspace::open(&directory, "testnet", false)?;

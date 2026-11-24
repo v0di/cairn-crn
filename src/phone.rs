@@ -158,6 +158,17 @@ fn decode_invitation(encoded: &str, net: Network) -> RunResult<(Invitation, Host
     Ok((invitation, endpoint, certificate))
 }
 
+/// Discover the network for a review screen without making a network request.
+pub fn inspect_any(encoded: &str) -> RunResult<InvitePreview> {
+    for name in ["mainnet", "testnet", "regtest"] {
+        match inspect(encoded, Network::named(name)?) {
+            Err(error) if error.to_string() == "phone-invitation-network" => {}
+            result => return result,
+        }
+    }
+    Err("phone-invitation-unsupported-network".into())
+}
+
 pub fn inspect(encoded: &str, net: Network) -> RunResult<InvitePreview> {
     let (invite, host, certificate) = decode_invitation(encoded, net)?;
     Ok(InvitePreview {

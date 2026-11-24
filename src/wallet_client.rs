@@ -792,8 +792,8 @@ impl Workspace {
                 }
                 Ok(json!({"entries":self.notices}))
             }
-            "wallet-view" | "history" | "inspect-invitation" | "validate-address" | "cancel"
-            | "intents" => {
+            "wallet-view" | "history" | "inspect-invitation" | "preview-invitation"
+            | "validate-address" | "cancel" | "intents" => {
                 let response = self.forward(&request, password)?;
                 if matches!(operation, "wallet-view" | "history") {
                     self.latest_contact = Some(now());
