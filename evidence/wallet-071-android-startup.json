@@ -1,0 +1,9 @@
+{
+  "version": "0.7.1",
+  "package": "org.cairn.wallet.rustdev",
+  "apkSha256": "23a1b1916b444b0f941b6b62bc0c7768fd866a3a6a1df02c2ecb6476e6f8443a",
+  "inPlaceUpdate": true,
+  "coldStartsVerified": 2,
+  "foregroundAfterSecondsEach": 8,
+  "startupRegressionFixed": true
+}

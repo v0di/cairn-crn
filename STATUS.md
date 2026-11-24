@@ -185,3 +185,5 @@ Windows packaging and native startup passed. Android 0.5.0 installed in place wi
 - Rule changes and independent genesis commitments are specified in FIVE_MINUTE.md. ECONOMICS.md derives the effect of the five-minute schedule on issuance, maturity, capacity, and fees.
 - The primary desktop miner owns and joins its worker. It reports mining throughout the app and applies real CPU thread count, GPU adapter, hash-batch budget, pause and template-refresh settings. Core and app builds, release smoke tests, and physical-device availability are tracked separately.
 - Build and test output is retained under var/mining-070. Two-minute profiles are separate from the replacement chains. Do not delete unknown or running profiles or any wallet files.
+
+- Windows 0.7.0 and Linux x86-64 CLI installers are in dist with SHA-256 checksums. The Desktop shortcut opens the verified Windows build. Android 0.7.1 fixes the startup crash seen on the Samsung and passed two monitored cold launches after installation.
