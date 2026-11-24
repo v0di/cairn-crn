@@ -11,11 +11,11 @@ cargo build --release --locked
 cargo build --release --locked --manifest-path wallet-ui/desktop/Cargo.toml
 ```
 
-Use the Rust version in `rust-toolchain.toml`. In the Wallet 0.6.7 package, open `Windows/cairn-wallet-desktop.exe`. `Windows/cairn-rust.exe` provides the node, CLI wallet, and miner. On Windows the wallet uses the existing encrypted wallet workspace by default. Node administration uses a separate authenticated loopback service. [Wallet builds and packaging](wallet-ui/README.md)
+Use the Rust version in `rust-toolchain.toml`. In the Wallet 0.6.9 package, open `Windows/cairn-wallet-desktop.exe`. `Windows/cairn-rust.exe` provides the node, CLI wallet, and miner. On Windows the wallet uses the existing encrypted wallet workspace by default. Node administration uses a separate authenticated loopback service. [Wallet builds and packaging](wallet-ui/README.md)
 
 Use **Wallets** to create, open, restore, or back up a wallet. The header opens the wallet picker and lock controls. **Overview** shows available, confirmed, pending, immature and reserved amounts beside the payment actions. Select an **Activity** entry for transaction details. **Settings** offers System, Light, and Dark appearances and an auto-lock delay. The initial delay is five minutes of inactivity.
 
-In **Network**, create a node in a folder you choose, or save a running or stopped node with **Choose local profile**. Saved nodes show their network, state, and database size. Click a card for details. Starting a node leaves the wallet network and selection alone. **Use this node** connects to a running node and opens the wallet context for its chain. **Settings → Wallet network** switches the wallet when no node is running. **Stop** and **Remove** wait for the node to release the database. Removing a saved node preserves its data folder. Every node started by the desktop app can show a phone invitation under **Pair my phone**. [Node setup and Android pairing](wallet-ui/README.md)
+In **Network**, create a node in a folder you choose, or save a running or stopped node with **Choose local profile**. Saved nodes show their network, state, and database size. Click a card for details or use **Rename** to change its saved name. Starting a node leaves the wallet network and selection alone. **Use this node** connects to a running node and opens the wallet context for its chain. **Settings → Wallet network** switches the wallet when no node is running. **Stop** and **Remove** wait for the node to release the database. Removing a saved node preserves its data folder. Every node started by the desktop app can show a phone invitation under **Pair my phone**. [Node setup and Android pairing](wallet-ui/README.md)
 
 The **Mining** page shows node readiness and gives you CPU or GPU selection, reward address, job size, hash rate, progress, and cancellation. GPU work is verified on the CPU before submission.
 
@@ -28,12 +28,12 @@ See [Validation](VALIDATION_REPORT.md), [Economics](ECONOMICS.md), and the [rele
 From PowerShell 7 in the project directory, run the two-node Regtest demo. It mines, relays a payment, restores the receiver’s backup, checks the exact balance, and verifies both chains.
 
 ```powershell
-./tools/demo.ps1 -Exe dist/Cairn-Wallet-0.6.7/Windows/cairn-rust.exe
+./tools/demo.ps1 -Exe dist/Cairn-Wallet-0.6.9/Windows/cairn-rust.exe
 ```
 
 Add `-Nodes 5 -TransferRounds 24` for a longer loopback run with five isolated nodes. It reports peer relay and convergence poll times, sampled process memory, database growth, and the final restored balance.
 
-Set `$exe = (Resolve-Path 'dist/Cairn-Wallet-0.6.7/Windows/cairn-rust.exe').Path` in two PowerShell terminals. For a local build use `target/release/cairn-rust.exe`. Start a fresh isolated node.
+Set `$exe = (Resolve-Path 'dist/Cairn-Wallet-0.6.9/Windows/cairn-rust.exe').Path` in two PowerShell terminals. For a local build use `target/release/cairn-rust.exe`. Start a fresh isolated node.
 
 ```powershell
 & $exe node start --network regtest --dir var/rust-demo --bind 127.0.0.1 --port 39771 --rpc-port 39772 --allow-local

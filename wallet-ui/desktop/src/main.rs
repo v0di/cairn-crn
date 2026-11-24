@@ -105,6 +105,7 @@ struct Wallet {
     saved_nodes: Value,
     node_page: usize,
     node_detail: Option<Value>,
+    node_rename: Option<routes::NodeRename>,
     reviewed: Value,
     page: Page,
     hidden: bool,
@@ -175,6 +176,7 @@ impl Wallet {
             saved_nodes: Value::Null,
             node_page: 0,
             node_detail: None,
+            node_rename: None,
             reviewed: Value::Null,
             page: Page::Overview,
             hidden: false,
@@ -240,6 +242,7 @@ impl Wallet {
         self.receive_qr = None;
         self.reset_operator();
         self.node_detail = None;
+        self.node_rename = None;
         self.close_pairing();
         self.profile["address"] = Value::Null;
         self.profile["uncertain"] = Value::Null;
@@ -1375,6 +1378,9 @@ fn public_error(code: &str) -> &str {
         }
         "node-launch-timeout" => "Startup timed out. Check the node settings and try again.",
         "auto-lock-save" => "The auto-lock preference could not be saved.",
+        "name-length-or-character" => {
+            "Enter a name up to 48 characters without control characters."
+        }
         "node-profile-format" => "Cairn could not read the selected node’s chain database.",
         "node-profile-busy" => "The node is changing state. Try choosing its folder again shortly.",
         "node-profile-missing" => {

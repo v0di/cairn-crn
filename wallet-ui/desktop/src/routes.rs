@@ -1,6 +1,13 @@
 use super::*;
 use std::path::Path;
 
+pub(super) struct NodeRename {
+    id: String,
+    network: String,
+    name: String,
+    focus: bool,
+}
+
 #[derive(Default)]
 pub(super) struct Forms {
     wallet_mode: Option<Setup>,
@@ -171,6 +178,17 @@ impl Wallet {
                 });
             }
             "inspect-local-node" => self.node_detail = Some(value),
+            "rename-local-node" => {
+                if value["network"] == self.network
+                    && let Some(nodes) = self.profile["nodes"].as_array_mut()
+                    && let Some(node) = nodes.iter_mut().find(|row| row["id"] == value["id"])
+                {
+                    node["name"] = value["name"].clone();
+                }
+                self.saved_nodes = value["savedCatalog"].clone();
+                self.node_rename = None;
+                self.feedback("Node renamed");
+            }
             "use-node" | "remove-node" => {
                 let network = str_field(&value, "network");
                 let switched = !network.is_empty() && network != self.network;
@@ -228,7 +246,7 @@ impl Wallet {
         placeholder: &str,
         text: &mut String,
         multi: bool,
-    ) {
+    ) -> egui::Response {
         ui.label(heading(label, 13., t.ink));
         if multi {
             ui.add(
@@ -238,14 +256,14 @@ impl Wallet {
                     .hint_text(placeholder)
                     .align(egui::Align2::CENTER_CENTER)
                     .font(FontId::monospace(13.)),
-            );
+            )
         } else {
             ui.add_sized(
                 vec2(ui.available_width(), 39.),
                 egui::TextEdit::singleline(text)
                     .hint_text(placeholder)
                     .align(egui::Align2::CENTER_CENTER),
-            );
+            )
         }
     }
 
@@ -764,6 +782,15 @@ impl Wallet {
                             Command::ConfigureNode(id.into(), name.into(), network.into()),
                         );
                     }
+                    if action(ui, t, "Rename", None, false, vec2(80., 35.)).clicked() {
+                        self.error.clear();
+                        self.node_rename = Some(NodeRename {
+                            id: id.into(),
+                            network: network.into(),
+                            name: name.into(),
+                            focus: true,
+                        });
+                    }
                     if action(ui, t, "Remove", None, false, vec2(80., 35.)).clicked() {
                         self.operator_dialog = Some(OperatorDialog {
                             id: id.into(),
@@ -792,6 +819,58 @@ impl Wallet {
             "busy" => ("Profile busy", t.amber, Icon::NetworkOff),
             "unknown" => ("Status unavailable", t.amber, Icon::NetworkOff),
             _ => ("Checking status", t.quiet, Icon::NetworkOff),
+        }
+    }
+
+    pub(super) fn node_rename_dialog(&mut self, ctx: &egui::Context, t: Theme) {
+        let Some(rename) = &mut self.node_rename else {
+            return;
+        };
+        let available = self.busy.is_none();
+        let dialog = style::dialog(ctx, t, "rename-saved-node", 390., |ui| {
+            ui.label(heading("Rename node", 21., t.ink));
+            ui.label(RichText::new(network_name(&rename.network)).color(t.quiet));
+            let field = ui
+                .add_enabled_ui(available, |ui| {
+                    Self::edit(ui, t, "Node name", "Enter a name", &mut rename.name, false)
+                })
+                .inner;
+            if available && std::mem::take(&mut rename.focus) {
+                field.request_focus();
+            }
+            if !self.error.is_empty() {
+                style::signal(ui, t, public_error(&self.error), t.red, 13.);
+            }
+            ui.horizontal_wrapped(|ui| {
+                let save = ui
+                    .add_enabled_ui(available && !rename.name.trim().is_empty(), |ui| {
+                        action(ui, t, "Save name", None, true, vec2(103., 36.))
+                    })
+                    .inner;
+                let cancel = ui
+                    .add_enabled_ui(available, |ui| {
+                        action(ui, t, "Cancel", None, false, vec2(85., 36.))
+                    })
+                    .inner;
+                let enter =
+                    field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
+                (
+                    save.clicked() || (save.enabled() && enter),
+                    cancel.clicked(),
+                )
+            })
+            .inner
+        });
+        if available && dialog.inner.0 {
+            let job = Command::RenameNode(
+                rename.id.clone(),
+                rename.network.clone(),
+                rename.name.clone(),
+            );
+            self.send("rename-local-node", job);
+        } else if available && (dialog.inner.1 || dialog.should_close()) {
+            self.error.clear();
+            self.node_rename = None;
         }
     }
 

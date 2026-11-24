@@ -338,6 +338,22 @@ impl Workspace {
         self.wallet_info()
     }
 
+    /// Update the saved label without contacting the node or changing selection.
+    pub fn rename_node(&mut self, id: &str, name: &str) -> RunResult<String> {
+        let name = label(name)?;
+        let mut updated = self.index.clone();
+        let row = updated
+            .nodes
+            .iter_mut()
+            .find(|node| node.id == id)
+            .ok_or("node-selection")?;
+        if row.name != name {
+            row.name = name.clone();
+            self.commit(updated)?;
+        }
+        Ok(name)
+    }
+
     pub fn local_endpoint(&self) -> RunResult<Endpoint> {
         let node = self
             .active_node()
@@ -651,12 +667,17 @@ impl Workspace {
                 let parsed = phone::inspect(code, self.net)?;
                 Ok(json!({"invitation":code,"expires":parsed.expires}))
             }
-            "use-node" | "remove-node" | "rename-node" => {
+            "rename-node" => {
+                wire::fields(&request, &["op", "id", "name"])?;
+                self.rename_node(wire::text(&request, "id")?, wire::text(&request, "name")?)?;
+                self.wallet_info()
+            }
+            "use-node" | "remove-node" => {
                 let id = wire::text(&request, "id")?;
                 let mut updated = self.index.clone();
                 let row = updated
                     .nodes
-                    .iter_mut()
+                    .iter()
                     .find(|n| n.id == id)
                     .ok_or("node-selection")?;
                 let mut connection = None;
@@ -664,10 +685,6 @@ impl Workspace {
                 let mut removed_pairing = false;
                 let mut _lease = None;
                 match operation {
-                    "rename-node" => {
-                        wire::fields(&request, &["op", "id", "name"])?;
-                        row.name = label(wire::text(&request, "name")?)?;
-                    }
                     "remove-node" => {
                         wire::fields(&request, &["op", "id"])?;
                         if let Some(path) = &row.local {

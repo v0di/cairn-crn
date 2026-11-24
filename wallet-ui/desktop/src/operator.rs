@@ -873,6 +873,21 @@ mod tests {
                 assert!(nodes.iter().any(|node| node["network"] == network
                     && node["id"] == id
                     && node["active"] == true));
+                let label = format!("Renamed {network}");
+                let renamed = model::perform(
+                    &root,
+                    &mut active,
+                    Command::RenameNode(id.into(), network.into(), label.clone()),
+                )?;
+                assert_eq!(renamed["name"], label);
+                let catalog = renamed["savedCatalog"]["nodes"]
+                    .as_array()
+                    .ok_or("catalog-missing")?;
+                assert!(catalog.iter().all(|node| node["state"] == "running"));
+                assert!(catalog.iter().any(|node| node["network"] == network
+                    && node["id"] == id
+                    && node["name"] == label
+                    && node["active"] == true));
             }
             Ok(())
         })();

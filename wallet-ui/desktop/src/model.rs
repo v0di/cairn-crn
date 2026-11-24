@@ -21,6 +21,7 @@ pub enum Command {
     ConfigureNode(String, String, String),
     StopNode(String, String),
     RemoveNode(String, String),
+    RenameNode(String, String, String),
     UseNode(String, String),
     InspectNode(String, String),
     Mine(
@@ -148,6 +149,15 @@ pub(super) fn perform(
             let mut profile = core.execute(json!({"op":"workspace"}), &[])?;
             profile["savedCatalog"] = core.local_node_catalog();
             Ok(profile)
+        }
+        Command::RenameNode(id, network, name) => {
+            let name = with_network(core, path, &network, |target| {
+                target.local_profile(&id)?;
+                target.rename_node(&id, &name)
+            })?;
+            Ok(
+                json!({"id":id,"network":network,"name":name,"savedCatalog":core.local_node_catalog()}),
+            )
         }
         Command::UseNode(id, network) => {
             let mut next = if core.network().name() == network {
@@ -294,6 +304,61 @@ mod tests {
         assert_eq!(format_amount(Some("1000")), "0.00001");
         assert_eq!(format_amount(Some("0")), "0.00");
         assert_eq!(format_amount(None), "—");
+    }
+
+    #[test]
+    fn renaming_a_stopped_node_is_scoped_to_its_network_and_persists() -> RunResult<()> {
+        use cairn_rust::store::{DEFAULT_DISK, Store};
+
+        let id = hex::encode(wallet::random::<12>()?);
+        let base = std::env::temp_dir().join(format!("cairn-rename-{id}"));
+        for network in ["testnet", "regtest"] {
+            let profile = base.join(network).join("node-v2");
+            drop(Store::open(
+                &profile,
+                Network::named(network)?,
+                None,
+                DEFAULT_DISK,
+            )?);
+        }
+        let mut active = None;
+        let before = perform(&base, &mut active, Command::Open("testnet".into()))?;
+        let original_node = before["nodes"][0].clone();
+        assert_eq!(original_node["id"], "desktop");
+
+        let error = perform(
+            &base,
+            &mut active,
+            Command::RenameNode("desktop".into(), "regtest".into(), " ".into()),
+        )
+        .unwrap_err();
+        assert_eq!(error.to_string(), "name-length-or-character");
+        let result = perform(
+            &base,
+            &mut active,
+            Command::RenameNode("desktop".into(), "regtest".into(), "  Regtest lab  ".into()),
+        )?;
+        assert_eq!(result["name"], "Regtest lab");
+        let catalog = result["savedCatalog"]["nodes"]
+            .as_array()
+            .ok_or("catalog-missing")?;
+        assert!(catalog.iter().any(|row| row["id"] == "desktop"
+            && row["network"] == "regtest"
+            && row["name"] == "Regtest lab"
+            && row["state"] == "stopped"
+            && row["active"] == false));
+        let workspace = active.as_mut().ok_or("workspace-missing")?;
+        assert_eq!(workspace.network().name(), "testnet");
+        assert_eq!(
+            workspace.execute(json!({"op":"workspace"}), &[])?["nodes"][0],
+            original_node
+        );
+        let mut reopened = Workspace::open(&base, "regtest", true)?;
+        assert_eq!(
+            reopened.execute(json!({"op":"workspace"}), &[])?["nodes"][0]["name"],
+            "Regtest lab"
+        );
+        Ok(())
     }
 
     #[test]
