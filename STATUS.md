@@ -174,3 +174,8 @@ Windows packaging and native startup passed. Android 0.5.0 installed in place wi
 - The primary 0.6.8 candidate is staged under `dist/Cairn-Wallet-0.6.8-rc`. The 738 payload hashes, isolated Windows launch, Android test signature, and Android release bundle passed their checks. The installed wallet and phone app are outside the review test profiles.
 - The compatibility desktop launcher now waits for the CLI readiness signal and passes the previously failing occupied-port case. The patched compatibility Android build passed five JVM cases, lint, and packaging. The rescan reduced its 49 build dependency advisory matches to zero with Gradle's checksum verification enabled. Hosted platform jobs could not start due to a GitHub account billing or spending-limit restriction.
 - Local suites passed 69 cases across core, desktop, the Rust bridge, and Android JVM. See [review evidence](evidence/review-068-results.json) for timings, fuzz counts, dependency findings, and artifact hashes. Physical phone testing, Linux and macOS desktop runtime testing, and iOS runtime verification remain open.
+
+## Wallet 0.6.9 saved node names
+
+- **Rename** on each Network card edits the saved label for that node. Renaming works for running and stopped nodes independently of the wallet’s selected network.
+- The Windows wallet shortcut points to the verified 0.6.9 release in the Desktop Git checkout. The package includes the verified Android 0.6.8 APK and bundle.

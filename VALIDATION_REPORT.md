@@ -363,3 +363,10 @@ The host used Windows x64 and Rust 1.100.0 with the GNU target. The isolated ope
 ## Wallet 0.6.8 engineering review
 
 The primary Windows and Android candidate verified all 738 payload hashes. The packaged Windows app passed isolated startup and clean close. Android passed JVM checks, lint, native build and archive inspection. The compatibility suites passed after repairing node startup and pinning independently verified Android build dependencies. All 69 local automated cases passed. See [the engineering review](ENGINEERING_REVIEW.md) and [structured evidence](evidence/review-068-results.json) for revisions, commands, performance, package results, and the native platform checks still open. The candidate is staged independently of the installed 0.6.7 wallet.
+
+## Wallet 0.6.9 saved node names
+
+- cargo test --locked --offline --release --target x86_64-pc-windows-gnu passed 26 core tests. The primary desktop command with --manifest-path wallet-ui/desktop/Cargo.toml --features visual-fixtures -- --include-ignored --test-threads=1 passed 11 tests with the freshly built CLI. Formatting and strict Clippy passed for both manifests.
+- The new regression verified a stopped node rename with an overlapping ID on another network, rejected a blank name, and reopened the saved label from disk. The operator test verified renaming selected running nodes in separate network contexts. [Rename evidence](evidence/wallet-069-node-rename.json)
+- The initial Windows privacy scan found two local build-cache paths in the generated EGL and WGL bindings. The repaired build remapped the external Cargo cache to /cairn-build for both binding crates. The executable passed the privacy scan and the desktop suite passed again.
+- The Desktop checkout matched the imported tracked source before the change. Packaging verified 739 payload hashes. The exact desktop executable opened an isolated workspace in 1983 ms and closed cleanly before the shortcut update. Android artifacts were reused after verifying their existing release hashes. [Delivery evidence](evidence/wallet-069-desktop-delivery.json)

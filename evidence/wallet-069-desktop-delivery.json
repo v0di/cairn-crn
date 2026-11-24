@@ -1,0 +1,11 @@
+{
+  "source": "a9008980f609ef984ab60971470f5ea10a94df1a",
+  "payloadsVerified": 739,
+  "isolatedStartupMs": 1983,
+  "closedCleanly": true,
+  "installedVersion": "0.6.9",
+  "desktopCheckout": true,
+  "shortcutUpdated": true,
+  "retainedOldPackages": [],
+  "checksumManifestSha256": "d85210e1ec34f7c71635d5c89aa133edbcc9e6eba1f02c792c07788d99901d32"
+}

@@ -1,0 +1,17 @@
+{
+  "source": "a9008980f609ef984ab60971470f5ea10a94df1a",
+  "coreTests": 26,
+  "desktopTests": 11,
+  "strictClippyPassed": true,
+  "stoppedForeignNodeRenamed": true,
+  "activeRunningNodesRenamed": true,
+  "selectedNodePreserved": true,
+  "walletNetworkUnchanged": true,
+  "renamePersisted": true,
+  "androidSource": "cc6fbb0e2471d2f8fffde8d89e9219f17b06e1a6",
+  "androidVersion": "0.6.8",
+  "graphicsBuildPathsRemapped": true,
+  "windowsExecutablePrivacyScanPassed": true,
+  "unchangedWindowsRegistryGraph": true,
+  "desktopSha256": "ac6da50794fda551acc610504276b2a8263dc890160eb608d1d7377d6c70e19d"
+}
