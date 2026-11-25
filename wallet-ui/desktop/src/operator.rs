@@ -1013,6 +1013,23 @@ mod tests {
                     .as_u64()
                     .ok_or("peer-port-missing")?;
                 assert!(peer_ports.insert(peer_port));
+                let invitation = model::perform(
+                    &root,
+                    &mut active,
+                    Command::InviteNode(str_field(row, "id").into(), network.into()),
+                )?;
+                let code = str_field(&invitation, "invitation");
+                let net = Network::named(network)?;
+                let expected = detail["lastPorts"]["phone"]
+                    .as_u64()
+                    .ok_or("wallet-port-missing")?;
+                assert_eq!(invitation["address"], format!("127.0.0.1:{expected}"));
+                let client = cairn_rust::phone::PhoneClient::pair(code, net)?;
+                assert_eq!(client.call("status", json!({}))?["network"], network);
+                assert_eq!(
+                    active.as_ref().ok_or("workspace-missing")?.network().name(),
+                    "testnet"
+                );
             }
             assert!(
                 model::perform(

@@ -134,6 +134,33 @@ fn testnet_wallet_pairs_and_reconnects_with_an_explicit_testnet_invitation() -> 
         json!([])
     );
     client.execute(request, &[])?;
+    // Pairing to a closed port reports a transport failure and keeps the active node.
+    let unused = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let address = unused.local_addr()?.to_string();
+    drop(unused);
+    let unreachable = edit_invite(&fixture.phone.issue()?, |value| {
+        value["address"] = json!(address);
+    })?;
+    let before = client.execute(json!({"op":"workspace"}), &[])?["nodes"].clone();
+    let error = client
+        .execute(
+            json!({"op":"pair-node","name":"Unavailable node","invitation":unreachable}),
+            &[],
+        )
+        .unwrap_err();
+    // Some Windows configurations silently drop packets to a closed port.
+    assert!(matches!(
+        error.to_string().as_str(),
+        "phone-port-refused" | "phone-connect-timeout"
+    ));
+    assert_eq!(
+        client.execute(json!({"op":"workspace"}), &[])?["nodes"],
+        before
+    );
+    assert_eq!(
+        client.execute(json!({"op":"reconnect"}), &[])?["state"],
+        "connected"
+    );
     drop(client);
     let mut reopened = Workspace::open(&directory, "testnet", false)?;
     let status = reopened.execute(json!({"op":"reconnect"}), &[])?;

@@ -1,6 +1,6 @@
-# CAIRN Wallet 0.7.0 interface
+# CAIRN Wallet 0.7.1 interface
 
-Windows wallet 0.7.0 and Android wallet 0.7.4 select the new five-minute Mainnet and Testnet. See the [network transition](../FIVE_MINUTE.md) for legacy wallets and nodes.
+Windows wallet 0.7.1 and Android wallet 0.7.5 select the new five-minute Mainnet and Testnet. See the [network transition](../FIVE_MINUTE.md) for legacy wallets and nodes.
 
 ## Windows
 
@@ -15,7 +15,9 @@ Use `-- --data-dir "C:\path\to\an\isolated\profile"` for a separate profile. The
 
 To launch a node from a source build, place the matching `cairn-rust` executable beside `cairn-wallet-desktop`. In **Network**, choose **Create node**, select the chain and an empty data folder, and set peer, storage, and phone endpoint options as needed. **Choose local profile** reads the network from an existing node folder and adds the profile to Saved nodes. The folder may belong to a running or stopped node. Saving leaves the current node selected and preserves both node processes. The wallet checks the node connection when you select it. **Configure and start** starts a saved profile and restores the settings from its previous desktop launch. Starting a node leaves the wallet network and selection alone. **Use this node** connects to a running node and opens the wallet context for its chain. **Settings → Wallet network** switches the wallet when no node is running. New nodes default to automatic peer and admin ports. Use **Rename** on a saved card to change its label. Click the card for its folder, status, chain details, and the ports recorded at its last desktop launch. For a profile first started outside this release, review the defaults and use the storage settings originally used to open that database.
 
-The node process stays running when the wallet closes. **Stop** issues authenticated shutdown and waits for the database lease. **Remove** also waits before removing the entry. Chain files remain in their data folder. The default peer listener binds to loopback. Each desktop-created node starts a phone listener that prefers a local IPv4 address and port 39491. Advanced settings can specify a listener and advertised address. **Pair my phone** generates the QR for Android. Desktop wallet connections use local profiles.
+The node process stays running when the wallet closes. **Stop** issues authenticated shutdown and waits for the database lease. **Remove** also waits before removing the entry. Chain files remain in their data folder. The default peer listener binds to loopback. Each desktop-created node starts a phone listener that prefers a local IPv4 address and port 39491. Advanced settings can specify a listener and advertised address. **Pair my phone** on any running node card generates a QR for that node. It leaves the selected wallet and desktop node unchanged. Desktop wallet connections use local profiles.
+
+A pairing QR contains the wallet listener endpoint, which uses a separate port from peer networking and local administration. If the phone has no route to the PC, first verify device-to-device connectivity on the local network. Changing the pairing code cannot restore a missing route. As an alternative on Windows, connect the phone to the PC’s [mobile hotspot](https://support.microsoft.com/en-us/windows/experience/connectivity-networking/use-your-windows-device-as-a-mobile-hotspot). Try the existing node's fresh QR over the hotspot first. If the advertised address is still unreachable, stop the profile cleanly, then in **Network → Configure and start → Advanced**, bind the phone listener to the PC’s hotspot IPv4 address and leave the advertised address blank. The app uses the bind address for the next QR. A restart invalidates that listener’s previous pairings.
 
 The **Mining** page uses the selected running local node. Choose CPU or GPU, supply a reward address for its network, and set the CPU worker count or GPU adapter, then configure batch size, pause, and template refresh time. Mining continues until stopped, node selection changes, or the app closes. The live strip on every page shows accepted blocks and hash rate. The Mining page also reports hashes, elapsed time, fetched templates and solutions that did not enter the selected chain. Stop waits for the current operation. A solution already submitted can still be accepted.
 
@@ -33,6 +35,8 @@ On Android 17, pairing with a local node can prompt for local network permission
 ./wallet-ui/android/gradlew.bat -p wallet-ui/android assembleLiveDebug lintLiveRelease
 ./wallet-ui/android/gradlew.bat -p wallet-ui/android assemblePreviewDebug
 ```
+
+Home, Activity, Wallets, Network and Settings remain accessible with a locked wallet. Unlock when you want to view private wallet data or use payments. A pairing review shows the certificate fingerprint directly. Pairing another chain opens that chain only after the node has been verified and the connection has been saved.
 
 The preview flavor has a separate app ID. Its launcher shows synthetic data without opening any wallet. The live package retains the installed wallet's application ID and Android no-backup storage path. An in-place update needs the original signer.
 

@@ -333,8 +333,15 @@ impl Wallet {
                         );
                     }
                     ui.horizontal_wrapped(|ui| {
-                        if (action(ui, t, "Continue", Some(Icon::Arrow), true, vec2(107., 42.))
-                            .clicked()
+                        if (action(
+                            ui,
+                            t,
+                            "Continue",
+                            Some(Icon::Forward),
+                            true,
+                            vec2(107., 42.),
+                        )
+                        .clicked()
                             || enter)
                             && self.busy.is_none()
                         {
@@ -388,7 +395,7 @@ impl Wallet {
                         Setup::Open,
                         "Open existing wallet",
                         "Open and register an existing wallet file.",
-                        Icon::Arrow,
+                        Icon::Forward,
                     ),
                 ] {
                     card(ui, t, 18, |ui| {
@@ -656,14 +663,20 @@ impl Wallet {
             if pages > 1 {
                 ui.horizontal_wrapped(|ui| {
                     if ui
-                        .add_enabled(self.node_page > 0, egui::Button::new("Previous"))
+                        .add_enabled_ui(self.node_page > 0, |ui| {
+                            action(ui, t, "Previous", Some(Icon::Back), false, vec2(87., 35.))
+                        })
+                        .inner
                         .clicked()
                     {
                         self.node_page -= 1;
                     }
                     ui.label(format!("Page {} of {pages}", self.node_page + 1));
                     if ui
-                        .add_enabled(self.node_page + 1 < pages, egui::Button::new("Next"))
+                        .add_enabled_ui(self.node_page + 1 < pages, |ui| {
+                            action(ui, t, "Next", Some(Icon::Forward), false, vec2(76., 35.))
+                        })
+                        .inner
                         .clicked()
                     {
                         self.node_page += 1;
@@ -745,18 +758,17 @@ impl Wallet {
                                 self.send("use-node", Command::UseNode(id.into(), network.into()));
                             }
                         }
-                        if active
-                            && action(
-                                ui,
-                                t,
-                                "Pair my phone",
-                                Some(Icon::Scan),
-                                false,
-                                vec2(132., 35.),
-                            )
-                            .clicked()
+                        if action(
+                            ui,
+                            t,
+                            "Pair my phone",
+                            Some(Icon::Scan),
+                            false,
+                            vec2(132., 35.),
+                        )
+                        .clicked()
                         {
-                            self.begin_pairing();
+                            self.begin_pairing(id, network);
                         }
                         if action(ui, t, "Stop", None, false, vec2(70., 35.)).clicked() {
                             self.operator_dialog = Some(OperatorDialog {
@@ -1002,7 +1014,7 @@ impl Wallet {
                     ui,
                     t,
                     "Review payment",
-                    Some(Icon::Arrow),
+                    Some(Icon::Forward),
                     true,
                     vec2(157., 44.),
                 )
@@ -1071,7 +1083,15 @@ impl Wallet {
                 });
                 if !self.error.is_empty()
                     && self.busy.is_none()
-                    && action(ui, t, "Review again", None, false, vec2(112., 35.)).clicked()
+                    && action(
+                        ui,
+                        t,
+                        "Review again",
+                        Some(Icon::Back),
+                        false,
+                        vec2(112., 35.),
+                    )
+                    .clicked()
                 {
                     self.reviewed = Value::Null;
                     self.nav_to(Page::Details);

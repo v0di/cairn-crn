@@ -101,12 +101,30 @@ impl Host {
     }
 
     fn connect(&self) -> RunResult<TcpStream> {
-        for address in (self.host.as_str(), self.port).to_socket_addrs()?.take(4) {
-            if let Ok(stream) = wire::connect(address) {
-                return Ok(stream);
+        let addresses = (self.host.as_str(), self.port)
+            .to_socket_addrs()
+            .map_err(|_| "phone-resolve")?;
+        // When DNS returns several routes, prefer the outcome that got furthest.
+        let mut failure = (0, "phone-resolve");
+        for address in addresses.take(4) {
+            match wire::connect(address) {
+                Ok(stream) => return Ok(stream),
+                Err(error) => {
+                    let result = match error.downcast_ref::<io::Error>().map(io::Error::kind) {
+                        Some(io::ErrorKind::ConnectionRefused) => (4, "phone-port-refused"),
+                        Some(io::ErrorKind::TimedOut) => (3, "phone-connect-timeout"),
+                        Some(
+                            io::ErrorKind::HostUnreachable
+                            | io::ErrorKind::NetworkUnreachable
+                            | io::ErrorKind::NetworkDown,
+                        ) => (2, "phone-route-unreachable"),
+                        _ => (1, "phone-connect"),
+                    };
+                    failure = failure.max(result);
+                }
             }
         }
-        Err("phone-connect".into())
+        Err(failure.1.into())
     }
 }
 

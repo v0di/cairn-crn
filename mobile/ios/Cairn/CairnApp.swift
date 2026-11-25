@@ -30,6 +30,14 @@ private enum WalletError: LocalizedError {
             switch code {
             case "phone-not-paired", "phone-authentication", "phone-session-expired":
                 return "Use a fresh invitation from your node to pair again."
+            case "phone-route-unreachable":
+                return "Your phone has no route to the node. Check your network connection."
+            case "phone-port-refused":
+                return "The node refused the connection. Check that its wallet listener is running."
+            case "phone-resolve":
+                return "The node’s hostname could not be found."
+            case "phone-connect", "phone-connect-timeout", "phone-timeout":
+                return "Could not reach the node. Check its address and wallet port."
             case "phone-invitation-network", "wallet-format-network-kdf", "address-network":
                 return "Choose the network that matches this item."
             case "wallet-authentication-failed":
@@ -668,6 +676,10 @@ private struct WalletView: View {
                 Form {
                     Text(invite.payload["address"] as? String ?? "").font(.headline)
                     Text(invite.payload["network"] as? String ?? "").textCase(.uppercase)
+                    Text("Identity fingerprint").font(.caption)
+                    Text(invite.payload["fingerprint"] as? String ?? "")
+                        .font(.system(.footnote, design: .monospaced))
+                        .textSelection(.enabled)
                     Text("Use an invitation from a node you trust.")
                     Button("Pair this phone") {
                         reviewInvitation = nil
@@ -996,6 +1008,7 @@ private struct WalletView: View {
         screen("Settings") {
             financeCard(stripe: accent) {
                 Text("Node connection").font(.headline)
+                networkPicker
                 Text(wallet.endpoint.isEmpty ? "No node paired" : wallet.endpoint)
                     .foregroundStyle((wallet.endpoint.isEmpty ? WalletTone.warning : .good).color(colorScheme))
                 action("Scan desktop QR", primary: true) { scan = .pairing }
@@ -1030,18 +1043,20 @@ private struct WalletView: View {
                 Text("Display").font(.headline)
                 Toggle("Hide balances", isOn: $hide)
                 Picker("Appearance", selection: $appearance) {
-                    ForEach(["System", "Light", "Dark"], id: \.self) { Text(    private var networkPicker: some View {
-        Menu(wallet.network.uppercased()) {
-            ForEach(["regtest", "testnet", "mainnet"], id: \.self) { network in
-                Button(network.uppercased()) {
-                    savedNetwork = network
-                    Task { await wallet.select(network) }
+                    ForEach(["System", "Light", "Dark"], id: \.self) { appearance in
+                        Text(appearance).tag(appearance)
+                    }
                 }
             }
         }
     }
 
-) }
+    private var networkPicker: some View {
+        Menu(wallet.network.uppercased()) {
+            ForEach(["regtest", "testnet", "mainnet"], id: \.self) { network in
+                Button(network.uppercased()) {
+                    savedNetwork = network
+                    Task { await wallet.select(network) }
                 }
             }
         }

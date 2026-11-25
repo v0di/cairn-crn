@@ -37,6 +37,7 @@ final class WalletPane {
         void action(String operation);
         void unlock(EditText entry);
         default boolean hasWallet(){return true;}
+        default boolean walletOpen(){return hasWallet();}
         default boolean pairingScanner(){return false;}
         default void mount(Screen page,WalletPane pane,LinearLayout body){}
     }
@@ -85,12 +86,12 @@ final class WalletPane {
         });
         switch(screen){
             case HOME->{
-                if(input.hasWallet())home();
+                if(input.walletOpen())home();
                 else{input.mount(screen,this,content);connection();}
             }
             case REVIEW->review();
             case LOCKED->locked();
-            case ACTIVITY->{input.mount(screen,this,content);if(input.hasWallet())history(false);}
+            case ACTIVITY->{input.mount(screen,this,content);if(input.walletOpen())history(false);}
             case NETWORK->{connection();input.mount(screen,this,content);}
             default->input.mount(screen,this,content);
         }

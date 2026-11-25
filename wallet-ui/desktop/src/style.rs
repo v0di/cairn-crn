@@ -229,13 +229,17 @@ pub enum Icon {
     EyeOff,
     Lock,
     LockOpen,
-    Arrow,
+    Forward,
     Copy,
     Back,
     Plus,
 }
 
 impl Icon {
+    fn is_navigation(self) -> bool {
+        matches!(self, Self::Back | Self::Forward)
+    }
+
     // Phosphor Web 2.1.2 Fill code points. Android uses the same font and map.
     fn codepoint(self) -> char {
         match self {
@@ -253,12 +257,12 @@ impl Icon {
             Self::Reward => '\u{e1da}',   // cube
             Self::Scan => '\u{ebb6}',
             Self::Eye => '\u{e220}',
-            Self::EyeOff => '\u{e224}',   // eye-slash
-            Self::Lock => '\u{e308}',     // lock-simple
-            Self::LockOpen => '\u{e30a}', // lock-simple-open
-            Self::Arrow => '\u{e06c}',    // arrow-right
+            Self::EyeOff => '\u{e224}',               // eye-slash
+            Self::Lock => '\u{e308}',                 // lock-simple
+            Self::LockOpen => '\u{e30a}',             // lock-simple-open
+            Self::Back | Self::Forward => '\u{e3d0}', // same solid triangle as Android
             Self::Copy => '\u{e1ca}',
-            Self::Back => '\u{e058}', // arrow-left
+
             Self::Plus => '\u{e3d4}',
         }
     }
@@ -275,8 +279,15 @@ fn icon_layout(p: &egui::Painter, extent: f32, glyph: Icon, color: Color32) -> A
 pub fn icon(p: &egui::Painter, center: Pos2, extent: f32, glyph: Icon, color: Color32) {
     let galley = icon_layout(p, extent, glyph, color);
     // Center the visible shape in its slot, independent of the font's baseline.
-    let origin = center - galley.mesh_bounds.center().to_vec2();
-    p.galley(origin, galley, color);
+    let offset = galley.mesh_bounds.center().to_vec2();
+    if matches!(glyph, Icon::Back) {
+        p.add(
+            egui::epaint::TextShape::new(center + offset, galley, color)
+                .with_angle(std::f32::consts::PI),
+        );
+    } else {
+        p.galley(center - offset, galley, color);
+    }
 }
 pub fn action(
     ui: &mut Ui,
@@ -287,6 +298,7 @@ pub fn action(
     size: Vec2,
 ) -> egui::Response {
     let enabled = ui.is_enabled();
+    let navigation = glyph.is_some_and(Icon::is_navigation);
     let ink = if enabled && primary {
         theme.action_ink
     } else {
@@ -321,20 +333,24 @@ pub fn action(
         rect,
         0,
         color,
-        Stroke::new(
-            1.,
-            if enabled && primary {
-                theme.action
-            } else {
-                theme.line
-            },
-        ),
+        if navigation {
+            Stroke::NONE
+        } else {
+            Stroke::new(
+                1.,
+                if enabled && primary {
+                    theme.action
+                } else {
+                    theme.line
+                },
+            )
+        },
         StrokeKind::Inside,
     );
     let fade = ui
         .ctx()
         .animate_bool_with_time(response.id, response.hovered(), 0.15);
-    if fade > 0. || response.has_focus() {
+    if (!navigation && fade > 0.) || response.has_focus() {
         ui.painter().rect_stroke(
             response.rect,
             0,
@@ -459,11 +475,11 @@ mod icon_tests {
             Icon::EyeOff,
             Icon::Lock,
             Icon::LockOpen,
-            Icon::Arrow,
+            Icon::Forward,
             Icon::Copy,
-            Icon::Back,
             Icon::Plus,
         ];
+        assert_eq!(Icon::Back.codepoint(), Icon::Forward.codepoint());
         let ctx = egui::Context::default();
         fonts(&ctx);
         for density in [1., 1.25, 1.5, 2.] {

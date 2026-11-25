@@ -24,6 +24,7 @@ pub enum Command {
     RenameNode(String, String, String),
     UseNode(String, String),
     InspectNode(String, String),
+    InviteNode(String, String),
     MiningEndpoint(SyncSender<cairn_rust::rpc::Endpoint>),
 }
 
@@ -182,6 +183,19 @@ pub(super) fn perform(
             .and_then(|settings| settings.last_ports);
             detail["lastPorts"] = serde_json::to_value(ports)?;
             Ok(detail)
+        }),
+        Command::InviteNode(id, network) => with_network(core, path, &network, |target| {
+            let profile = target.local_profile(&id)?;
+            let net = target.network();
+            let endpoint = rpc::Endpoint::for_profile(&profile, net)?;
+            let mut response = endpoint.call("phone-invite", json!({}))?;
+            let code = response["invitation"]
+                .as_str()
+                .ok_or("phone-invitation-format")?;
+            let invitation = cairn_rust::phone::inspect(code, net)?;
+            response["address"] = json!(invitation.address);
+            response["expires"] = json!(invitation.expires);
+            Ok(response)
         }),
         Command::MiningEndpoint(out) => {
             out.try_send(core.local_endpoint()?)

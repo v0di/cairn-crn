@@ -78,9 +78,19 @@ final class Controls {
 
     private void emptyHome(Ink ui,LinearLayout body){
         if(showStorageStatus(ui,body))return;
-        var panel=box(ui,body,"No wallet selected");
-        description(ui,panel,"You can create or restore a wallet from the Wallets tab.");
-        button(ui,panel,"Manage wallets",WALLET,false,()->owner.navigate(WalletPane.Screen.WALLETS));
+        if(owner.hasWallet()){
+            lockedWallet(ui,body,"Unlock to see your balance and use payment actions.");
+        }else{
+            var panel=box(ui,body,"No wallet selected");
+            description(ui,panel,"You can create or restore a wallet from the Wallets tab.");
+            button(ui,panel,"Manage wallets",WALLET,false,()->owner.navigate(WalletPane.Screen.WALLETS));
+        }
+    }
+
+    private void lockedWallet(Ink ui,LinearLayout body,String text){
+        var panel=box(ui,body,"Wallet locked");
+        description(ui,panel,text);
+        button(ui,panel,"Unlock wallet",LOCK,true,()->owner.navigate(WalletPane.Screen.LOCKED));
     }
 
     private void setup(Ink ui,WalletPane pane,LinearLayout body) {
@@ -167,17 +177,14 @@ final class Controls {
             ui.add(panel,ui.signal("This address requires USB forwarding. For Wi-Fi, use a QR with the computer's LAN address.",ui.p.amber(),13),8);
         }
         field(ui,panel,"Node name (optional)",owner.nodeName,InputType.TYPE_CLASS_TEXT,value->owner.nodeName=value);
-        var identity=ui.identifier(owner.inspected.optString("fingerprint"));
-        identity.setVisibility(View.GONE);
-        ui.add(panel,ui.button("Identity fingerprint",null,false,()->
-            identity.setVisibility(identity.getVisibility()==View.VISIBLE?View.GONE:View.VISIBLE)),8);
-        ui.add(panel,identity,6);
+        description(ui,panel,"Identity fingerprint");
+        ui.add(panel,ui.identifier(owner.inspected.optString("fingerprint")),6);
         if(owner.busy){description(ui,panel,"Connecting…");return;}
         if(owner.needsLocalNetworkPermission()&&!owner.problem.isEmpty()){
             button(ui,panel,"Allow local network access",NETWORK,false,()->owner.allowLocalNetwork(owner::pairNode));
             button(ui,panel,"Open Android app settings",GEAR,false,owner::openAppSettings);
         }
-        button(ui,panel,network.equals(owner.network)?"Pair node":"Switch to "+title+" and pair",NETWORK,true,owner::pairNode);
+        button(ui,panel,network.equals(owner.network)?"Pair node":"Pair and switch to "+title,NETWORK,true,owner::pairNode);
     }
 
     private void send(Ink ui,WalletPane pane,LinearLayout body){
@@ -280,6 +287,10 @@ final class Controls {
         if(!owner.hasWallet()){
             var panel=box(ui,body,"No wallet selected");
             description(ui,panel,"Select a wallet to see its transactions.");
+            return;
+        }
+        if(!owner.walletOpen()){
+            lockedWallet(ui,body,"Unlock to see your transactions.");
             return;
         }
         var bar=ui.row();

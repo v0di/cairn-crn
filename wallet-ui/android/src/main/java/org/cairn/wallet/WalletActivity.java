@@ -61,7 +61,7 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
     private ImagePick imagePick;
     private String recipientAfterUnlock="";
     private Runnable localNetworkRetry,localNetworkResume;
-    private record PairingChoice(String code,JSONObject preview,String name) {}
+
     private long localNetworkScope;
 
     private record ImagePick(long scope,boolean pairing,boolean needsUnlock) {}
@@ -98,7 +98,7 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
             else{problem=message("android-local-permission");render();}
         });
         getOnBackPressedDispatcher().addCallback(this,new OnBackPressedCallback(true){
-            @Override public void handleOnBackPressed(){if(screen==HOME || screen==LOCKED)finish();else back();}
+            @Override public void handleOnBackPressed(){if(screen==HOME)finish();else back();}
         });
         openNetwork(network);
     }
@@ -150,9 +150,9 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
         return bytes;
     }
 
-    void openNetwork(String next){openNetwork(next,null);}
+    void openNetwork(String next){openNetwork(next,false);}
 
-    private void openNetwork(String next,PairingChoice pending) {
+    private void openNetwork(String next,boolean paired) {
         WalletPane.Screen destination=switch(screen){
             case ACTIVITY,WALLETS,NETWORK,SETTINGS->screen;
             case PAIR_NODE->NETWORK;
@@ -171,10 +171,7 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
                 runOnUiThread(()->{
                     if(stale(scope))return;
                     busy=false;loadingProfile=false;adopt(loaded,destination);
-                    if(pending!=null&&foreground){
-                        invitation=pending.code();inspected=pending.preview();nodeName=pending.name();
-                        screen=PAIR_NODE;pairNode();
-                    }
+                    if(paired)confirm("Node paired");
                 });
             }catch(Exception error){runOnUiThread(()->{if(!stale(scope)){loadingProfile=false;storageFailed=true;failure(error);}});}
         });
@@ -183,13 +180,25 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
     private boolean stale(long scope){return scope!=version||isFinishing()||isDestroyed();}
 
     private void work(JSONObject action,byte[] password,Consumer<JSONObject> response) {
+        workOnNetwork(network,action,password,response);
+    }
+
+    private void workOnNetwork(String target,JSONObject action,byte[] password,Consumer<JSONObject> response) {
         if(busy){Arrays.fill(password,(byte)0);return;}
+        boolean current=target.equals(network);
         long scope=version;
         busy=true;problem="";render();
         worker.execute(()->{
             try{
-                if(core==null)throw new IllegalStateException("workspace-unavailable");
-                JSONObject value=core.request(action,password);
+                JSONObject value;
+                if(current){
+                    if(core==null)throw new IllegalStateException("workspace-unavailable");
+                    value=core.request(action,password);
+                }else{
+                    try(var candidate=new RustBridge(getNoBackupFilesDir().getAbsolutePath(),target)){
+                        value=candidate.request(action,password);
+                    }
+                }
                 runOnUiThread(()->{
                     if(stale(scope))return;
                     busy=false;response.accept(value);render();
@@ -264,11 +273,15 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
     }
 
     @Override public boolean hasWallet(){return profile.optBoolean("hasWallet");}
+    @Override public boolean walletOpen(){return hasWallet()&&!isLocked();}
     boolean isLocked(){return profile.optBoolean("locked",true);}
 
     static WalletPane.Screen walletDestination(WalletPane.Screen destination,boolean hasWallet,boolean locked){
-        if(hasWallet&&locked&&(destination==HOME||destination==ACTIVITY))return LOCKED;
-        return destination;
+        return switch(destination){
+            case SEND,RECEIVE,REVIEW,AUTHORIZE,RESULT,TRANSACTION->hasWallet?(locked?LOCKED:destination):HOME;
+            case LOCKED->hasWallet?LOCKED:HOME;
+            default->destination;
+        };
     }
 
     private void adopt(JSONObject next,WalletPane.Screen destination){
@@ -293,7 +306,12 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
         closeDialog();stopCamera();++version;
         profile.remove("address");profile.remove("uncertain");put(profile,"locked",true);
         wipePrivate();busy=false;nativeUnlocked=false;problem="";
-        screen=LOCKED;render();
+        screen=switch(screen){
+            case HOME,ACTIVITY,WALLETS,NETWORK,SETTINGS,LOCKED->screen;
+            case SCANNER->pairingScan?NETWORK:LOCKED;
+            default->HOME;
+        };
+        render();
         worker.execute(()->{try{if(core!=null)core.request(command("lock"),new byte[0]);}catch(Exception ignored){}});
     }
 
@@ -538,14 +556,15 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
         }
         String name=nodeName.trim().isEmpty()?"Paired node":nodeName.trim();
         String target=inspected.optString("network");
-        if(!target.equals(network)){
-            getPreferences(MODE_PRIVATE).edit().putString("network",target).apply();
-            openNetwork(target,new PairingChoice(invitation,inspected,name));
-            return;
-        }
-        call(next->{
-            adoptNode(next);confirm("Node paired");
-        },"pair-node","name",name,"invitation",invitation);
+        var request=command("pair-node","name",name,"invitation",invitation);
+        workOnNetwork(target,request,new byte[0],next->{
+            if(target.equals(network)){
+                adoptNode(next);confirm("Node paired");
+            }else{
+                getPreferences(MODE_PRIVATE).edit().putString("network",target).apply();
+                openNetwork(target,true);
+            }
+        });
     }
 
     private void adoptNode(JSONObject next){
@@ -578,7 +597,12 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
         return !lower.contains(".")||lower.endsWith(".local")||lower.endsWith(".lan");
     }
 
-    void startScan(boolean nodeMode){pairingScan=nodeMode;scanned="";navigate(SCANNER);if(checkSelfPermission(Manifest.permission.CAMERA)!=PackageManager.PERMISSION_GRANTED)askCamera();}
+    void startScan(boolean nodeMode){
+        if(busy)return;
+        if(!nodeMode&&!walletOpen()){navigate(hasWallet()?LOCKED:HOME);return;}
+        pairingScan=nodeMode;scanned="";navigate(SCANNER);
+        if(checkSelfPermission(Manifest.permission.CAMERA)!=PackageManager.PERMISSION_GRANTED)askCamera();
+    }
     @Override public boolean pairingScanner(){return pairingScan;}
 
     void openAppSettings(){
@@ -691,7 +715,11 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
             case "wallet-file-missing"->"Choose the wallet’s encrypted file or restore a backup.";
             case "wallet-size"->"Choose an encrypted Cairn wallet file smaller than 4 KiB.";
             case "wallet-backup-write"->"The backup couldn’t be saved. Choose a writable destination and try again.";
-            case "phone-connect","rpc-connect","rpc-timeout"->"Cairn could not reach the node. Check that it is running and Windows allows its wallet port on your Wi-Fi.";
+            case "phone-route-unreachable"->"Your phone has no network route to this address. Check that it can reach the computer on your network.";
+            case "phone-port-refused"->"The address refused the wallet connection. Start phone access on the node and scan a fresh QR.";
+            case "phone-resolve"->"The node address couldn’t be found. Check its hostname or use a fresh QR.";
+            case "phone-connect","phone-connect-timeout","phone-timeout","rpc-connect","rpc-timeout"->"The node did not respond. Check its address and wallet port, then try again.";
+            case "phone-invitation-invalid"->"This invitation was replaced or already used. Open a fresh pairing QR on the desktop.";
             case "phone-invitation-version","phone-invitation-size"->"Use a fresh Cairn node pairing QR from the desktop app.";
             case "phone-invitation-unsupported-network"->"This invitation uses a retired or unsupported network. Open the current desktop app and create a fresh invitation.";
             case "rpc-profile-not-running"->"Start the node, then select Reconnect.";

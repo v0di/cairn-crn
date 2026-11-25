@@ -618,7 +618,9 @@ impl Workspace {
                 let invitation = wire::text(&request, "invitation")?;
                 let preview = phone::inspect(invitation, self.net)?;
                 let client = PhoneClient::pair(invitation, self.net)?;
-                client.call("status", json!({}))?;
+                if client.call("status", json!({}))?["network"] != self.net.name() {
+                    return Err("node-network".into());
+                }
                 let id = new_id()?;
                 let file = node_path(&self.root, &id);
                 client.save(&file)?;
@@ -627,14 +629,15 @@ impl Workspace {
                 updated.nodes.push(NodeRow {
                     id,
                     name,
-                    endpoint: preview.address,
+                    endpoint: preview.address.clone(),
                     local: None,
                 });
                 if let Err(error) = self.commit(updated) {
                     let _ = fs::remove_file(file);
                     return Err(error);
                 }
-                self.connect_current()?;
+                self.wallet
+                    .select_connection(Some(Endpoint::phone(client)), Some(preview.address));
                 self.latest_contact = Some(now());
                 self.note("success", "Node paired");
                 self.wallet_info()

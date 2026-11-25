@@ -14,13 +14,31 @@ To launch from the CLI with a specific address, substitute the computer’s actu
 .\cairn-rust.exe node start --network regtest --dir var/rust2-regtest --allow-local --wallet-bind LAN_IP:39491 --wallet-advertise LAN_IP:39491
 ```
 
-Open the same node profile in the desktop app and select **Connect my phone**. In the phone wallet, select the same network and choose **Settings → Scan desktop QR**. Review the address and network before pressing **Pair**. The invitation is private and expires after five minutes. For manual entry, save an invitation on the same trusted computer, and transfer it through a private channel.
+Open the same node profile in the desktop app and select **Connect my phone**. In the phone wallet, select the same network and choose **Network → Pair by QR**. Review the address and network before pressing **Pair**. The invitation is private and expires after five minutes. For manual entry, save an invitation on the same trusted computer, and transfer it through a private channel.
 
 ```powershell
 .\cairn-rust.exe phone invite --network regtest --dir var/rust2-regtest --out var/phone-invitation.token
 .\cairn-rust.exe phone devices --network regtest --dir var/rust2-regtest
 .\cairn-rust.exe phone revoke --network regtest --dir var/rust2-regtest --id DEVICE_ID
 ```
+
+### Android USB fallback
+
+When local Wi-Fi blocks device-to-device traffic, Android can reach a loopback-only node through a USB cable. This requires Android Platform-Tools and an authorized USB-debugging connection to a trusted computer. Choose a free port, for example 39492. Start the desired local profile with its existing network and storage settings, using the following wallet listener and advertised address:
+
+    --wallet-bind 127.0.0.1:39492 --wallet-advertise 127.0.0.1:39492
+
+A running profile needs a clean shutdown before changing its listener. After starting it, connect the phone by USB and run:
+
+    adb -d reverse --no-rebind tcp:39492 tcp:39492
+
+Use **Pair my phone** on that node’s desktop card and scan the QR in Android. The normal TLS identity and invitation checks still apply. Keep the cable connected while using this route. To remove the forwarding rule, run:
+
+    adb -d reverse --remove tcp:39492
+
+[Android USB port forwarding](https://developer.android.com/develop/ui/views/layout/webapps/access-local-server)
+
+### Pair beyond the local network
 
 With a public hostname, advertise that exact name and a reachable TLS port. Both the listening port at the node and the advertised port may be configured to suit local routing. P2P and wallet endpoints use separate ports. The local administrative endpoint remains loopback-only. Operators manage DNS, firewall rules, and port forwarding separately. The wallet listener generates a certificate for the running node, and the phone trusts it through the invitation.
 

@@ -316,7 +316,11 @@ public final class WalletActivity extends AppCompatActivity {
           "This item belongs to a different network or uses an unsupported format.";
       case "phone-invitation-invalid", "phone-invitation-expired-or-clock" ->
           "This invitation expired or was already used. Create a new one.";
-      case "phone-connect" -> "Could not reach the node. Check the address and the phone’s connection.";
+      case "phone-route-unreachable" -> "Your phone has no route to the node. Check your network connection.";
+      case "phone-port-refused" -> "The node refused the connection. Check that its wallet listener is running.";
+      case "phone-resolve" -> "The node’s hostname could not be found.";
+      case "phone-connect", "phone-connect-timeout", "phone-timeout" ->
+          "Could not reach the node. Check the address and the phone’s connection.";
       case "phone-connection-save" -> "Reached the node, but couldn’t save the connection on this phone.";
       case "wallet-authentication-failed" -> "That password did not unlock the wallet.";
       case "wallet-locked" -> "Unlock your wallet to continue.";
@@ -963,6 +967,7 @@ public final class WalletActivity extends AppCompatActivity {
     work(() -> call(command("inspect-invitation", "invitation", invite), EMPTY), info -> {
       String caption = info.optString("address") + "\n"
           + info.optString("network").toUpperCase(java.util.Locale.ROOT)
+          + "\n\nIdentity fingerprint\n" + info.optString("fingerprint")
           + "\n\nOnly continue if this invitation came from a node you trust.";
       new AlertDialog.Builder(this).setTitle("Pair this phone").setMessage(caption)
           .setNegativeButton("Cancel", (dialog, ignored) -> {})

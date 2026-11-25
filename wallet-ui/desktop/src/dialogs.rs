@@ -74,16 +74,25 @@ impl Wallet {
         }
     }
 
-    pub(super) fn begin_pairing(&mut self) {
+    pub(super) fn begin_pairing(&mut self, id: &str, network: &str) {
         if self.busy.is_none() {
             self.pairing = true;
+            self.error.clear();
+            self.pairing_target = Some((id.into(), network.into()));
+            self.pairing_address.clear();
             self.pairing_qr = None;
-            self.call("issue-invitation", json!({"op":"issue-invitation"}));
+            self.pairing_expires = 0;
+            self.send(
+                "issue-invitation",
+                Command::InviteNode(id.into(), network.into()),
+            );
         }
     }
 
     pub(super) fn close_pairing(&mut self) {
         self.pairing = false;
+        self.pairing_target = None;
+        self.pairing_address.clear();
         self.pairing_qr = None;
         self.pairing_expires = 0;
     }
@@ -127,15 +136,27 @@ impl Wallet {
         if remaining == 0 {
             self.pairing_qr = None;
         }
+        let target = self.pairing_target.clone();
         let response = style::dialog(ctx, t, "phone-pairing-code", 355., |ui| {
             ui.label(heading("Pair with your phone", 22., t.ink));
             ui.label(
                 RichText::new(format!(
                     "{} · Scan in Cairn Wallet",
-                    network_name(&self.network)
+                    network_name(
+                        target
+                            .as_ref()
+                            .map_or(self.network.as_str(), |(_, net)| net)
+                    )
                 ))
                 .color(t.quiet),
             );
+            if !self.pairing_address.is_empty() {
+                ui.label(
+                    RichText::new(&self.pairing_address)
+                        .monospace()
+                        .color(t.quiet),
+                );
+            }
             if let Some(qr) = &self.pairing_qr {
                 qr::show(ui, qr);
                 ui.label(RichText::new(format!("Expires in {remaining} seconds")).color(t.quiet));
@@ -145,11 +166,15 @@ impl Wallet {
             } else {
                 ui.label(if self.pairing_expires > 0 {
                     "The pairing code expired."
-                } else {
+                } else if self.error.is_empty() {
                     "A pairing code is unavailable."
+                } else {
+                    public_error(&self.error)
                 });
-                if action(ui, t, "Get a new code", None, true, vec2(140., 40.)).clicked() {
-                    self.begin_pairing();
+                if let Some((id, network)) = &target
+                    && action(ui, t, "Get a new code", None, true, vec2(140., 40.)).clicked()
+                {
+                    self.begin_pairing(id, network);
                 }
             }
             action(ui, t, "Close", None, false, vec2(92., 36.)).clicked()
@@ -292,9 +317,7 @@ impl Wallet {
             && !matches!(self.busy, Some("unlock" | "select-wallet" | "lock"))
         {
             self.auth = None;
-            if state == AuthDialog::Unlock && self.page.wallet_required() {
-                self.nav_to(Page::Wallets);
-            }
+
             self.password.zeroize();
             self.reveal = false;
             self.focus_password = false;

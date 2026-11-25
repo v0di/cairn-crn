@@ -83,6 +83,8 @@ struct Wallet {
     refresh_pending: bool,
     auth: Option<AuthDialog>,
     pairing: bool,
+    pairing_target: Option<(String, String)>,
+    pairing_address: String,
     pairing_qr: Option<egui::TextureHandle>,
     pairing_expires: u64,
     receive_qr: Option<egui::TextureHandle>,
@@ -155,6 +157,8 @@ impl Wallet {
             refresh_pending: false,
             auth: None,
             pairing: false,
+            pairing_target: None,
+            pairing_address: String::new(),
             pairing_qr: None,
             pairing_expires: 0,
             receive_qr: None,
@@ -256,8 +260,7 @@ impl Wallet {
         self.busy = None;
         self.clear_private();
         self.refresh_pending = false;
-        self.auth = Some(AuthDialog::Unlock);
-        self.focus_password = true;
+        self.auth = None;
         self.call("lock", json!({"op":"lock"}));
     }
 
@@ -295,9 +298,8 @@ impl Wallet {
                         self.profile = value;
                         self.forms.reset_setup();
                         self.forms.add_wallet = false;
-                        if self.locked() {
-                            self.auth = Some(AuthDialog::Unlock);
-                            self.focus_password = true;
+                        if self.locked() && reply.kind == "select-wallet" {
+                            self.open_auth(AuthDialog::Unlock);
                         } else {
                             self.auth = None;
                         }
@@ -320,6 +322,7 @@ impl Wallet {
                             && let Some(image) = reply.qr
                         {
                             self.pairing_expires = value["expires"].as_u64().unwrap_or_default();
+                            self.pairing_address = str_field(&value, "address").to_owned();
                             self.pairing_qr = Some(ctx.load_texture(
                                 "phone pairing",
                                 image,
@@ -1146,7 +1149,7 @@ impl Wallet {
                     ui,
                     theme,
                     "Continue to authorization",
-                    None,
+                    Some(Icon::Forward),
                     true,
                     vec2(215., 44.),
                 )
@@ -1262,7 +1265,18 @@ impl Wallet {
             return;
         }
         if self.locked() && self.page.wallet_required() {
-            if self.auth.is_none() {
+            ui.label(heading("Wallet locked", 24., theme.ink));
+            ui.label("Unlock to view wallet data or use payments.");
+            if action(
+                ui,
+                theme,
+                "Unlock wallet",
+                Some(Icon::Lock),
+                true,
+                vec2(145., 40.),
+            )
+            .clicked()
+            {
                 self.open_auth(AuthDialog::Unlock);
             }
             return;
@@ -1704,6 +1718,8 @@ mod interface_tests {
         assert!(app.locked());
         assert!(app.page == Page::Activity);
         assert!(app.balance.is_null());
+        assert!(app.auth.is_none());
+        app.select_saved_wallet("selected");
         assert!(matches!(app.auth, Some(AuthDialog::Unlock)));
     }
 }
