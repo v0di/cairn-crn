@@ -31,6 +31,36 @@ cargo build --release --locked --offline --manifest-path wallet-ui/desktop/Cargo
 
 The initial build hit a missing GNU assembler. Explicitly selecting the verified external DLL tool while keeping the bundled Rust linker resolved this. A separate clean build hit the legacy Windows path length ceiling inside the DLL tool. The packaging script uses short scratch paths.
 
+## Windows wallet release paths
+
+The package privacy check also covers source locations in generated OpenGL bindings. Build the desktop wallet with a known target directory and remap the target directory alongside the source and registry paths. Symbol stripping removes the PE symbol table. Generated source locations also need compiler remapping because the executable can retain them in panic diagnostics.
+
+```powershell
+$projectRoot = (Resolve-Path -LiteralPath '.').Path
+$env:CARGO_TARGET_DIR = Join-Path $projectRoot 'var/windows-release-target'
+$cacheRoot = if ($env:CARGO_HOME) { $env:CARGO_HOME } else {
+    Join-Path ([Environment]::GetFolderPath('UserProfile')) '.cargo'
+}
+$flags = @('-C','link-self-contained=yes','-C',('dlltool='+(Join-Path $kitBin 'dlltool.exe')),
+           '-C','strip=symbols','-C','link-arg=-Wl,--no-insert-timestamp')
+$mappings = @(
+    @{ Path = $projectRoot; Prefix = '/cairn' }
+    @{ Path = $env:CARGO_TARGET_DIR; Prefix = '/build' }
+)
+foreach ($registry in (Get-ChildItem -LiteralPath (Join-Path $cacheRoot 'registry/src') -Directory)) {
+    $mappings += @{ Path = $registry.FullName; Prefix = '/registry' }
+}
+foreach ($item in $mappings) {
+    foreach ($path in @($item.Path, $item.Path.Replace('\','/')) | Select-Object -Unique) {
+        $flags += "--remap-path-prefix=$path=$($item.Prefix)"
+    }
+}
+$env:CARGO_ENCODED_RUSTFLAGS = $flags -join [char]31
+cargo build --release --locked --offline --manifest-path wallet-ui/desktop/Cargo.toml
+```
+
+Use the resulting executable with the wallet package script. That script checks the final package for machine-specific paths and secret-like data before generating checksums.
+
 ## Linux CLI
 
 The Linux x86-64 CLI package targets static musl. Building it on Linux requires the pinned Rust toolchain, `musl-gcc`, GNU or LLVM `readelf`, and PowerShell 7.4 or newer to assemble the archive. On Debian or Ubuntu, the native compiler and reader are in the `musl-tools` and `binutils` packages. To build on another host, set the equivalent cross compiler for the bundled ring C code. The script uses Rust's bundled LLD.
