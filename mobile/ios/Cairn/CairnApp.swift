@@ -761,7 +761,7 @@ private struct WalletView: View {
                 Button {
                     withAnimation(.easeInOut(duration: 0.16)) { showNetworks.toggle() }
                 } label: {
-                    Label(wallet.network.capitalized, systemImage: showNetworks ? "chevron.up" : "chevron.down")
+                    Text(wallet.network.capitalized)
                         .font(.subheadline.weight(.semibold))
                         .padding(.horizontal, 9).frame(minHeight: 44)
                         .background(surface).overlay { Rectangle().strokeBorder(line) }

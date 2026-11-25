@@ -30,6 +30,14 @@ public final class WalletLogicTest {
         assertEquals(WalletPane.Screen.SEND,WalletActivity.walletDestination(WalletPane.Screen.SEND,true,false));
     }
 
+    @Test public void transientDisconnectIsRecheckedAndAuthenticationFailuresStayVisible() {
+        assertEquals("retrying",WalletActivity.reportedNodeState("connected","disconnected","phone-timeout",false));
+        assertEquals("disconnected",WalletActivity.reportedNodeState("retrying","disconnected","phone-timeout",false));
+        assertEquals("connected",WalletActivity.reportedNodeState("retrying","connected","",false));
+        assertEquals("disconnected",WalletActivity.reportedNodeState("connected","disconnected","phone-authentication",false));
+        assertEquals("disconnected",WalletActivity.reportedNodeState("connected","disconnected","phone-timeout",true));
+    }
+
     @Test public void nodeErrorsDistinguishTheRouteFromTheWalletListener() {
         assertEquals("Your phone has no network route to this address. Check that it can reach the computer on your network.",
             WalletActivity.message("phone-route-unreachable"));

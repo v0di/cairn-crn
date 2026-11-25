@@ -29,7 +29,7 @@ final class Ink {
     enum Glyph {
         GRID('\ue464'), LIST('\ue3ec'), WALLET('\ue68a'), NETWORK('\uedde'),
         GEAR('\ue434'), SEND('\ue522'), RECEIVE('\ue51c'), REWARD('\ue1da'), SCAN('\uebb6'),
-        EYE('\ue220'), CLOSED_EYE('\ue224'), LOCK('\ue308'), LOCK_OPEN('\ue30a'), CHEVRON('\ue136'),
+        EYE('\ue220'), CLOSED_EYE('\ue224'), LOCK('\ue308'), LOCK_OPEN('\ue30a'),
         COPY('\ue1ca'), BACK('\ue3d0'), FORWARD('\ue3d0');
 
         final String character;
@@ -192,8 +192,8 @@ final class Ink {
         frame.setMinimumWidth(dp(44));frame.setMinimumHeight(dp(44));
         var size=new FrameLayout.LayoutParams(dp(22),dp(22),Gravity.CENTER);
         frame.addView(icon(glyph,p.text),size);
-        boolean navigation=glyph.isNavigation();
-        clickable(frame,title,navigation?Color.TRANSPARENT:p.paper,navigation?0:p.line,handler);
+        boolean borderless=glyph.isNavigation()||glyph==Glyph.EYE||glyph==Glyph.CLOSED_EYE;
+        clickable(frame,title,borderless?Color.TRANSPARENT:p.paper,borderless?0:p.line,handler);
         return frame;
     }
     LinearLayout button(String title,Glyph glyph,boolean primary,Runnable action){

@@ -203,3 +203,10 @@ Windows packaging and native startup passed. Android 0.5.0 installed in place wi
 - Windows also permits navigation at startup and after auto-lock. Private screens provide an Unlock action. Back and Forward use the same Phosphor Fill triangle as Android.
 - The desktop requests the invitation from the running local node whose card was clicked, including nodes on another chain. The QR panel displays that node's actual endpoint. Repeat invitations retain the same target without switching the desktop wallet.
 - The invitation format, certificate verification, listening ports, storage versions and consensus rules are unchanged. Android arm64 and x86_64 share the updated Rust connection diagnostics. Build and test evidence is in var/pairing-075.
+
+## Hotspot stability and wallet controls
+
+- The core phone client now carries a TLS handshake through short socket read timeouts within its eight-second deadline. Android shows Reconnecting during the first transient failure after a verified connection and checks again while Network is open. Pairing and request authentication remain required, and no application request is retried by the new handshake loop.
+- Desktop wallet 0.7.2 and Android wallet 0.7.6 use an unframed balance visibility button. Header network text has no dropdown arrow. The iOS edit is source-only on this Windows host.
+- Core, desktop, Android, and the Rust mobile bridge passed their local regression suites. The validation record documents the reproduction, concurrency stress, dependency findings, and platform limits. Raw logs and release evidence are under var/stability-076.
+- The physical hotspot follow-up needs an authorized phone. The Linux GNU ThreadSanitizer suite remains pending a compatible runner.

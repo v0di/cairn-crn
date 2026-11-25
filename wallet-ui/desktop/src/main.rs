@@ -595,15 +595,22 @@ impl Wallet {
     }
 
     fn toolbar_icon(&self, ui: &mut Ui, theme: Theme, glyph: Icon, label: &str) -> egui::Response {
+        let borderless = matches!(glyph, Icon::Eye | Icon::EyeOff);
         let response = ui.add(
             egui::Button::new("")
+                .frame(!borderless)
                 .corner_radius(0)
                 .min_size(vec2(34., 37.)),
         );
         response
             .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label));
-        icon(ui.painter(), response.rect.center(), 21., glyph, theme.ink);
-        if response.has_focus() {
+        let ink = if borderless && (response.hovered() || response.has_focus()) {
+            theme.teal
+        } else {
+            theme.ink
+        };
+        icon(ui.painter(), response.rect.center(), 21., glyph, ink);
+        if !borderless && response.has_focus() {
             ui.painter().rect_stroke(
                 response.rect,
                 0,

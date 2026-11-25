@@ -138,7 +138,7 @@ final class WalletPane {
         ui.add(identity,wallet,0);
         ui.add(identity,ui.label("Wallet",11,ui.p.quiet(),false),3);
         ui.expand(account,identity);
-        account.addView(ui.icon(CHEVRON,ui.p.quiet()),new LinearLayout.LayoutParams(ui.dp(18),ui.dp(18)));
+
         ui.clickable(account,"Choose wallet. "+a.name,ui.p.paper(),0,()->input.action("wallet-picker"));
         ui.expand(bar,account);
         var chip=new LinearLayout.LayoutParams(-2,-2);
@@ -153,13 +153,14 @@ final class WalletPane {
         String state=switch(a.connection){
             case "Connected"->"Connected";
             case "Connection lost"->"Offline";
+            case "Reconnecting"->"Reconnecting";
             case "Node is behind"->"Node behind";
             default->"No node";
         };
         int color=switch(state){
             case "Connected"->ui.p.green();
             case "Offline"->ui.p.red();
-            case "Node behind"->ui.p.amber();
+            case "Node behind","Reconnecting"->ui.p.amber();
             default->ui.p.quiet();
         };
         ui.add(info,ui.signal(state,color,11),4);

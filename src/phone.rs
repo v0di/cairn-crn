@@ -523,6 +523,26 @@ fn exchange(
     let tcp = host.connect()?;
     let server = ClientConnection::new(config, host.name.clone())?;
     let mut stream = StreamOwned::new(server, DeadlineSocket::new(tcp));
+    // Complete TLS before the first application write. The socket's short read
+    // timeout polls for progress and must not abort a handshake that can continue.
+    while stream.conn.is_handshaking() {
+        stream.sock.check().map_err(|_| "phone-timeout")?;
+        match stream.conn.complete_io(&mut stream.sock) {
+            Ok((0, 0)) if stream.conn.is_handshaking() => return Err("peer-closed".into()),
+            Ok(_) => {}
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::WouldBlock
+                        | io::ErrorKind::TimedOut
+                        | io::ErrorKind::Interrupted
+                ) => {}
+            Err(error) => {
+                stream.sock.check().map_err(|_| "phone-timeout")?;
+                return Err(error.into());
+            }
+        }
+    }
     wire::write(
         &mut stream,
         MAGIC,

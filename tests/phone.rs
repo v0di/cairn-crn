@@ -99,6 +99,67 @@ fn edit_invite(encoded: &str, edit: impl FnOnce(&mut Value)) -> RunResult<String
 }
 
 #[test]
+fn concurrent_connections_consume_one_invitation_once() -> RunResult<()> {
+    let temp = Area::new()?;
+    let fixture = Fixture::new(&temp.0.join("node"))?;
+    let net = fixture.engine.store.net;
+    for _ in 0..12 {
+        let invitation = fixture.phone.issue()?;
+        let start = std::sync::Barrier::new(2);
+        let results = thread::scope(|scope| {
+            let enroll = || {
+                start.wait();
+                PhoneClient::pair(&invitation, net)
+            };
+            let first = scope.spawn(enroll);
+            let second = enroll();
+            (first.join().map_err(|_| "pairing test worker"), second)
+        });
+        match (results.0?, results.1) {
+            (Ok(client), Err(error)) | (Err(error), Ok(client)) => {
+                assert_eq!(error.to_string(), "phone-invitation-invalid");
+                assert_eq!(client.call("status", json!({}))?["height"], 0);
+            }
+            _ => return Err("invitation must produce exactly one authenticated session".into()),
+        }
+    }
+    assert_eq!(
+        fixture.phone.devices()?["devices"].as_array().map(Vec::len),
+        Some(12)
+    );
+    Ok(())
+}
+
+#[test]
+fn phone_pairing_tolerates_delayed_tls_handshake() -> RunResult<()> {
+    let temp = Area::new()?;
+    let net = Network::named("regtest")?;
+    let gateway = Gateway::bind("127.0.0.1:0".parse()?, "127.0.0.1:0", net)?;
+    let phone = gateway.pairing();
+    let invitation = phone.issue()?;
+    let engine = Arc::new(Engine::new(Store::open(
+        &temp.0.join("node"),
+        net,
+        None,
+        DEFAULT_DISK,
+    )?));
+    let server = engine.clone();
+    let thread = thread::spawn(move || {
+        // The listener is already bound. TCP connects immediately, but TLS is delayed.
+        thread::sleep(std::time::Duration::from_millis(750));
+        gateway.serve(server)
+    });
+    let _fixture = Fixture {
+        engine,
+        phone,
+        thread: Some(thread),
+    };
+    let client = PhoneClient::pair(&invitation, net)?;
+    assert_eq!(client.call("status", json!({}))?["height"], 0);
+    Ok(())
+}
+
+#[test]
 fn testnet_wallet_pairs_and_reconnects_with_an_explicit_testnet_invitation() -> RunResult<()> {
     let temp = Area::new()?;
     let net = Network::named("testnet")?;

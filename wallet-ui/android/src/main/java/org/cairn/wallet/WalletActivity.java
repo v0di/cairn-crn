@@ -113,12 +113,12 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
         Runnable resume=localNetworkResume;
         localNetworkResume=null;
         if(resume!=null&&!stale(localNetworkScope))resume.run();
-        if(!isLocked() && profile.optBoolean("hasWallet"))requestStatus(false);
+        requestStatus(false);
         cycle.removeCallbacks(refreshTimer);cycle.postDelayed(refreshTimer,7000);
     }
 
     private final Runnable refreshTimer=new Runnable(){
-        @Override public void run(){if(!foreground)return;if(screen==HOME || screen==ACTIVITY)requestStatus(false);cycle.postDelayed(this,7000);}
+        @Override public void run(){if(!foreground)return;if(screen==HOME||screen==ACTIVITY||screen==NETWORK)requestStatus(false);cycle.postDelayed(this,7000);}
     };
 
     @Override protected void onStop(){
@@ -226,6 +226,17 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
         requestStatus(false);
     }
 
+    static String reportedNodeState(String previous,String state,String issue,boolean manual){
+        if(!manual&&previous.equals("connected")&&state.equals("disconnected")){
+            return switch(issue){
+                case "phone-connect","phone-connect-timeout","phone-route-unreachable","phone-port-refused",
+                     "phone-resolve","phone-timeout","frame-timeout","peer-closed"->"retrying";
+                default->state;
+            };
+        }
+        return state;
+    }
+
     void requestStatus(boolean reconnect){
         if(busy||requestingRefresh||loadingProfile||storageFailed||!foreground)return;
         if(needsLocalNetworkPermission()&&localEndpoint(profile.optString("endpoint"))){
@@ -255,6 +266,8 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
                         if(status.optLong("lastContact")==0&&node.optLong("lastContact")!=0)
                             put(status,"lastContact",node.optLong("lastContact"));
                     }
+                    String state=reportedNodeState(node.optString("state"),status.optString("state"),status.optString("problem"),reconnect);
+                    put(status,"state",state);
                     requestingRefresh=false;node=status;
                     if(data!=null){
                         JSONObject latest=data.optJSONObject("history"),prior=view.optJSONObject("history");
@@ -764,7 +777,7 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
         if(!theme().equals("system"))dark=theme().equals("dark");
         JSONObject funds=view.optJSONObject("balance");
         String state=node.optString("state");
-        String connection=switch(state){case "connected"->"Connected";case "disconnected"->"Connection lost";default->"Node not configured";};
+        String connection=switch(state){case "connected"->"Connected";case "disconnected"->"Connection lost";case "retrying"->"Reconnecting";default->"Node not configured";};
         String label="No active node";
         var nodes=profile.optJSONArray("nodes");
         if(nodes!=null)for(int i=0;i<nodes.length();i++){var candidate=nodes.optJSONObject(i);if(candidate!=null&&candidate.optBoolean("active"))label=candidate.optString("name");}
@@ -776,7 +789,7 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
             chain==null?"—":"Height "+String.format(Locale.US,"%,d",chain.optLong("height")),
             elapsed(node.optLong("lastContact")*1000),connection,number(funds,"spendable"),number(funds,"confirmed"),number(funds,"unconfirmed"),number(funds,"immature"),number(funds,"reserved"),
             !refreshed?(requestingRefresh?"Loading wallet data":"Balance unavailable"):
-                (state.equals("disconnected")?"Cached balance · ":"Updated ")+elapsed(refreshedAt),
+                (state.equals("connected")?"Updated ":"Cached balance · ")+elapsed(refreshedAt),
             entries,review.optString("amount"),review.optString("fee"),review.optString("total"),review.optString("address"),problem);
         if(ink==null||ink.dark!=dark)ink=new Ink(this,dark);
         pane=new WalletPane(this,ink,account,this,hidden,busy,0);
