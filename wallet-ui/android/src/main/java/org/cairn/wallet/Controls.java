@@ -65,7 +65,7 @@ final class Controls {
         if(owner.loadingProfile){ui.add(info,new android.widget.ProgressBar(owner),8);return;}
         if(owner.storageFailed){
             description(ui,info,"Cairn couldn’t read the selected network’s wallet storage.");
-            button(ui,info,"Retry",ARROW,true,()->owner.openNetwork(owner.network));return;
+            button(ui,info,"Retry",null,true,()->owner.openNetwork(owner.network));return;
         }
         description(ui,info,owner.networkTitle());
         if(owner.setupMode.isEmpty()){
@@ -88,7 +88,7 @@ final class Controls {
             owner.finishSetup(input);return true;
         });
         description(ui,info,"Use 12–1,024 bytes. Keep the password with your backup.");
-        button(ui,info,owner.busy?"Working…":"Continue",ARROW,true,()->owner.finishSetup(input));
+        button(ui,info,owner.busy?"Working…":"Continue",FORWARD,true,()->owner.finishSetup(input));
         button(ui,info,"Cancel",BACK,false,()->{owner.setupMode="";owner.render();});
     }
 
@@ -181,7 +181,7 @@ final class Controls {
         if(owner.profile.isNull("endpoint")){
             description(ui,details,"Connect a node to review the network fee and submit a payment.");
             button(ui,details,"Open Network",NETWORK,false,()->owner.navigate(WalletPane.Screen.NETWORK));
-        }else button(ui,details,"Review payment",ARROW,true,owner::prepare);
+        }else button(ui,details,"Review payment",FORWARD,true,owner::prepare);
     }
 
     private void authorize(Ink ui,WalletPane pane,LinearLayout body){
@@ -195,7 +195,7 @@ final class Controls {
         });
         button(ui,panel,owner.busy?"Submitting…":"Sign and submit",LOCK,true,()->owner.submitPayment(password));
         button(ui,panel,"Back to review",BACK,false,()->owner.navigate(WalletPane.Screen.REVIEW));
-        if(!owner.problem.isEmpty())button(ui,panel,"Review again",ARROW,false,()->owner.navigate(WalletPane.Screen.SEND));
+        if(!owner.problem.isEmpty())button(ui,panel,"Review again",BACK,false,()->owner.navigate(WalletPane.Screen.SEND));
     }
 
     private void result(Ink ui,LinearLayout body){
@@ -244,7 +244,7 @@ final class Controls {
             button(ui,panel,"Paste invitation",null,false,owner::pastePairing);
         }else{
             field(ui,panel,"Recipient address",owner.scanned,InputType.TYPE_CLASS_TEXT,value->owner.scanned=value);
-            button(ui,panel,"Use recipient",ARROW,true,()->owner.acceptCode(owner.scanned.trim()));
+            button(ui,panel,"Use recipient",FORWARD,true,()->owner.acceptCode(owner.scanned.trim()));
         }
         if(!owner.busy)owner.camera(camera,torch);
     }

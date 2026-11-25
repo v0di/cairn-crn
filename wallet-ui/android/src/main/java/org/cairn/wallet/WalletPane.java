@@ -327,7 +327,7 @@ final class WalletPane {
         ui.add(details,ui.button("Copy address",COPY,false,()->input.action("copy-recipient")),10);
         ui.add(content,details,14);
         if(!a.issue.isEmpty())ui.add(content,ui.signal(a.issue,ui.p.red(),13),9);
-        ui.add(content,ui.button("Continue to authorization",LOCK,true,()->input.action("AUTHORIZE")),15);
+        ui.add(content,ui.button("Continue to authorization",FORWARD,true,()->input.action("AUTHORIZE")),15);
         ui.add(content,ui.button("Edit details",BACK,false,()->input.action("SEND")),8);
     }
 

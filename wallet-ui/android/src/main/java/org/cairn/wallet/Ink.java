@@ -30,12 +30,16 @@ final class Ink {
         GRID('\ue464'), LIST('\ue3ec'), WALLET('\ue68a'), NETWORK('\uedde'),
         GEAR('\ue434'), SEND('\ue522'), RECEIVE('\ue51c'), REWARD('\ue1da'), SCAN('\uebb6'),
         EYE('\ue220'), CLOSED_EYE('\ue224'), LOCK('\ue308'), LOCK_OPEN('\ue30a'), CHEVRON('\ue136'),
-        COPY('\ue1ca'), BACK('\ue138'), ARROW('\ue06c');
+        COPY('\ue1ca'), BACK('\ue3d0'), FORWARD('\ue3d0');
 
         final String character;
 
         Glyph(char character) {
             this.character = Character.toString(character);
+        }
+
+        boolean isNavigation() {
+            return this == BACK || this == FORWARD;
         }
     }
     record Palette(int canvas,int paper,int layer,int text,int quiet,int line,int teal,int action,int actionText,int selected,int green,int amber,int red,
@@ -178,26 +182,38 @@ final class Ink {
         image.setContentDescription("CAIRN mountain");
         return image;
     }
-    View icon(Glyph glyph,int color){return new SolidIcon(context,icons,glyph,color);}
+    View icon(Glyph glyph,int color){
+        var icon=new SolidIcon(context,icons,glyph,color);
+        if(glyph==Glyph.BACK)icon.setRotation(180);
+        return icon;
+    }
     View iconButton(Glyph glyph,String title,Runnable handler){
         var frame=new FrameLayout(context);
         frame.setMinimumWidth(dp(44));frame.setMinimumHeight(dp(44));
         var size=new FrameLayout.LayoutParams(dp(22),dp(22),Gravity.CENTER);
         frame.addView(icon(glyph,p.text),size);
-        clickable(frame,title,p.paper,p.line,handler);
+        boolean navigation=glyph.isNavigation();
+        clickable(frame,title,navigation?Color.TRANSPARENT:p.paper,navigation?0:p.line,handler);
         return frame;
     }
     LinearLayout button(String title,Glyph glyph,boolean primary,Runnable action){
         var control=row();control.setGravity(Gravity.CENTER);control.setMinimumHeight(dp(46));
         control.setPadding(dp(8),dp(9),dp(8),dp(9));
         int foreground=primary?p.actionText:p.text;
-        if(glyph!=null){
-            var geometry=new LinearLayout.LayoutParams(dp(19),dp(19));
-            geometry.setMarginEnd(dp(6));control.addView(icon(glyph,foreground),geometry);
-        }
         var titleView=centered(title,13,foreground,true);
         control.addView(titleView,new LinearLayout.LayoutParams(-2,-2));
-        clickable(control,title,primary?p.action:p.paper,primary?0:p.line,action);
+        if(glyph!=null){
+            var geometry=new LinearLayout.LayoutParams(dp(19),dp(19));
+            if(glyph==Glyph.FORWARD){
+                geometry.setMarginStart(dp(6));
+                control.addView(icon(glyph,foreground),geometry);
+            }else{
+                geometry.setMarginEnd(dp(6));
+                control.addView(icon(glyph,foreground),0,geometry);
+            }
+        }
+        boolean navigation=glyph!=null&&glyph.isNavigation();
+        clickable(control,title,primary?p.action:p.paper,primary||navigation?0:p.line,action);
         return control;
     }
     void clickable(View view,String title,int color,int border,Runnable handler){

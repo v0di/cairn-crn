@@ -4,7 +4,7 @@
   "desktop": "cairn-wallet-windows-x64-banking-041",
   "walletUi": {
     "desktopVersion": "0.7.0",
-    "androidVersion": "0.7.2",
-    "androidBuild": 27
+    "androidVersion": "0.7.3",
+    "androidBuild": 28
   }
 }
