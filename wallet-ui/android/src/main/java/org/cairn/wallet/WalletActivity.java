@@ -57,7 +57,7 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
     private byte[] pendingBackup;
     private String feedback="";
     private long refreshedAt;
-    private long fileContext;
+    private long fileContext=-1;
     private ImagePick imagePick;
     private String recipientAfterUnlock="";
     private Runnable localNetworkRetry,localNetworkResume;
@@ -68,7 +68,8 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
 
     JSONObject profile=new JSONObject(),node=new JSONObject(),view=new JSONObject(),review=new JSONObject();
     JSONObject outcome=new JSONObject(),inspected=new JSONObject(),selected=new JSONObject();
-    WalletPane.Screen screen=SETUP;
+    WalletPane.Screen screen=HOME;
+    private WalletPane.Screen setupReturn=HOME;
     String network="testnet",problem="",setupMode="",walletName="",imported="",nodeName="",invitation="";
     String recipient="",amount="",scanned="",query="";
     boolean busy,hidden,loadingProfile,storageFailed,pairingScan;
@@ -97,9 +98,14 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
             else{problem=message("android-local-permission");render();}
         });
         getOnBackPressedDispatcher().addCallback(this,new OnBackPressedCallback(true){
-            @Override public void handleOnBackPressed(){if(screen==HOME || screen==LOCKED || screen==SETUP)finish();else back();}
+            @Override public void handleOnBackPressed(){if(screen==HOME || screen==LOCKED)finish();else back();}
         });
         openNetwork(network);
+    }
+
+    @Override public void onConfigurationChanged(Configuration configuration) {
+        super.onConfigurationChanged(configuration);
+        if(pane!=null)render();
     }
 
     @Override protected void onResume(){
@@ -147,9 +153,14 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
     void openNetwork(String next){openNetwork(next,null);}
 
     private void openNetwork(String next,PairingChoice pending) {
+        WalletPane.Screen destination=switch(screen){
+            case ACTIVITY,WALLETS,NETWORK,SETTINGS->screen;
+            case PAIR_NODE->NETWORK;
+            default->HOME;
+        };
         long scope=++version;
         closeDialog();stopCamera();wipePrivate();
-        profile=new JSONObject();node=new JSONObject();network=next;screen=SETUP;
+        profile=new JSONObject();node=new JSONObject();network=next;screen=destination;
         nativeUnlocked=false;storageFailed=false;loadingProfile=true;busy=true;problem="";
         render();
         worker.execute(()->{
@@ -159,7 +170,7 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
                 JSONObject loaded=core.request(command("workspace"),new byte[0]);
                 runOnUiThread(()->{
                     if(stale(scope))return;
-                    busy=false;loadingProfile=false;adopt(loaded);
+                    busy=false;loadingProfile=false;adopt(loaded,destination);
                     if(pending!=null&&foreground){
                         invitation=pending.code();inspected=pending.preview();nodeName=pending.name();
                         screen=PAIR_NODE;pairNode();
@@ -252,18 +263,29 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
         });
     }
 
+    @Override public boolean hasWallet(){return profile.optBoolean("hasWallet");}
     boolean isLocked(){return profile.optBoolean("locked",true);}
-    private void adopt(JSONObject next){
-        wipePrivate();profile=next;nativeUnlocked=!isLocked()&&next.optBoolean("hasWallet");
-        screen=!next.optBoolean("hasWallet")?SETUP:isLocked()?LOCKED:HOME;
+
+    static WalletPane.Screen walletDestination(WalletPane.Screen destination,boolean hasWallet,boolean locked){
+        if(hasWallet&&locked&&(destination==HOME||destination==ACTIVITY))return LOCKED;
+        return destination;
+    }
+
+    private void adopt(JSONObject next,WalletPane.Screen destination){
+        wipePrivate();profile=next;nativeUnlocked=!isLocked()&&hasWallet();
+        screen=walletDestination(destination,hasWallet(),isLocked());
         render();requestStatus(false);
+    }
+
+    private void clearSetup(){
+        setupMode="";imported="";walletName="";fileContext=-1;
     }
 
     private void wipePrivate(){
         view=new JSONObject();review=new JSONObject();outcome=new JSONObject();selected=new JSONObject();
         inspected=new JSONObject();invitation="";scanned="";recipient="";amount="";query="";
         imagePick=null;recipientAfterUnlock="";localNetworkRetry=null;localNetworkResume=null;
-        setupMode="";imported="";walletName="";feedback="";refreshed=false;requestingRefresh=false;
+        clearSetup();feedback="";refreshed=false;requestingRefresh=false;
     }
 
     void lock(){
@@ -278,7 +300,8 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
     void navigate(WalletPane.Screen next){
         if(busy)return;
         problem="";
-        if((next==HOME||next==ACTIVITY)&&isLocked())next=profile.optBoolean("hasWallet")?LOCKED:SETUP;
+        next=walletDestination(next,hasWallet(),isLocked());
+        if(screen==SETUP&&next!=SETUP)clearSetup();
         if((next==HOME||next==ACTIVITY||next==WALLETS||next==NETWORK||next==SETTINGS)&&next!=screen){
             invitation="";inspected=new JSONObject();
             if(screen==REVIEW||screen==AUTHORIZE){
@@ -305,18 +328,26 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
     private void back(){
         switch(screen){
             case REVIEW->navigate(SEND);case AUTHORIZE->navigate(REVIEW);case TRANSACTION->navigate(ACTIVITY);
-            case SCANNER->navigate(pairingScan?NETWORK:SEND);case PAIR_NODE->navigate(NETWORK);default->navigate(isLocked()?(profile.optBoolean("hasWallet")?LOCKED:SETUP):HOME);
+            case SCANNER->navigate(pairingScan?NETWORK:SEND);case PAIR_NODE->navigate(NETWORK);
+            case SETUP->cancelSetup();default->navigate(HOME);
         }
     }
 
-    void setup(String operation){setupMode=operation;walletName="";imported="";screen=SETUP;problem="";render();}
+    void setup(String operation){
+        if(busy||storageFailed)return;
+        if(screen!=SETUP)setupReturn=screen;
+        clearSetup();
+        setupMode=operation;screen=SETUP;problem="";render();
+    }
+
+    void cancelSetup(){navigate(setupReturn);}
     void finishSetup(EditText password){
         if(busy)return;
         if(walletName.trim().isEmpty()){problem="Enter a wallet name.";render();return;}
         if(setupMode.equals("restore-wallet")&&imported.isEmpty()){problem="Choose an encrypted wallet file.";render();return;}
         String op=setupMode;
         JSONObject request=op.equals("restore-wallet")?command(op,"name",walletName.trim(),"envelope",imported):command(op,"name",walletName.trim());
-        work(request,takeSecret(password),next->{imported="";adopt(next);confirm(op.equals("restore-wallet")?"Wallet restored":"Wallet created");});
+        work(request,takeSecret(password),next->{adopt(next,HOME);confirm(op.equals("restore-wallet")?"Wallet restored":"Wallet created");});
     }
 
     void chooseBackup(){
@@ -328,7 +359,7 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
         fileContext=version;chooseWallet.launch(new String[]{"application/octet-stream","*/*"});
     }
     private void importWallet(Uri uri){
-        if(uri==null||fileContext!=version)return;
+        if(uri==null||fileContext!=version||screen!=SETUP||!setupMode.equals("restore-wallet"))return;
         long scope=version;
         worker.execute(()->{
             try(InputStream input=getContentResolver().openInputStream(uri)){
@@ -343,8 +374,12 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
                 if(used==0||used>4096)throw new IOException("wallet-size");
                 String envelope=android.util.Base64.encodeToString(bytes,0,used,android.util.Base64.NO_WRAP);
                 Arrays.fill(bytes,(byte)0);
-                runOnUiThread(()->{if(!stale(scope)){imported=envelope;screen=SETUP;render();}});
-            }catch(Exception error){runOnUiThread(()->{if(!stale(scope))failure(error);});}
+                runOnUiThread(()->{
+                    if(!stale(scope)&&screen==SETUP&&setupMode.equals("restore-wallet")){
+                        imported=envelope;render();
+                    }
+                });
+            }catch(Exception error){runOnUiThread(()->{if(!stale(scope)&&screen==SETUP)failure(error);});}
         });
     }
 
@@ -355,7 +390,7 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
             return;
         }
         ++version;wipePrivate();profile.remove("address");put(profile,"locked",true);
-        call(this::adopt,"select-wallet","id",id);
+        call(next->adopt(next,HOME),"select-wallet","id",id);
     }
 
     void rename(JSONObject row,boolean wallet){
@@ -381,7 +416,7 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
 
     void removeWallet(JSONObject row){
         askPassword("Remove "+row.optString("name"),"The encrypted wallet file stays on this device. Keep its backup and password.",password->
-            work(command("remove-wallet","id",row.optString("id")),password,next->{adopt(next);confirm("Wallet removed from list");}));
+            work(command("remove-wallet","id",row.optString("id")),password,next->{adopt(next,WALLETS);confirm("Wallet removed from list");}));
     }
 
     private void askPassword(String title,String description,Consumer<byte[]> authorized){
@@ -679,7 +714,10 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
         return "dark".equals(theme)?AppCompatDelegate.MODE_NIGHT_YES:"light".equals(theme)?AppCompatDelegate.MODE_NIGHT_NO:AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM;
     }
     void theme(String next){
-        getPreferences(MODE_PRIVATE).edit().putString("appearance",next).apply();getDelegate().setLocalNightMode(themeMode(next));render();
+        if(next.equals(theme()))return;
+        getPreferences(MODE_PRIVATE).edit().putString("appearance",next).apply();
+        getDelegate().setLocalNightMode(themeMode(next));
+        render();
     }
     String networkTitle(){return networkTitle(network);}
     static String networkTitle(String network){return switch(network){case "mainnet"->"Mainnet";case "regtest"->"Regtest";default->"Testnet";};}

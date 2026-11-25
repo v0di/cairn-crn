@@ -36,6 +36,7 @@ final class WalletPane {
     interface Input {
         void action(String operation);
         void unlock(EditText entry);
+        default boolean hasWallet(){return true;}
         default boolean pairingScanner(){return false;}
         default void mount(Screen page,WalletPane pane,LinearLayout body){}
     }
@@ -83,10 +84,13 @@ final class WalletPane {
             default->Screen.HOME;
         });
         switch(screen){
-            case HOME->home();
+            case HOME->{
+                if(input.hasWallet())home();
+                else{input.mount(screen,this,content);connection();}
+            }
             case REVIEW->review();
             case LOCKED->locked();
-            case ACTIVITY->{input.mount(screen,this,content);history(false);}
+            case ACTIVITY->{input.mount(screen,this,content);if(input.hasWallet())history(false);}
             case NETWORK->{connection();input.mount(screen,this,content);}
             default->input.mount(screen,this,content);
         }
@@ -172,7 +176,7 @@ final class WalletPane {
     private void topBar(Screen screen){
         var bar=ui.row();bar.setPadding(ui.dp(14),ui.dp(5),ui.dp(19),ui.dp(6));
         bar.setBackgroundColor(ui.p.paper());
-        if(screen!=Screen.NETWORK&&screen!=Screen.SETUP){
+        if(screen!=Screen.NETWORK){
             bar.addView(ui.iconButton(BACK,"Go back",()->input.action("back")),new LinearLayout.LayoutParams(ui.dp(48),ui.dp(48)));
         }
         var name=ui.label(title(screen),18,ui.p.text(),true);name.setPadding(ui.dp(11),0,0,0);ui.expand(bar,name);

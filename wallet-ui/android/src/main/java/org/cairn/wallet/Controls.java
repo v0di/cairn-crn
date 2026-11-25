@@ -24,6 +24,7 @@ final class Controls {
     void mount(WalletPane.Screen page,WalletPane pane,LinearLayout body){
         Ink ui=pane.ui;
         switch(page){
+            case HOME->emptyHome(ui,body);
             case SETUP->setup(ui,pane,body);
             case WALLETS->wallets(ui,pane,body);
             case NETWORK->network(ui,pane,body);
@@ -60,23 +61,31 @@ final class Controls {
         ui.add(parent,field,6);return field;
     }
 
-    private void setup(Ink ui,WalletPane pane,LinearLayout body) {
-        var info=box(ui,body,owner.loadingProfile?"Loading wallet":"Set up your wallet");
-        if(owner.loadingProfile){ui.add(info,new android.widget.ProgressBar(owner),8);return;}
+    private boolean showStorageStatus(Ink ui,LinearLayout body){
+        if(owner.loadingProfile){
+            var panel=box(ui,body,"Loading wallet storage");
+            ui.add(panel,new android.widget.ProgressBar(owner),8);
+            return true;
+        }
         if(owner.storageFailed){
-            description(ui,info,"Cairn couldn’t read the selected network’s wallet storage.");
-            button(ui,info,"Retry",null,true,()->owner.openNetwork(owner.network));return;
+            var panel=box(ui,body,"Wallet storage unavailable");
+            description(ui,panel,"Cairn couldn’t read the selected network’s wallet storage.");
+            button(ui,panel,"Retry",null,true,()->owner.openNetwork(owner.network));
+            return true;
         }
+        return false;
+    }
+
+    private void emptyHome(Ink ui,LinearLayout body){
+        if(showStorageStatus(ui,body))return;
+        var panel=box(ui,body,"No wallet selected");
+        description(ui,panel,"You can create or restore a wallet from the Wallets tab.");
+        button(ui,panel,"Manage wallets",WALLET,false,()->owner.navigate(WalletPane.Screen.WALLETS));
+    }
+
+    private void setup(Ink ui,WalletPane pane,LinearLayout body) {
+        var info=box(ui,body,owner.setupMode.equals("restore-wallet")?"Restore an encrypted wallet":"Create a new wallet");
         description(ui,info,owner.networkTitle());
-        if(owner.setupMode.isEmpty()){
-            button(ui,info,"Create wallet",WALLET,true,()->owner.setup("create-wallet"));
-            description(ui,info,"Start a new encrypted CRN wallet.");
-            button(ui,info,"Restore wallet",WALLET,false,()->owner.setup("restore-wallet"));
-            description(ui,info,"Import an encrypted Cairn wallet file. The original stays in place.");
-            button(ui,info,"Choose network",NETWORK,false,()->owner.action("network-picker"));
-            button(ui,info,"Configure a node",NETWORK,false,()->owner.navigate(WalletPane.Screen.NETWORK));
-            return;
-        }
         field(ui,info,"Wallet name",owner.walletName,InputType.TYPE_CLASS_TEXT,value->owner.walletName=value);
         if(owner.setupMode.equals("restore-wallet")){
             button(ui,info,"Choose encrypted wallet",WALLET,false,owner::chooseBackup);
@@ -89,10 +98,11 @@ final class Controls {
         });
         description(ui,info,"Use 12–1,024 bytes. Keep the password with your backup.");
         button(ui,info,owner.busy?"Working…":"Continue",FORWARD,true,()->owner.finishSetup(input));
-        button(ui,info,"Cancel",BACK,false,()->{owner.setupMode="";owner.render();});
+        button(ui,info,"Cancel",BACK,false,owner::cancelSetup);
     }
 
     private void wallets(Ink ui,WalletPane pane,LinearLayout body){
+        if(showStorageStatus(ui,body))return;
         var list=owner.profile.optJSONArray("wallets");
         if(list!=null)for(int i=0;i<list.length();i++){
             JSONObject row=list.optJSONObject(i);if(row==null)continue;
@@ -266,6 +276,12 @@ final class Controls {
     }
 
     private void activity(Ink ui,LinearLayout body){
+        if(showStorageStatus(ui,body))return;
+        if(!owner.hasWallet()){
+            var panel=box(ui,body,"No wallet selected");
+            description(ui,panel,"Select a wallet to see its transactions.");
+            return;
+        }
         var bar=ui.row();
         String[] titles={"All","Sent","Received"};
         for(int i=0;i<titles.length;i++){int index=i;ui.expand(bar,ui.button(titles[i],null,owner.historyMode==i,()->{owner.historyMode=index;owner.render();}));}
