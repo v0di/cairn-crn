@@ -48,6 +48,7 @@ final class WalletPane {
     private final boolean hidden;
     private final int widthCap;
     private LinearLayout root, content;
+    private ScrollView scroll;
     private FrameLayout surface;
     private View notice;
     private final boolean busy;
@@ -71,7 +72,7 @@ final class WalletPane {
         boolean tab=List.of(Screen.HOME,Screen.ACTIVITY,Screen.WALLETS,Screen.SETTINGS).contains(screen);
         if(tab) header();
         else if(screen!=Screen.LOCKED) topBar(screen);
-        var scroll=new ScrollView(activity);
+        scroll=new ScrollView(activity);
         scroll.setFillViewport(true);scroll.setClipToPadding(false);
         root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
         content=ui.column();
@@ -110,6 +111,21 @@ final class WalletPane {
             @Override public void onViewDetachedFromWindow(View detached) {}
         });
         return surface;
+    }
+
+    int scrollPosition(){
+        return scroll.getScrollY();
+    }
+
+    void restoreScrollPosition(int position){
+        if(position<=0)return;
+        scroll.addOnLayoutChangeListener(new View.OnLayoutChangeListener(){
+            @Override public void onLayoutChange(View view,int left,int top,int right,int bottom,
+                                                  int oldLeft,int oldTop,int oldRight,int oldBottom){
+                view.removeOnLayoutChangeListener(this);
+                view.scrollTo(0,position);
+            }
+        });
     }
 
     void notice(String message){

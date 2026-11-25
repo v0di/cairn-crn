@@ -237,13 +237,20 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
         return state;
     }
 
+    private void renderStatus(){
+        boolean keepPosition=screen==NETWORK&&pane!=null;
+        int position=keepPosition?pane.scrollPosition():0;
+        render();
+        if(keepPosition)pane.restoreScrollPosition(position);
+    }
+
     void requestStatus(boolean reconnect){
         if(busy||requestingRefresh||loadingProfile||storageFailed||!foreground)return;
         if(needsLocalNetworkPermission()&&localEndpoint(profile.optString("endpoint"))){
             if(reconnect)allowLocalNetwork(()->requestStatus(true));
             else if(!node.optString("problem").equals("android-local-permission")){
                 put(node,"state","disconnected");put(node,"problem","android-local-permission");
-                if(screen==HOME||screen==NETWORK)render();
+                if(screen==HOME||screen==NETWORK)renderStatus();
             }
             return;
         }
@@ -275,12 +282,12 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
                             latest.optJSONArray("entries")!=null&&prior.optJSONArray("entries")!=null&&prior.optJSONArray("entries").length()>latest.optJSONArray("entries").length())put(data,"history",prior);
                         view=data;refreshed=true;refreshedAt=System.currentTimeMillis();
                     }
-                    if(!busy&&(screen==HOME||screen==NETWORK||screen==ACTIVITY&&!(getCurrentFocus() instanceof EditText)))render();
+                    if(!busy&&(screen==HOME||screen==NETWORK||screen==ACTIVITY&&!(getCurrentFocus() instanceof EditText)))renderStatus();
                 });
             }catch(Exception error){runOnUiThread(()->{
                 if(stale(scope))return;
                 requestingRefresh=false;put(node,"state","disconnected");
-                if(!busy&&(screen==HOME||screen==ACTIVITY||screen==NETWORK))render();
+                if(!busy&&(screen==HOME||screen==ACTIVITY||screen==NETWORK))renderStatus();
             });}
         });
     }
