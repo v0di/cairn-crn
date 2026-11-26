@@ -36,13 +36,13 @@ impl Theme {
     pub fn new(dark: bool) -> Self {
         let colors = if dark {
             [
-                0x1c1b25, 0x262431, 0x312e3f, 0xf4eff9, 0xc1b9d1, 0x484358, 0xb9e4d4, 0xb9e4d4,
-                0x192e28, 0x35463f, 0xa4dbb5, 0xf2d39c, 0xffb4c0, 0x35314b,
+                0x131e27, 0x1b2a34, 0x263944, 0xf4f6f5, 0xb4c3c6, 0x374c58, 0xa4dbec, 0xa4dbec,
+                0x152b37, 0x294856, 0x8cdbac, 0xf0d28a, 0xffb7b6, 0x243d4b,
             ]
         } else {
             [
-                0xf5f2f8, 0xfffcff, 0xefebf5, 0x29253b, 0x595169, 0xdcd5e8, 0x2e6c60, 0xcbe8dd,
-                0x1b3c33, 0xe0eee8, 0x267049, 0x805719, 0xa33e55, 0xe8e2f5,
+                0xf5f4ef, 0xfffefa, 0xeaece7, 0x192e38, 0x53636b, 0xd9ded9, 0x215b72, 0x174f66,
+                0xffffff, 0xdfeaec, 0x1b693e, 0x7b560a, 0x9d353b, 0xdcebee,
             ]
         };
         let [
@@ -84,7 +84,7 @@ impl Theme {
 
     pub fn apply(self, ui: &mut Ui) {
         let style = ui.style_mut();
-        style.spacing.item_spacing = vec2(7., 6.);
+        style.spacing.item_spacing = vec2(10., 8.);
         style.spacing.interact_size.y = 36.;
         style.spacing.slider_rail_height = 5.;
         style.spacing.button_padding = vec2(14., 7.);
@@ -164,6 +164,67 @@ pub fn heading(text: impl Into<String>, size: f32, ink: Color32) -> RichText {
         .color(ink)
 }
 
+pub fn headline(ui: &mut Ui, theme: Theme, title: &str) {
+    let response = ui.label(heading(title, 30., theme.ink));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, title));
+    ui.add_space(9.);
+}
+
+pub fn figure(text: impl Into<String>, size: f32, ink: Color32) -> RichText {
+    heading(text, size, ink)
+}
+
+pub fn panel(ui: &mut Ui, theme: Theme, fill: Color32, padding: i8, body: impl FnOnce(&mut Ui)) {
+    egui::Frame::new()
+        .fill(fill)
+        .stroke(Stroke::new(1., theme.line))
+        .corner_radius(CARD_RADIUS)
+        .inner_margin(padding)
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            body(ui);
+        });
+}
+
+pub fn split<T>(
+    ui: &mut Ui,
+    state: &mut T,
+    breakpoint: f32,
+    left_fraction: f32,
+    left: impl FnOnce(&mut T, &mut Ui),
+    right: impl FnOnce(&mut T, &mut Ui),
+) {
+    let width = ui.available_width();
+    if width < breakpoint {
+        left(state, ui);
+        ui.add_space(8.);
+        right(state, ui);
+        return;
+    }
+    ui.horizontal_top(|ui| {
+        let available = (width - 16.).max(0.);
+        ui.spacing_mut().item_spacing.x = 16.;
+        let left_width = available * left_fraction;
+        ui.allocate_ui_with_layout(
+            vec2(left_width, 0.),
+            egui::Layout::top_down(egui::Align::Min),
+            |column| {
+                column.set_width(left_width);
+                left(state, column);
+            },
+        );
+        let right_width = available - left_width;
+        ui.allocate_ui_with_layout(
+            vec2(right_width, 0.),
+            egui::Layout::top_down(egui::Align::Min),
+            |column| {
+                column.set_width(right_width);
+                right(state, column);
+            },
+        );
+    });
+}
+
 pub fn amount(ui: &mut Ui, value: String, size: f32, ink: Color32, unit_ink: Color32) {
     let unit = "CRN";
     let unit_size = 15.;
@@ -207,7 +268,7 @@ pub fn card(ui: &mut Ui, theme: Theme, padding: i8, add: impl FnOnce(&mut Ui)) {
         .fill(theme.paper)
         .stroke(Stroke::new(1., theme.line))
         .corner_radius(CARD_RADIUS)
-        .inner_margin(Margin::same(padding.min(17)))
+        .inner_margin(Margin::same(padding))
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             add(ui);

@@ -10,13 +10,13 @@
         079460230000000000000004 = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
         079460230000000000000005 = {isa = PBXFileReference; explicitFileType = wrapper.application; path = Cairn.app; sourceTree = BUILT_PRODUCTS_DIR; };
         079460230000000000000006 = {isa = PBXGroup; children = (079460230000000000000007, 079460230000000000000008); sourceTree = "<group>"; };
-        079460230000000000000007 = {isa = PBXGroup; children = (079460230000000000000001, 079460230000000000000002, 079460230000000000000003, 079460230000000000000004, 079460230000000000000017, 079460230000000000000019); path = Cairn; sourceTree = "<group>"; };
+        079460230000000000000007 = {isa = PBXGroup; children = (079460230000000000000001, 079460230000000000000002, 079460230000000000000003, 079460230000000000000004, 079460230000000000000017, 079460230000000000000019, 07946023000000000000001B, 07946023000000000000001D); path = Cairn; sourceTree = "<group>"; };
         079460230000000000000008 = {isa = PBXGroup; children = (079460230000000000000005); name = Products; sourceTree = "<group>"; };
         079460230000000000000009 = {isa = PBXBuildFile; fileRef = 079460230000000000000001; };
         07946023000000000000000A = {isa = PBXBuildFile; fileRef = 079460230000000000000002; };
         07946023000000000000000B = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (079460230000000000000009, 07946023000000000000000A); runOnlyForDeploymentPostprocessing = 0; };
         07946023000000000000000C = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
-        07946023000000000000000D = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (079460230000000000000018, 07946023000000000000001A); runOnlyForDeploymentPostprocessing = 0; };
+        07946023000000000000000D = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (079460230000000000000018, 07946023000000000000001A, 07946023000000000000001C, 07946023000000000000001E); runOnlyForDeploymentPostprocessing = 0; };
         07946023000000000000000E = {
             isa = PBXShellScriptBuildPhase;
             alwaysOutOfDate = 1;
@@ -47,11 +47,11 @@
             buildSettings = {
                 ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
                 CODE_SIGN_STYLE = Automatic;
-                CURRENT_PROJECT_VERSION = 16;
+                CURRENT_PROJECT_VERSION = 17;
                 ENABLE_USER_SCRIPT_SANDBOXING = NO;
                 GENERATE_INFOPLIST_FILE = NO;
                 INFOPLIST_FILE = Cairn/Info.plist;
-                MARKETING_VERSION = 0.4.1;
+                MARKETING_VERSION = 0.5.0;
                 ONLY_ACTIVE_ARCH = YES;
                 OTHER_LDFLAGS = ("$(inherited)", "$(DERIVED_FILE_DIR)/libcairn_mobile.a", "-framework", Security, "-framework", SystemConfiguration, "-liconv", "-lresolv");
                 PRODUCT_BUNDLE_IDENTIFIER = org.cairn.wallet.rustdev;
@@ -66,11 +66,11 @@
             buildSettings = {
                 ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
                 CODE_SIGN_STYLE = Automatic;
-                CURRENT_PROJECT_VERSION = 16;
+                CURRENT_PROJECT_VERSION = 17;
                 ENABLE_USER_SCRIPT_SANDBOXING = NO;
                 GENERATE_INFOPLIST_FILE = NO;
                 INFOPLIST_FILE = Cairn/Info.plist;
-                MARKETING_VERSION = 0.4.1;
+                MARKETING_VERSION = 0.5.0;
                 OTHER_LDFLAGS = ("$(inherited)", "$(DERIVED_FILE_DIR)/libcairn_mobile.a", "-framework", Security, "-framework", SystemConfiguration, "-liconv", "-lresolv");
                 PRODUCT_BUNDLE_IDENTIFIER = org.cairn.wallet;
                 PRODUCT_NAME = "$(TARGET_NAME)";
@@ -97,6 +97,10 @@
         079460230000000000000018 = {isa = PBXBuildFile; fileRef = 079460230000000000000017; };
         079460230000000000000019 = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
         07946023000000000000001A = {isa = PBXBuildFile; fileRef = 079460230000000000000019; };
+        07946023000000000000001B = {isa = PBXFileReference; lastKnownFileType = file; path = "../../wallet-ui/assets/Phosphor-Fill.ttf"; sourceTree = SOURCE_ROOT; };
+        07946023000000000000001C = {isa = PBXBuildFile; fileRef = 07946023000000000000001B; };
+        07946023000000000000001D = {isa = PBXFileReference; lastKnownFileType = text; path = "../../wallet-ui/assets/LICENSE-Phosphor.txt"; sourceTree = SOURCE_ROOT; };
+        07946023000000000000001E = {isa = PBXBuildFile; fileRef = 07946023000000000000001D; };
     };
     rootObject = 079460230000000000000016;
 }

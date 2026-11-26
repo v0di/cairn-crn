@@ -26,7 +26,7 @@ import java.io.IOException;
 
 final class Ink {
     // Phosphor Web 2.1.2 Fill code points. Desktop uses the same font and map.
-    static final int CONTROL_RADIUS=7, CARD_RADIUS=11;
+    static final int CONTROL_RADIUS=7, CARD_RADIUS=11, PAGE_INSET=16, SECTION_GAP=16;
     enum Glyph {
         GRID('\ue464'), LIST('\ue3ec'), WALLET('\ue68a'), NETWORK('\uedde'),
         GEAR('\ue434'), SEND('\ue522'), RECEIVE('\ue51c'), REWARD('\ue1da'), SCAN('\uebb6'),
@@ -46,10 +46,10 @@ final class Ink {
 
     private static Palette palette(boolean dark) {
         return dark
-            ? new Palette(0xff1c1b25,0xff262431,0xff312e3f,0xfff4eff9,0xffc1b9d1,0xff484358,0xffb9e4d4,0xffb9e4d4,0xff192e28,0xff35463f,0xffa4dbb5,0xfff2d39c,0xffffb4c0,
-                0xff35314b,0xfff4eff9,0xffc1b9d1,0xff635974)
-            : new Palette(0xfff5f2f8,0xfffffcff,0xffefebf5,0xff29253b,0xff595169,0xffdcd5e8,0xff2e6c60,0xffcbe8dd,0xff1b3c33,0xffe0eee8,0xff267049,0xff805719,0xffa33e55,
-                0xffe8e2f5,0xff29253b,0xff595169,0xffc6bbd9);
+            ? new Palette(0xff131e27,0xff1b2a34,0xff263944,0xfff4f6f5,0xffb4c3c6,0xff374c58,0xffa4dbec,0xffa4dbec,0xff152b37,0xff294856,0xff8cdbac,0xfff0d28a,0xffffb7b6,
+                0xff243d4b,0xfff4f6f5,0xffb4c3c6,0xff374c58)
+            : new Palette(0xfff5f4ef,0xfffffefa,0xffeaece7,0xff192e38,0xff53636b,0xffd9ded9,0xff215b72,0xff174f66,0xffffffff,0xffdfeaec,0xff1b693e,0xff7b560a,0xff9d353b,
+                0xffdcebee,0xff192e38,0xff53636b,0xffd9ded9);
     }
 
     final Context context;
@@ -158,6 +158,11 @@ final class Ink {
         if(border!=0)shape.setStroke(dp(1),border);
         return shape;
     }
+    TextView sectionTitle(String text,int size){
+        var title=label(text,size,p.text,true);
+        title.setAccessibilityHeading(true);
+        return title;
+    }
     LinearLayout card(int inset){
         var panel=column();panel.setPadding(dp(inset),dp(inset),dp(inset),dp(inset));
         panel.setBackground(surface(p.paper,CARD_RADIUS,p.line));return panel;
@@ -209,7 +214,7 @@ final class Ink {
     }
     void clickable(View view,String title,int color,int border,Runnable handler){
         view.setContentDescription(title);view.setFocusable(true);view.setClickable(true);
-        view.setBackground(new RippleDrawable(ColorStateList.valueOf(dark?0x44b9e4d4:0x332e6c60),surface(color,CONTROL_RADIUS,border),surface(Color.WHITE,CONTROL_RADIUS,0)));
+        view.setBackground(new RippleDrawable(ColorStateList.valueOf(dark?0x44a4dbec:0x33215b72),surface(color,CONTROL_RADIUS,border),surface(Color.WHITE,CONTROL_RADIUS,0)));
         view.setOnClickListener(ignored->handler.run());
     }
 }

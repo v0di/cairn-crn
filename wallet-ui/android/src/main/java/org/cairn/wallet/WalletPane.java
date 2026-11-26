@@ -76,7 +76,7 @@ final class WalletPane {
         scroll.setFillViewport(true);scroll.setClipToPadding(false);
         root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
         content=ui.column();
-        content.setPadding(ui.dp(14),ui.dp(11),ui.dp(14),ui.dp(12));
+        content.setPadding(ui.dp(Ink.PAGE_INSET),ui.dp(16),ui.dp(Ink.PAGE_INSET),ui.dp(20));
         scroll.addView(content,new ScrollView.LayoutParams(-1,-2));
         tabs(switch(screen){
             case PAIR_NODE->Screen.NETWORK;
@@ -143,16 +143,16 @@ final class WalletPane {
     void clearNotice(){if(notice!=null){surface.removeView(notice);notice=null;}}
 
     private void header() {
-        var bar=ui.row();bar.setPadding(ui.dp(16),ui.dp(5),ui.dp(14),ui.dp(6));
+        var bar=ui.row();bar.setPadding(ui.dp(Ink.PAGE_INSET),ui.dp(8),ui.dp(Ink.PAGE_INSET),ui.dp(8));
         bar.setBackgroundColor(ui.p.paper());
         var account=ui.row();
         account.setMinimumHeight(ui.dp(48));
-        account.addView(ui.icon(WALLET,ui.p.text()),new LinearLayout.LayoutParams(ui.dp(20),ui.dp(20)));
+        account.addView(ui.mark(),new LinearLayout.LayoutParams(ui.dp(34),ui.dp(32)));
         var identity=ui.column();identity.setPadding(ui.dp(8),0,0,0);
         var wallet=ui.label(a.name,14,ui.p.text(),true);
         wallet.setMaxLines(1);wallet.setEllipsize(TextUtils.TruncateAt.END);
-        ui.add(identity,wallet,0);
-        ui.add(identity,ui.label("Wallet",11,ui.p.quiet(),false),3);
+        ui.add(identity,ui.label("Cairn",11,ui.p.quiet(),true),0);
+        ui.add(identity,wallet,3);
         ui.expand(account,identity);
 
         ui.clickable(account,"Choose wallet. "+a.name,ui.p.paper(),0,()->input.action("wallet-picker"));
@@ -194,7 +194,7 @@ final class WalletPane {
     private void topBar(Screen screen){
         var bar=ui.row();bar.setPadding(ui.dp(14),ui.dp(5),ui.dp(19),ui.dp(6));
         bar.setBackgroundColor(ui.p.paper());
-        var name=ui.label(title(screen),18,ui.p.text(),true);ui.expand(bar,name);
+        var name=ui.sectionTitle(title(screen),20);ui.expand(bar,name);
         if(screen!=Screen.SETUP)bar.addView(networkStatus());
         ui.add(root,bar,0);
         if(screen!=Screen.NETWORK){
@@ -222,10 +222,10 @@ final class WalletPane {
         var bar=ui.row();bar.setPadding(ui.dp(7),ui.dp(5),ui.dp(7),ui.dp(5));bar.setBackgroundColor(ui.p.paper());
         record Item(Screen screen,String label,Ink.Glyph icon){}
         for(var item:List.of(new Item(Screen.HOME,"Home",GRID),new Item(Screen.ACTIVITY,"Activity",LIST),new Item(Screen.WALLETS,"Wallets",WALLET),new Item(Screen.NETWORK,"Network",NETWORK),new Item(Screen.SETTINGS,"Settings",GEAR))){
-            var tab=ui.column();tab.setGravity(Gravity.CENTER);tab.setMinimumHeight(ui.dp(52));
+            var tab=ui.column();tab.setGravity(Gravity.CENTER);tab.setMinimumHeight(ui.dp(54));
             int state=item.screen==selected?ui.p.teal():ui.p.quiet();
             tab.addView(ui.icon(item.icon,state),new LinearLayout.LayoutParams(ui.dp(21),ui.dp(21)));
-            var label=ui.label(item.label,11,state,item.screen==selected);label.setGravity(Gravity.CENTER);label.setSingleLine(true);label.setEllipsize(TextUtils.TruncateAt.END);ui.add(tab,label,4);
+            var label=ui.label(item.label,11,state,item.screen==selected);label.setGravity(Gravity.CENTER);label.setMaxLines(2);ui.add(tab,label,4);
             tab.setSelected(item.screen==selected);
             ui.clickable(tab,item.label,item.screen==selected?ui.p.selected():ui.p.paper(),0,()->input.action(item.screen.name()));
             var slot=new LinearLayout.LayoutParams(0,-2,1);slot.setMarginStart(ui.dp(2));slot.setMarginEnd(ui.dp(2));
@@ -235,41 +235,56 @@ final class WalletPane {
     }
 
     private void home(){
-        var hero=new FrameLayout(activity);
-        hero.setBackgroundColor(ui.p.balanceFill());
-        var body=ui.column();body.setPadding(ui.dp(17),ui.dp(13),ui.dp(17),ui.dp(17));
-        hero.addView(body,new FrameLayout.LayoutParams(-1,-2));
+        ui.add(content,ui.sectionTitle("Your account",27),0);
+        var balance=ui.card(18);
+        balance.setBackground(ui.surface(ui.p.balanceFill(),Ink.CARD_RADIUS,0));
         var heading=ui.row();
         ui.expand(heading,ui.label("Available balance",14,ui.p.balanceQuiet(),true));
-        var toggle=ui.iconButton(hidden?CLOSED_EYE:EYE,hidden?"Show balance":"Hide balance",()->input.action("visibility"));
-        var iconHolder=(FrameLayout)toggle;iconHolder.removeAllViews();
-        iconHolder.addView(ui.icon(hidden?CLOSED_EYE:EYE,ui.p.balanceInk()),new FrameLayout.LayoutParams(ui.dp(20),ui.dp(20),Gravity.CENTER));
-        heading.addView(toggle,new LinearLayout.LayoutParams(ui.dp(44),ui.dp(44)));
-        ui.add(body,heading,0);
-        ui.add(body,amountRow(display(a.available),38,ui.p.balanceInk(),ui.p.balanceQuiet()),1);
-        ui.add(body,ui.label(a.freshness,12,ui.p.balanceQuiet(),false),8);
-        var divider=new View(activity);divider.setBackgroundColor(ui.p.balanceRule());
-        var line=new LinearLayout.LayoutParams(-1,ui.dp(1));line.topMargin=ui.dp(13);line.bottomMargin=ui.dp(10);body.addView(divider,line);
-        heroRow(body,"Confirmed",display(a.confirmed));
-        heroRow(body,"Pending",display(a.pending));
-        heroRow(body,"Waiting for maturity",display(a.immature));
-        heroRow(body,"Reserved",display(a.reserved));
-        ui.add(content,hero,0);
-        var shortcuts=ui.row();
-        addAction(shortcuts,"Send",SEND,true,"SEND");addAction(shortcuts,"Receive",RECEIVE,false,"RECEIVE");addAction(shortcuts,"Scan",SCAN,false,"SCANNER");
-        ui.add(content,shortcuts,12);
-        connection();
+        var eye=ui.iconButton(hidden?CLOSED_EYE:EYE,hidden?"Show balances":"Hide balances",()->input.action("visibility"));
+        heading.addView(eye,new LinearLayout.LayoutParams(ui.dp(44),ui.dp(44)));
+        ui.add(balance,heading,0);
+        ui.add(balance,amountRow(display(a.available),38,ui.p.balanceInk(),ui.p.balanceQuiet()),3);
+        ui.add(balance,ui.label(a.freshness,12,ui.p.balanceQuiet(),false),9);
+        ui.add(content,balance,12);
+
+        var payments=ui.card(14);
+        ui.add(payments,ui.sectionTitle("Payments",17),0);
+        boolean spacious=activity.getResources().getConfiguration().fontScale<=1.2f
+            && activity.getResources().getConfiguration().screenWidthDp>=360
+            && (widthCap==0||widthCap>=360);
+        if(spacious){
+            var row=ui.row();
+            addPayment(row,"Send",SEND,true,"SEND",true);
+            addPayment(row,"Receive",RECEIVE,false,"RECEIVE",true);
+            addPayment(row,"Scan",SCAN,false,"SCANNER",true);
+            ui.add(payments,row,8);
+        }else{
+            addPayment(payments,"Send CRN",SEND,true,"SEND",false);
+            addPayment(payments,"Receive CRN",RECEIVE,false,"RECEIVE",false);
+            addPayment(payments,"Scan",SCAN,false,"SCANNER",false);
+        }
+        ui.add(content,payments,Ink.SECTION_GAP);
+
+        var breakdown=ui.card(16);
+        ui.add(breakdown,ui.sectionTitle("Balance breakdown",17),0);
+        pair(breakdown,"Confirmed",display(a.confirmed),true);
+        pair(breakdown,"Pending",display(a.pending),true);
+        pair(breakdown,"Waiting for maturity",display(a.immature),true);
+        pair(breakdown,"Reserved",display(a.reserved),true);
+        ui.add(content,breakdown,Ink.SECTION_GAP);
         history(true);
+        if(!a.connection.equals("Connected"))connection();
     }
 
-    private void addAction(LinearLayout bar,String title,Ink.Glyph icon,boolean primary,String operation){
-        var position=new LinearLayout.LayoutParams(0,-2,1);
-        if(bar.getChildCount()>0)position.setMarginStart(ui.dp(8));
-        bar.addView(ui.button(title,icon,primary,()->input.action(operation)),position);
-    }
-
-    private void heroRow(LinearLayout body,String key,String value) {
-        var row=ui.row();ui.expand(row,ui.label(key,12,ui.p.balanceQuiet(),false));row.addView(ui.figures(value,13,ui.p.balanceInk(),true));ui.add(body,row,5);
+    private void addPayment(LinearLayout panel,String title,Ink.Glyph icon,boolean primary,String operation,boolean inline){
+        var button=ui.button(title,icon,primary,()->input.action(operation));
+        if(inline){
+            var position=new LinearLayout.LayoutParams(0,-2,1);
+            if(panel.getChildCount()>0)position.setMarginStart(ui.dp(6));
+            panel.addView(button,position);
+        }else{
+            ui.add(panel,button,6);
+        }
     }
 
     private void connection(){
@@ -339,32 +354,29 @@ final class WalletPane {
     }
 
     private void review(){
-        var steps=ui.row();
-        String[] stages={"Details","Review","Authorize","Result"};
-        for(var step:stages){
-            var label=ui.label(step,12,step.equals("Review")?ui.p.teal():ui.p.quiet(),step.equals("Review"));
-            label.setGravity(Gravity.CENTER);
-            ui.expand(steps,label);
-        }
-        ui.add(content,steps,4);
-        var totals=ui.card(16);
-        ui.add(totals,ui.label("Amount",13,ui.p.quiet(),true),0);
-        ui.add(totals,amountRow(display(a.amount),30,ui.p.text(),ui.p.quiet()),9);
-        ui.rule(totals,13);
-        pair(totals,"Network fee",display(a.fee)+" CRN",true);
-        pair(totals,"Total debit",display(a.total)+" CRN",true);
-        ui.add(content,totals,16);
+        ui.add(content,ui.label("Send CRN · Step 2 of 3",13,ui.p.quiet(),true),0);
+        var hero=ui.card(18);
+        hero.setBackground(ui.surface(ui.p.balanceFill(),Ink.CARD_RADIUS,0));
+        ui.add(hero,ui.label("Total debit",14,ui.p.balanceQuiet(),true),0);
+        ui.add(hero,amountRow(display(a.total),34,ui.p.balanceInk(),ui.p.balanceQuiet()),8);
+        ui.add(content,hero,12);
+
         var details=ui.card(16);
-        ui.add(details,ui.label("Payment details",16,ui.p.text(),true),0);
-        pair(details,"From",a.name,false);pair(details,"Network",a.network,false);
-        ui.rule(details,13);
+        ui.add(details,ui.sectionTitle("Sender and recipient",17),0);
+        pair(details,"From wallet",a.name,false);
+        pair(details,"Network",a.network,false);
+        ui.rule(details,12);
         ui.add(details,ui.label("Recipient address",13,ui.p.quiet(),true),0);
         ui.add(details,ui.identifier(a.recipient),8);
         ui.add(details,ui.button("Copy address",COPY,false,()->input.action("copy-recipient")),10);
-        ui.add(content,details,14);
+        ui.add(content,details,Ink.SECTION_GAP);
+
+        var totals=ui.card(16);
+        pair(totals,"You send",display(a.amount)+" CRN",true);
+        pair(totals,"Network fee",display(a.fee)+" CRN",true);
+        ui.add(content,totals,Ink.SECTION_GAP);
         if(!a.issue.isEmpty())ui.add(content,ui.signal(a.issue,ui.p.red(),13),9);
-        ui.add(content,ui.button("Continue to authorization",null,true,()->input.action("AUTHORIZE")),15);
-        ui.add(content,ui.button("Edit details",null,false,()->input.action("SEND")),8);
+        ui.add(content,ui.button("Continue to authorization",null,true,()->input.action("AUTHORIZE")),Ink.SECTION_GAP);
     }
 
     private LinearLayout amountRow(String amount,int size,int foreground,int unitColor){
@@ -385,7 +397,8 @@ final class WalletPane {
         ui.expand(row,ui.label(key,13,ui.p.quiet(),false));
         var description=financial?ui.figures(value,13,ui.p.text(),true):ui.label(value,13,ui.p.text(),true);
         description.setGravity(Gravity.END);
-        if(financial)row.addView(description);else row.addView(description,new LinearLayout.LayoutParams(0,-2,2));
+        var valueSpace=new LinearLayout.LayoutParams(0,-2,financial?1.4f:1.5f);
+        valueSpace.setMarginStart(ui.dp(8));row.addView(description,valueSpace);
         ui.add(panel,row,7);
     }
 
@@ -397,9 +410,9 @@ final class WalletPane {
         brand.addView(ui.mark(),new LinearLayout.LayoutParams(ui.dp(42),ui.dp(36)));
         var mark=ui.label("CAIRN",18,ui.p.text(),true);mark.setPadding(ui.dp(8),0,0,0);brand.addView(mark);
         ui.add(frame,brand,0);
-        ui.add(frame,centered("Unlock wallet",26,ui.p.text(),true),20);
+        ui.add(frame,centered("Unlock wallet",27,ui.p.text(),true),14);
         ui.add(frame,centered(a.name,14,ui.p.quiet(),false),7);
-        var network=ui.signal(a.network,a.network.equals("Mainnet")?ui.p.quiet():ui.p.amber(),12);
+        var network=ui.signal(a.network,ui.p.quiet(),12);
         network.setGravity(Gravity.CENTER);
         ui.add(frame,network,7);
         var entry=password(frame,"Wallet password",true);

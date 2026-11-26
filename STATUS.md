@@ -224,3 +224,10 @@ Windows packaging and native startup passed. Android 0.5.0 installed in place wi
 ## Chain height label update
 
 - Windows 0.7.4 and Android 0.7.8 display chain height as text. The verified Windows build is the Desktop shortcut target. The APK and unsigned bundle are in dist/Cairn-Wallet-0.7.4.
+
+## Banking wallet redesign
+
+- Baseline source revision 90cc2691c32eed22799629c424767d2b74106efc and installed Windows wallet 0.7.4. Android baseline package 0.7.8. Previous evidence and user data were preserved.
+- Windows and Android 0.8.0 introduce the new balance, payment, Activity, and operator layouts. iOS 0.5.0 uses the same visual system and its existing Rust wallet bridge. Consensus, key envelopes, and public network settings are unchanged.
+- Initial desktop screenshots are in var/redesign/first-look. The layout review found and addressed missing compact wallet identity, repeated Network status, and inconsistent header alignment. Android confirmations now update in place, and Activity restores its scroll position on return from a transaction.
+- Core regression, bridge, Android unit and lint checks, APK and AAB verification, and iOS source archive checks are recorded under var/redesign. The corrected desktop screens, final Windows checks, packaging, and private-branch verification are in progress. The Windows host has no Apple SDK, and the Android emulator was offline during detection.

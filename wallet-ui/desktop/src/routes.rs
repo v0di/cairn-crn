@@ -77,7 +77,13 @@ impl Wallet {
                     self.data_row(ui, t, "Recorded at", &format!("{when} UTC"), false);
                 }
                 if row["fee"].is_string() {
-                    self.data_row(ui, t, "Network fee", &self.money(&row, "fee"), true);
+                    self.data_row(
+                        ui,
+                        t,
+                        "Network fee",
+                        &format!("{} CRN", self.money(&row, "fee")),
+                        true,
+                    );
                 }
                 ui.label(heading("Transaction ID", 13., t.quiet));
                 let id = str_field(&row, "txid");
@@ -553,15 +559,24 @@ impl Wallet {
     }
 
     pub(super) fn nodes(&mut self, ui: &mut Ui, t: Theme) {
-        Self::limited(ui, 900., |ui| {
-            ui.horizontal_wrapped(|ui| {
-                if self.active_node().is_some()
-                    && action(ui, t, "Reconnect", None, false, vec2(104., 36.)).clicked()
-                {
-                    self.call("reconnect", json!({"op":"reconnect"}));
-                }
+        Self::limited(ui, 1020., |ui| {
+            style::headline(ui, t, "Node connections");
+            style::panel(ui, t, t.paper, 18, |ui| {
+                ui.label(heading("Wallet connection", 18., t.ink));
+                let (label, tone) = self.connection_indicator(t);
+                style::signal(ui, t, label, tone, 13.);
+                ui.add(egui::Separator::default().spacing(13.));
+                self.connection_details(ui, t);
+                ui.add_space(6.);
+                ui.horizontal_wrapped(|ui| {
+                    if self.active_node().is_some()
+                        && action(ui, t, "Reconnect", None, false, vec2(104., 36.)).clicked()
+                    {
+                        self.call("reconnect", json!({"op":"reconnect"}));
+                    }
+                });
             });
-            self.connection(ui, t);
+            ui.add_space(12.);
             if self.node["state"] == "connected" && self.node["chain"]["connections"] == 0 {
                 style::signal(
                     ui,
@@ -956,8 +971,13 @@ impl Wallet {
             return;
         }
         Self::limited(ui, 735., |ui| {
-            card(ui, t, 24, |ui| {
-                ui.label(heading("Enter payment details", 23., t.ink));
+            ui.label(
+                RichText::new("Send CRN · Step 1 of 3")
+                    .color(t.quiet)
+                    .size(13.),
+            );
+            style::headline(ui, t, "Payment details");
+            card(ui, t, 22, |ui| {
                 ui.label(
                     RichText::new(format!(
                         "{} · {}",
@@ -1144,9 +1164,9 @@ impl Wallet {
 
     pub(super) fn receive(&mut self, ui: &mut Ui, t: Theme) {
         Self::limited(ui, 692., |ui| {
+            style::headline(ui, t, "Receive CRN");
             card(ui, t, 24, |ui| {
                 let address = str_field(&self.profile, "address").to_owned();
-                ui.label(heading("Receiving address", 22., t.ink));
                 ui.label(
                     RichText::new(format!(
                         "{} · {}",
@@ -1212,6 +1232,7 @@ impl Wallet {
 
     pub(super) fn settings(&mut self, ui: &mut Ui, t: Theme) {
         Self::limited(ui, 710., |ui| {
+            style::headline(ui, t, "Preferences");
             card(ui, t, 20, |ui| {
                 ui.label(heading("Wallet network", 18., t.ink));
                 let mut selected = self.network.as_str();

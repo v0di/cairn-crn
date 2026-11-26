@@ -1,6 +1,6 @@
-# CAIRN Wallet 0.7.2 interface
+# CAIRN Wallet
 
-Windows wallet 0.7.4 and Android wallet 0.7.8 select the new five-minute Mainnet and Testnet. See the [network transition](../FIVE_MINUTE.md) for legacy wallets and nodes.
+Windows and Android 0.8.0 and the iOS 0.5.0 client use the five-minute Mainnet and Testnet. See the [network transition](../FIVE_MINUTE.md) for legacy wallets and nodes.
 
 ## Windows
 
@@ -50,7 +50,7 @@ The desktop fixture uses the app's own renderer. Normal builds omit the fixture 
 cargo run --release --locked --features visual-fixtures --manifest-path wallet-ui/desktop/Cargo.toml -- --fixture overview light 1440 900 overview-light.png
 ```
 
-Use `overview`, `mining`, `review`, `locked`, `password`, `network`, `pairing`, `wallets`, `transaction`, `launch`, or `settings` as the desktop screen. Choose `light` or `dark`. The Android preview uses `home`, `review`, `locked`, or `password` as the `screen` extra. Set the `theme` extra to `light` or `dark`. Its optional integer `width` extra limits the layout width in dp.
+Use `overview`, `mining`, `review`, `locked`, `password`, `network`, `pairing`, `wallets`, `transaction`, `launch`, or `settings` as the desktop screen. The fixture also supports `activity`, `send`, and `receive`. Pass an optional layout scale after the image path, such as `1.25`, `1.5`, or `2`. Choose `light` or `dark`. The Android preview uses `home`, `review`, `locked`, `activity`, or `password` as the `screen` extra. Set the `theme` extra to `light` or `dark`. Its optional integer `width` extra limits the layout width in dp.
 
 See [DESIGN.md](DESIGN.md) for the visual system and [asset notices](assets/NOTICES.md) for the official mountain and fonts.
 

@@ -21,16 +21,21 @@ public final class FixtureActivity extends Activity {
             "64725100365","1000","64725101365",
             "tcrn1qq4zaz5e6cvt780vv4ea6deu3x9t63c0s739gtaphy8ykqvm25g49n3h2zghfhsw8s","");
         Ink ink=new Ink(this,dark);
+        boolean locked="locked".equals(screen);
         WalletPane pane=new WalletPane(this,ink,example,new WalletPane.Input(){
             @Override public void action(String operation){}
             @Override public void unlock(EditText entry){entry.setText("");}
+            @Override public boolean walletOpen(){return !locked;}
         },false,false,width);
-        var page="locked".equals(screen)?WalletPane.Screen.LOCKED:"review".equals(screen)?WalletPane.Screen.REVIEW:WalletPane.Screen.HOME;
+        var page="review".equals(screen)?WalletPane.Screen.REVIEW:
+            "activity".equals(screen)?WalletPane.Screen.ACTIVITY:WalletPane.Screen.HOME;
         setContentView(pane.build(page));
-        if("password".equals(screen)){
-            var prompt=new WalletDialog(this,ink,"Export encrypted backup","You will need this password to restore the backup.");
+        if(locked||"password".equals(screen)){
+            var prompt=new WalletDialog(this,ink,locked?"Unlock wallet":"Export encrypted backup",
+                locked?name+" · Testnet":"You will need this password to restore the backup.");
+            if(locked)prompt.protectBackdrop();
             var entry=ink.password(prompt.content,"Wallet password",true);
-            prompt.action("Continue",true,()->prompt.window.dismiss());
+            prompt.action(locked?"Unlock wallet":"Continue",true,()->prompt.window.dismiss());
             prompt.action("Cancel",false,()->prompt.window.dismiss());
             prompt.window.getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
             prompt.show(entry);

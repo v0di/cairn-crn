@@ -75,6 +75,7 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
     String recipient="",amount="",scanned="",query="";
     boolean busy,hidden,loadingProfile,storageFailed,pairingScan;
     int historyMode;
+    private int activityScroll;
 
     @Override protected void onCreate(Bundle state){
         String appearance=theme();
@@ -251,7 +252,7 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
     }
 
     private void renderStatus(){
-        boolean keepPosition=screen==NETWORK&&pane!=null;
+        boolean keepPosition=pane!=null&&(screen==HOME||screen==NETWORK||screen==ACTIVITY);
         int position=keepPosition?pane.scrollPosition():0;
         render();
         if(keepPosition)pane.restoreScrollPosition(position);
@@ -328,9 +329,11 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
     }
 
     private void wipePrivate(){
+        historyMode=0;
         view=new JSONObject();review=new JSONObject();outcome=new JSONObject();selected=new JSONObject();
         inspected=new JSONObject();invitation="";scanned="";recipient="";amount="";query="";
         imagePick=null;recipientAfterUnlock="";localNetworkRetry=null;localNetworkResume=null;
+        activityScroll=0;
         clearSetup();feedback="";refreshed=false;showingSnapshot=false;requestingRefresh=false;
     }
 
@@ -382,7 +385,9 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
                 review=new JSONObject();call(ignored->{screen=SEND;},"cancel");return;
             }
         }
+        if(screen==ACTIVITY&&next!=ACTIVITY&&pane!=null)activityScroll=pane.scrollPosition();
         screen=next;render();
+        if(next==ACTIVITY&&pane!=null)pane.restoreScrollPosition(activityScroll);
         if(next==NETWORK||next==HOME)requestStatus(false);
     }
 
@@ -769,7 +774,8 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
 
     void confirm(String message){
         if(isFinishing()||isDestroyed())return;
-        feedback=message;render();
+        feedback=message;
+        if(pane!=null)pane.notice(message);
         cycle.postDelayed(()->{if(feedback.equals(message)){feedback="";if(pane!=null)pane.clearNotice();}},2600);
     }
 

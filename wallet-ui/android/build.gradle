@@ -35,8 +35,8 @@ android {
         applicationId 'org.cairn.wallet'
         minSdk 29
         targetSdk 37
-        versionCode 33
-        versionName '0.7.8'
+        versionCode 34
+        versionName '0.8.0'
         ndk { abiFilters 'arm64-v8a', 'x86_64' }
     }
     flavorDimensions += 'entry'
@@ -55,6 +55,7 @@ android {
         main.assets.srcDirs = ['../assets']
         main.jniLibs.srcDirs = [providers.environmentVariable('CAIRN_ANDROID_LIBS').orElse('../../var/android-jni').get()]
     }
+    buildFeatures { buildConfig = true }
     lint { abortOnError true; warningsAsErrors true; checkReleaseBuilds true }
 }
 

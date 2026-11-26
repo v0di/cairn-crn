@@ -2,10 +2,10 @@
 <resources>
     <string name="wallet_title">CAIRN Wallet</string>
     <style name="CairnWallet" parent="Theme.AppCompat.DayNight.NoActionBar">
-        <item name="android:windowBackground">#F2F4F8</item>
+        <item name="android:windowBackground">#F5F4EF</item>
         <item name="android:windowLightStatusBar">true</item>
         <item name="android:windowLightNavigationBar">true</item>
         <item name="android:fontFamily">sans</item>
-        <item name="android:colorAccent">#0B6B63</item>
+        <item name="android:colorAccent">#174F66</item>
     </style>
 </resources>

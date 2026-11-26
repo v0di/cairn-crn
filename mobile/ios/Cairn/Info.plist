@@ -15,6 +15,7 @@
     <string>Scan a Cairn pairing invitation or a receiving address.</string>
     <key>NSLocalNetworkUsageDescription</key>
     <string>Connect to your Cairn node on your local network.</string>
+    <key>UIAppFonts</key><array><string>Phosphor-Fill.ttf</string></array>
     <key>UILaunchScreen</key><dict/>
     <key>UISupportedInterfaceOrientations</key>
     <array><string>UIInterfaceOrientationPortrait</string><string>UIInterfaceOrientationLandscapeLeft</string><string>UIInterfaceOrientationLandscapeRight</string></array>

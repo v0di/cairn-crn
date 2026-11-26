@@ -1,15 +1,18 @@
-# CAIRN wallet design
+# Cairn wallet design
 
-The desktop overview keeps the available balance, funds breakdown, and payment actions together. Activity follows directly beneath them. The header displays the selected network and its connection state as read-only information. The solid dot shows connection health. Chain selection, detailed node information, and operator controls are grouped in Network. The mobile bottom bar keeps payments and wallet navigation within reach.
+Cairn uses a flat, paper-and-ink visual system. The light theme pairs a warm canvas with a blue available-balance surface. The dark theme uses layered graphite and a lighter blue accent. The mountain is the official project mark. The Windows and Android apps use Inter with an unslashed zero. Dense numeric rows use tabular spacing. The iOS app uses system typography with monospaced digits. The shared Phosphor Fill font supplies action and navigation icons.
 
-The flat palette uses lilac-tinted surfaces and mint controls with restrained contrast between layers. Dark mode uses plum charcoal and the same cool accent family. Square borders, consistent insets, and size establish hierarchy. Desktop connection text has no network-specific color. Transient system messages use a small solid dot and a fixed layer at the bottom of the window.
+| Role | Light | Dark |
+| --- | --- | --- |
+| Canvas | #F5F4EF | #131E27 |
+| Surface | #FFFEFA | #1B2A34 |
+| Balance surface | #DCEBEE | #243D4B |
+| Primary action | #174F66 | #A4D9EA |
 
-Wallet history uses the transaction ID as its identifier. Desktop tables show a shortened ID and transaction details show the full copyable value. Activity search uses the ID. The list and detail views omit sender and counterparty addresses. The node still validates the public inputs and outputs of each transaction.
+Use an 8-unit base spacing rhythm, with 14–24 units inside cards and 8–12 units for corner radii. Primary actions use a filled background. Secondary and quiet actions keep a readable label and visible interaction feedback. Solid dots and descriptive text communicate success, ongoing warnings, and errors. Recent activity and the full history identify transactions by ID. The full ID and receiving addresses remain selectable or copyable.
 
-Inter 4.1 supplies the reading typeface and unslashed figures. Android enables its OpenType tabular figures. Desktop aligns comparison values at their trailing edge and measures the balance before picking its font size. Identifiers use monospace. The mountain logo comes from the project mark at `branding/mountain.svg`. Both clients use the same Phosphor Fill vector font for navigation, activity, and actions. Each renderer centers the visible glyph in its control slot and rasterizes it at display density. Send uses Arrow Fat Line Up, Receive uses Arrow Fat Line Down, and mined rewards use Cube. The window and launcher icon use the official mountain, with Windows assets generated directly from the curves at ten sizes.
+Desktop navigation keeps operator controls in a sidebar. The account overview places available funds first, alongside payment actions and connection details when width allows. Narrow layouts stack these areas. The mobile bottom bar stays reachable on the primary screens. The mobile client can pair with a running node, and desktop manages nodes and mining. The iOS Rust bridge supports one encrypted wallet per network and restores from a compatible encrypted backup.
 
-The desktop lock, unlock, and wallet switch controls open a centered dialog without changing the current page. Locking removes private data from the underlying page immediately. The current wallet picker row keeps an unlocked session. Pairing shows a single cached, expiring QR code in a dialog. Transaction details also open over the current view, preserving the activity selection and scroll position.
+Locking clears the visible private state. Desktop presents the unlock prompt over a private backdrop. Android and iOS use a focused credential surface. Context switches discard drafts and pending reviews. Offline balances display the cached snapshot's timestamp where available. Payment reviews show amount, fee, and total debit in exact atomic units. The result identifies an uncertain submission and offers a status check for that transaction.
 
-Credential forms and backup dialogs share the same canvas, text, borders, and focus color. The eye control is part of the field, and the password starts masked. Back and Cancel clear the dialog's entry. Windows uses the official mountain in the title bar, taskbar, and executable icon. Android reuses the same mountain and colors in its adaptive launcher icon.
-
-Visual fixtures cover a long wallet title, an eight-decimal balance with immature rewards, pending activity, a full recipient address, and focused dialogs. They are a build-time option and have no wallet access.
+The Windows visual fixture uses the same renderer as the wallet. The Android preview variant uses a separate application identifier with synthetic data. Production packages exclude the test fixtures. Use disposable profile folders for any runtime workflow validation and redact invitations, authentication data, and wallet files from evidence.

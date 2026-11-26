@@ -1,9 +1,10 @@
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $release = Get-Content -LiteralPath (Join-Path $root 'wallet-release.json') -Raw | ConvertFrom-Json
-$directory = Join-Path $root "dist/Cairn-iOS-$($release.version)-source"
+$directory = Join-Path $root "dist/Cairn-iOS-$($release.walletUi.iosVersion)-source"
 $items = @('src','Cargo.toml','Cargo.lock','rust-toolchain.toml','LICENSE','mobile/README.md',
-           'branding','mobile/ios','mobile/rust/src','mobile/rust/Cargo.toml','mobile/rust/Cargo.lock','wallet-release.json')
+           'branding','mobile/ios','mobile/rust/src','mobile/rust/Cargo.toml','mobile/rust/Cargo.lock','wallet-release.json',
+           'wallet-ui/assets/Phosphor-Fill.ttf','wallet-ui/assets/LICENSE-Phosphor.txt')
 if (Test-Path -LiteralPath $directory) { throw 'Choose a new source staging directory' }
 New-Item -ItemType Directory -Force -Path $directory | Out-Null
 $files = foreach ($entry in $items) {

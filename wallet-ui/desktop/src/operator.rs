@@ -380,180 +380,197 @@ impl Wallet {
         let available = self.active_node().is_some_and(|row| row["local"] == true)
             && self.node["state"] == "connected";
         let running = self.mining_form.candidate.is_some();
-        Self::limited(ui, 830., |ui| {
-            card(ui, t, 18, |ui| {
-                let node = self
-                    .active_node()
-                    .map(|row| str_field(row, "name"))
-                    .unwrap_or("No node selected");
-                self.data_row(ui, t, "Network", network_name(&self.network), false);
-                self.data_row(ui, t, "Local node", node, false);
-                let height = self.node["chain"]["height"]
-                    .as_u64()
-                    .map(|height| height.to_string());
-                self.data_row(
-                    ui,
-                    t,
-                    "Chain height",
-                    height.as_deref().unwrap_or("—"),
-                    true,
-                );
-                self.data_row(
-                    ui,
-                    t,
-                    "Next block work",
-                    self.node["chain"]["nextBlockWork"].as_str().unwrap_or("—"),
-                    true,
-                );
-                style::signal(
-                    ui,
-                    t,
-                    if running {
-                        "Mining session active"
-                    } else if available {
-                        "Ready"
-                    } else {
-                        "Local node unavailable"
-                    },
-                    if available { t.green } else { t.amber },
-                    13.,
-                );
-                if !available
-                    && action(
+        style::headline(ui, t, "Mining console");
+        style::split(
+            ui,
+            self,
+            820.,
+            0.37,
+            |this, ui| {
+                card(ui, t, 18, |ui| {
+                    ui.label(heading("Node and chain", 18., t.ink));
+                    let node = this
+                        .active_node()
+                        .map(|row| str_field(row, "name"))
+                        .unwrap_or("No node selected");
+                    this.data_row(ui, t, "Network", network_name(&this.network), false);
+                    this.data_row(ui, t, "Local node", node, false);
+                    let height = this.node["chain"]["height"]
+                        .as_u64()
+                        .map(|height| height.to_string());
+                    this.data_row(
                         ui,
                         t,
-                        "Open Network",
-                        Some(Icon::Network),
-                        false,
-                        vec2(132., 36.),
-                    )
-                    .clicked()
-                {
-                    self.nav_to(Page::Network);
-                }
-            });
-            card(ui, t, 18, |ui| {
-                ui.label(heading("Mining settings", 18., t.ink));
-                ui.add_enabled_ui(!running, |ui| {
-                    ui.horizontal(|ui| {
-                        for engine in [mining::Engine::Cpu, mining::Engine::Gpu] {
-                            if action(
-                                ui,
-                                t,
-                                engine.label(),
-                                Some(if engine == mining::Engine::Cpu {
-                                    Icon::Cpu
-                                } else {
-                                    Icon::Gpu
-                                }),
-                                self.mining_form.settings.engine == engine,
-                                vec2(92., 36.),
-                            )
-                            .clicked()
-                            {
-                                self.mining_form.settings.engine = engine;
-                                if engine == mining::Engine::Gpu
-                                    && self.mining_form.adapters.is_none()
-                                    && self.mining_form.discovery.is_none()
-                                {
-                                    let (out, incoming) = mpsc::sync_channel(1);
-                                    self.mining_form.discovery = Some(incoming);
-                                    thread::spawn(move || {
-                                        let _ = out.send(
-                                            mining::gpu_adapters()
-                                                .map_err(|error| error.to_string()),
-                                        );
-                                    });
-                                }
-                            }
-                        }
-                    });
-                    Self::edit(
-                        ui,
-                        t,
-                        "Reward address",
-                        "Enter a CRN address on this network",
-                        &mut self.mining_form.address,
-                        false,
+                        "Chain height",
+                        height.as_deref().unwrap_or("—"),
+                        true,
                     );
-                    if !self.locked()
-                        && !str_field(&self.profile, "address").is_empty()
+                    this.data_row(
+                        ui,
+                        t,
+                        "Next block work",
+                        this.node["chain"]["nextBlockWork"].as_str().unwrap_or("—"),
+                        true,
+                    );
+                    style::signal(
+                        ui,
+                        t,
+                        if running {
+                            "Mining session active"
+                        } else if available {
+                            "Ready"
+                        } else {
+                            "Local node unavailable"
+                        },
+                        if available { t.green } else { t.amber },
+                        13.,
+                    );
+                    if !available
                         && action(
                             ui,
                             t,
-                            "Use wallet address",
-                            Some(Icon::Wallet),
+                            "Open Network",
+                            Some(Icon::Network),
                             false,
-                            vec2(145., 36.),
+                            vec2(132., 36.),
                         )
                         .clicked()
                     {
-                        self.mining_form.address = str_field(&self.profile, "address").into();
+                        this.nav_to(Page::Network);
                     }
-                    self.mining_hardware(ui, t);
                 });
-                if let Some(run) = &self.mining_form.candidate {
-                    let accepted = run.job.completed();
-                    let rate =
-                        run.job.attempts() as f64 / run.started.elapsed().as_secs_f64().max(0.2);
-                    self.data_row(ui, t, "Average hash rate", &format!("{rate:.0} H/s"), true);
-                    self.data_row(ui, t, "Blocks accepted", &accepted.to_string(), true);
-                    self.data_row(ui, t, "Hashes", &run.job.attempts().to_string(), true);
-                    self.data_row(
-                        ui,
-                        t,
-                        "Templates checked",
-                        &run.job.templates().to_string(),
-                        true,
-                    );
-                    self.data_row(
-                        ui,
-                        t,
-                        "Unselected solutions",
-                        &run.job.stale().to_string(),
-                        true,
-                    );
-                    self.data_row(
-                        ui,
-                        t,
-                        "Session time",
-                        &format!("{} s", run.started.elapsed().as_secs()),
-                        true,
-                    );
-                    if action(
-                        ui,
-                        t,
-                        if run.job.stopping() {
-                            "Stopping…"
-                        } else {
-                            "Stop mining"
-                        },
-                        None,
-                        true,
-                        vec2(123., 40.),
-                    )
-                    .clicked()
-                    {
-                        run.job.stop();
-                    }
-                } else if ui
-                    .add_enabled_ui(available && self.busy.is_none(), |ui| {
-                        action(
+            },
+            |self_ui, ui| {
+                card(ui, t, 18, |ui| {
+                    ui.label(heading("Mining settings", 18., t.ink));
+                    ui.add_enabled_ui(!running, |ui| {
+                        ui.horizontal(|ui| {
+                            for engine in [mining::Engine::Cpu, mining::Engine::Gpu] {
+                                if action(
+                                    ui,
+                                    t,
+                                    engine.label(),
+                                    Some(if engine == mining::Engine::Cpu {
+                                        Icon::Cpu
+                                    } else {
+                                        Icon::Gpu
+                                    }),
+                                    self_ui.mining_form.settings.engine == engine,
+                                    vec2(92., 36.),
+                                )
+                                .clicked()
+                                {
+                                    self_ui.mining_form.settings.engine = engine;
+                                    if engine == mining::Engine::Gpu
+                                        && self_ui.mining_form.adapters.is_none()
+                                        && self_ui.mining_form.discovery.is_none()
+                                    {
+                                        let (out, incoming) = mpsc::sync_channel(1);
+                                        self_ui.mining_form.discovery = Some(incoming);
+                                        thread::spawn(move || {
+                                            let _ = out.send(
+                                                mining::gpu_adapters()
+                                                    .map_err(|error| error.to_string()),
+                                            );
+                                        });
+                                    }
+                                }
+                            }
+                        });
+                        Self::edit(
                             ui,
                             t,
-                            "Start mining",
-                            Some(Icon::Cpu),
+                            "Reward address",
+                            "Enter a CRN address on this network",
+                            &mut self_ui.mining_form.address,
+                            false,
+                        );
+                        if !self_ui.locked()
+                            && !str_field(&self_ui.profile, "address").is_empty()
+                            && action(
+                                ui,
+                                t,
+                                "Use wallet address",
+                                Some(Icon::Wallet),
+                                false,
+                                vec2(145., 36.),
+                            )
+                            .clicked()
+                        {
+                            self_ui.mining_form.address =
+                                str_field(&self_ui.profile, "address").into();
+                        }
+                        self_ui.mining_hardware(ui, t);
+                    });
+                    if let Some(run) = &self_ui.mining_form.candidate {
+                        let accepted = run.job.completed();
+                        let rate = run.job.attempts() as f64
+                            / run.started.elapsed().as_secs_f64().max(0.2);
+                        self_ui.data_row(
+                            ui,
+                            t,
+                            "Average hash rate",
+                            &format!("{rate:.0} H/s"),
                             true,
-                            vec2(140., 42.),
+                        );
+                        self_ui.data_row(ui, t, "Blocks accepted", &accepted.to_string(), true);
+                        self_ui.data_row(ui, t, "Hashes", &run.job.attempts().to_string(), true);
+                        self_ui.data_row(
+                            ui,
+                            t,
+                            "Templates checked",
+                            &run.job.templates().to_string(),
+                            true,
+                        );
+                        self_ui.data_row(
+                            ui,
+                            t,
+                            "Unselected solutions",
+                            &run.job.stale().to_string(),
+                            true,
+                        );
+                        self_ui.data_row(
+                            ui,
+                            t,
+                            "Session time",
+                            &format!("{} s", run.started.elapsed().as_secs()),
+                            true,
+                        );
+                        if action(
+                            ui,
+                            t,
+                            if run.job.stopping() {
+                                "Stopping…"
+                            } else {
+                                "Stop mining"
+                            },
+                            None,
+                            true,
+                            vec2(123., 40.),
                         )
-                    })
-                    .inner
-                    .clicked()
-                {
-                    self.start_mining();
-                }
-            });
-        });
+                        .clicked()
+                        {
+                            run.job.stop();
+                        }
+                    } else if ui
+                        .add_enabled_ui(available && self_ui.busy.is_none(), |ui| {
+                            action(
+                                ui,
+                                t,
+                                "Start mining",
+                                Some(Icon::Cpu),
+                                true,
+                                vec2(140., 42.),
+                            )
+                        })
+                        .inner
+                        .clicked()
+                    {
+                        self_ui.start_mining();
+                    }
+                });
+            },
+        );
     }
 
     fn mining_hardware(&mut self, ui: &mut Ui, t: Theme) {

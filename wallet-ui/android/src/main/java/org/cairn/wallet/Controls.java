@@ -134,10 +134,22 @@ final class Controls {
     }
 
     private void network(Ink ui,WalletPane pane,LinearLayout body){
-        var summary=box(ui,body,owner.networkTitle()+" nodes");
+        var summary=box(ui,body,"Wallet connection");
         button(ui,summary,"Change network",null,false,()->owner.action("network-picker"));
         String state=owner.node.optString("state");
         String issue=owner.node.optString("problem");
+        pane.pair(summary,"Network",owner.networkTitle(),false);
+        String label=switch(state){
+            case "connected" -> "Connected";
+            case "behind" -> "Syncing";
+            case "disconnected" -> "Connection lost";
+            default -> "No node selected";
+        };
+        ui.add(summary,ui.signal(label,switch(state){
+            case "connected" -> ui.p.green();
+            case "disconnected" -> ui.p.red();
+            default -> ui.p.amber();
+        },13),5);
         if(state.equals("unconfigured"))description(ui,summary,"Open Pair my phone on the desktop node to get its QR code.");
         if(state.equals("disconnected")&&!issue.isEmpty())description(ui,summary,WalletActivity.message(issue));
         if(owner.needsLocalNetworkPermission()){
@@ -145,16 +157,20 @@ final class Controls {
         }
         button(ui,summary,"Reconnect",NETWORK,false,()->owner.requestStatus(true));
         var nodes=owner.profile.optJSONArray("nodes");
+        if(nodes!=null&&nodes.length()>0)ui.add(body,ui.sectionTitle("Saved nodes",20),14);
         if(nodes!=null)for(int i=0;i<nodes.length();i++){
             JSONObject row=nodes.optJSONObject(i);if(row==null)continue;
             var panel=box(ui,body,row.optString("name"));
             panel.setOnHoverListener((card,event)->{
                 boolean highlighted=event.getActionMasked()!=android.view.MotionEvent.ACTION_HOVER_EXIT;
-                card.setBackground(ui.surface(highlighted?ui.p.layer():ui.p.paper(),Ink.CARD_RADIUS,ui.p.line()));
+                card.setBackground(ui.surface(highlighted||row.optBoolean("active")?ui.p.layer():ui.p.paper(),Ink.CARD_RADIUS,ui.p.line()));
                 return false;
             });
+            if(row.optBoolean("active")){
+                panel.setBackground(ui.surface(ui.p.layer(),Ink.CARD_RADIUS,ui.p.line()));
+                description(ui,panel,"Selected for this wallet");
+            }
             ui.add(panel,ui.identifier(row.optString("endpoint")),6);
-            if(row.optBoolean("active"))description(ui,panel,"Active node");
             button(ui,panel,"Test connection",NETWORK,false,()->owner.nodeAction("test-node",row));
             button(ui,panel,"Use this node",null,false,()->owner.nodeAction("use-node",row));
             button(ui,panel,"Edit name",null,false,()->owner.rename(row,false));
@@ -193,7 +209,8 @@ final class Controls {
     }
 
     private void send(Ink ui,WalletPane pane,LinearLayout body){
-        var details=box(ui,body,"Enter payment details");
+        ui.add(body,ui.sectionTitle("Step 1 of 3",13),2);
+        var details=box(ui,body,"Payment details");
         description(ui,details,owner.profile.optString("name")+" · "+owner.networkTitle());
         String balance=owner.funds();
         pane.pair(details,"Available balance",owner.hidden?"•••••":WalletPane.money(balance),true);
@@ -207,6 +224,7 @@ final class Controls {
     }
 
     private void authorize(Ink ui,WalletPane pane,LinearLayout body){
+        ui.add(body,ui.sectionTitle("Step 3 of 3",13),2);
         var panel=box(ui,body,"Authorize payment");
         pane.pair(panel,"Total debit",owner.hidden?"•••••":WalletPane.money(owner.review.optString("total"))+" CRN",true);
         description(ui,panel,"Use your wallet password to sign and submit the transaction you reviewed.");
@@ -284,7 +302,7 @@ final class Controls {
         var connection=box(ui,body,"Network");
         button(ui,connection,"Network settings",NETWORK,false,()->owner.navigate(WalletPane.Screen.NETWORK));
         var about=box(ui,body,"About CAIRN");
-        description(ui,about,"Wallet 0.6.5 · Rust core 0.3.0");
+        description(ui,about,"Wallet "+BuildConfig.VERSION_NAME);
     }
 
     private void activity(Ink ui,LinearLayout body){
@@ -298,11 +316,12 @@ final class Controls {
             lockedWallet(ui,body,"Unlock to see your transactions.");
             return;
         }
+        var filters=box(ui,body,"Filter transactions");
         var bar=ui.row();
         String[] titles={"All","Sent","Received"};
         for(int i=0;i<titles.length;i++){int index=i;ui.expand(bar,ui.button(titles[i],null,owner.historyMode==i,()->{owner.historyMode=index;owner.render();}));}
-        ui.add(body,bar,3);
-        var find=field(ui,body,"Search transaction ID",owner.query,InputType.TYPE_CLASS_TEXT,value->owner.query=value);
+        ui.add(filters,bar,3);
+        var find=field(ui,filters,"Search transaction ID",owner.query,InputType.TYPE_CLASS_TEXT,value->owner.query=value);
         find.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH);
         find.setOnEditorActionListener((view,id,event)->{if(id==android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH){owner.render();return true;}return false;});
         if(owner.view.optJSONObject("history")!=null && !owner.view.optJSONObject("history").isNull("cursor"))

@@ -32,8 +32,15 @@ final class WalletDialog {
         window.setTitle(title);
         window.setCanceledOnTouchOutside(true);
         content=ink.card(22);
-        ink.add(content,ink.centered(title,20,ink.p.text(),true),0);
-        content.getChildAt(0).setAccessibilityHeading(true);
+        if(title.equals("Unlock wallet")){
+            var identity=ink.row();
+            identity.setGravity(Gravity.CENTER);
+            identity.addView(ink.mark(),new LinearLayout.LayoutParams(ink.dp(54),ink.dp(42)));
+            ink.add(content,identity,0);
+        }
+        var heading=ink.sectionTitle(title,25);
+        heading.setGravity(Gravity.CENTER);
+        ink.add(content,heading,title.equals("Unlock wallet")?10:0);
         if(!description.isEmpty())ink.add(content,ink.centered(description,14,ink.p.quiet(),false),9);
         var scroll=new ScrollView(owner);
         scroll.setFillViewport(true);

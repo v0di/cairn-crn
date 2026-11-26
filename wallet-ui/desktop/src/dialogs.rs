@@ -195,13 +195,17 @@ impl Wallet {
         } else {
             "wallet-session"
         };
-        let response = style::dialog(ctx, t, modal, 350., |ui| {
+        let response = style::dialog(ctx, t, modal, 392., |ui| {
+            if state == AuthDialog::Unlock {
+                self.mark(ui, 66.);
+                ui.add_space(6.);
+            }
             let label = match state {
                 AuthDialog::Lock => "Lock this wallet?",
-                AuthDialog::Unlock => "Wallet locked",
+                AuthDialog::Unlock => "Unlock wallet",
                 AuthDialog::Switch => "Choose wallet",
             };
-            ui.label(heading(label, 23., t.ink));
+            ui.label(heading(label, 27., t.ink));
             let identity = if state == AuthDialog::Switch {
                 network_name(&self.network).into()
             } else {
