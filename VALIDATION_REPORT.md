@@ -1,5 +1,60 @@
 # Cairn validation
 
+## Banking wallet 0.8.0 and iOS 0.5.0
+
+The redesign started at 90cc2691c32eed22799629c424767d2b74106efc. The installed Windows shortcut pointed to version 0.7.4, and the previous Android test APK was version 0.7.8. The active clients are wallet-ui/desktop, wallet-ui/android, and mobile/ios. The source revision tested and packaged is f2aa8776fb44965170571ea67f62752097311000. This work retains the wallet envelope, desktop workspace, node protocol, and consensus.
+
+### Commands and results
+
+The host used Windows x64, Rust 1.100.0 with the GNU target, Android SDK 37, and Android Build Tools 36.0.0. Tests used loopback nodes, temporary profiles, and synthetic wallet data.
+
+| Area | Observed result | Evidence |
+| --- | --- | --- |
+| Rust consensus, storage, network, and wallet | 30 tests passed. The suite exercised fork selection by cumulative work, pruning, corruption handling, the six-process network, signed payments, TLS identity and invitation checks, and encrypted snapshot recovery. Core formatting and strict Clippy passed. | [Core tests](var/redesign/core-tests.log) · [Core lint](var/redesign/core-clippy.log) |
+| Untrusted-input regression | The seeded mutation campaign ran for 30 seconds. It processed 1,595,063 block, 1,597,001 invitation, 1,594,683 transaction, and 1,592,927 wire inputs. The campaign excluded stateful spend and framing sequences. | [Mutation log](var/redesign/core-fuzz.log) |
+| Windows wallet and mining | 13 tests passed, including the two loopback operator tests. Coverage includes reopening a previously created encrypted wallet, stale-state handling, auto-lock, the empty Overview, node profile independence, pairing, CPU mining and stopping, GPU nonce parity, and worker timeout and shutdown. Windows formatting and strict Clippy passed. | [Desktop tests](var/redesign/desktop-final-tests.log) · [Desktop lint](var/redesign/desktop-final-clippy.log) |
+| Windows visual check | Captured 24 synthetic native-renderer screens from 480 to 1440 physical pixels. The set includes both themes, the Overview at 100%, 125%, 150%, and 200% application zoom, and compact Review, Unlock, Network, Receive, and Mining. Manual inspection covered representative narrow and wide screens. Both rendered receiving codes decoded to the fixture address, checked with an independently computed checksum. | [Screenshot inventory](var/redesign/layout-evidence.json) · [QR decoding](var/redesign/receiving-qr-test.log) |
+| Rust mobile bridge | 2 host tests passed. | [Bridge tests](var/redesign/mobile-bridge-tests.log) |
+| Android build and checks | Live and preview debug variants built. Five JVM tests passed, and strict release lint completed. The APK signature, previous signer compatibility, Android identity, 16 KiB alignment, and AAB format checks passed for arm64 and x86-64. | [Gradle](var/redesign/android-gradle-080.log) · [Package checks](var/redesign/android-artifacts-080.json) · [Identity](var/redesign/android-upgrade-compatibility.json) |
+| iOS source | Version and build metadata, property-list parsing, and bundled Phosphor file checks passed. The 41-file source archive includes the Swift source and assets, and its SHA-256 checks against the archive manifest. | [iOS packaging](var/redesign/ios-source-package.json) · [Metadata](var/redesign/release-metadata.json) |
+
+Commands ran from the repository root with the pinned local build environments. The desktop live tests set CAIRN_TEST_BIN to the verified compatible node binary in the 0.7.4 wallet package.
+
+~~~powershell
+cargo fmt --all -- --check
+cargo test --release --locked --offline -j 2
+cargo clippy --release --locked --offline -j 2 --all-targets -- -D warnings
+cargo run --release --locked --offline --example fuzz -- 30
+cargo test --manifest-path mobile/rust/Cargo.toml --release --locked --offline -j 2
+cargo fmt --manifest-path wallet-ui/desktop/Cargo.toml --check
+cargo clippy --manifest-path wallet-ui/desktop/Cargo.toml --release --locked --offline -j 2 --all-targets --features visual-fixtures -- -D warnings
+cargo test --manifest-path wallet-ui/desktop/Cargo.toml --release --locked --offline -j 2 --features visual-fixtures -- --include-ignored --test-threads=1
+cargo build --manifest-path wallet-ui/desktop/Cargo.toml --release --locked --offline -j 2
+cargo rustc --manifest-path wallet-ui/desktop/Cargo.toml --release --locked --offline -j 2 --features visual-fixtures -- -C codegen-units=8
+./wallet-ui/android/gradlew.bat -p wallet-ui/android --offline --no-daemon --max-workers=1 assembleLiveDebug assemblePreviewDebug testLiveDebugUnitTest lintLiveRelease bundleLiveRelease
+./tools/check-wallet-release.ps1
+./tools/package-ios-source.ps1
+~~~
+
+### Findings corrected during the redesign
+
+- First-launch Overview now offers a route to Wallets. The regression test verifies the neutral no-wallet state and the Wallets entry point.
+- Android confirmations update their existing overlay. The Activity view's scroll offset survives transaction detail navigation. Background refresh also preserves the current position on the primary screens.
+- The compact Windows account area now keeps the selected wallet name visible. Network uses one connection panel and the header aligns to the content grid. Payment and activity figures use aligned numeric columns.
+- The first compile identified a mismatched desktop layout callback return value and Android section heading arguments. Both were corrected. The first QR verification expectation used the previous Testnet prefix; the corrected oracle computes the address for the current chain independently.
+
+### Platform limits
+
+The Android SDK reported that its emulator hypervisor driver was unavailable. A disposable x86-64 emulator using software mode failed to become ready, and ADB found zero authorized physical devices. Android camera, pairing, touch layout, keyboard inset, larger text, rotation, and runtime behavior still need device execution. This host lacks Xcode and an Apple SDK. The iOS executable, SwiftUI rendering, iOS signing, and installation remain unverified. Windows zoom evidence comes from the application fixture. Native OS scaling, screen-reader interaction, and a full manual keyboard traversal were outside the observed results.
+### Delivery
+
+The Windows and Android package passed the privacy scan and all 733 entries in SHA256SUMS. The packaged Windows wallet created a window with an isolated profile and shut down cleanly. The Open Cairn Wallet shortcut points to that executable. Its SHA-256 is 9cf53a934dd7457a8ad9422f87a58f96c67d30315a2f84e48afd98d68f565b89. The Android test APK hash is 25bbcc64e44c3f74c875feb510cfb17e934bc7a6e9750221a2c04ea1e3cbfa60, and the unsigned AAB hash is aefb436f57c488e39870dd744ab16b7c2814a03f98fc9554995672ce503404d5. The iOS source ZIP hash is 3292a25cf5fbc465f70af2d8a1b43c75e7bec952a76138d99655f8c7c12ec227. [Wallet manifest](dist/Cairn-Wallet-0.8.0/SHA256SUMS) · [Wallet delivery](var/redesign/release-delivery.json) · [iOS source checksum](dist/Cairn-iOS-0.5.0-source.zip.sha256)
+
+On the same Windows host, two fresh processes with empty disposable profiles created their first windows in 1729 and 114 ms. Working sets after six seconds were 108 and 105.9 MiB. Both closed normally. These samples cover startup and idle only. [Startup measurements](var/redesign/desktop-local-startup.json)
+
+The source commit was pushed and its tip read back on the existing private wallet-interface-0.6.0 branch. [Push verification](var/redesign/source-push.json)
+
+
 ## Blue wallet interface 0.3.9
 
 - Windows release tests passed at seven viewport widths between 340 and 1710 pixels. All 18 default desktop tests and both separately run hardware GPU and local phone-pairing tests passed. Strict desktop Clippy passed after removing an unused theme field. [Windows layout](evidence/wallet-039-desktop-layout.json)
