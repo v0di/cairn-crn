@@ -214,7 +214,7 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
     @Override public void unlock(EditText entry){
         if(busy||entry.length()==0)return;
         if(dialog!=null&&dialog.unlockStatus!=null){
-            dialog.unlockStatus.setText("Verifying…");
+            dialog.unlockStatus.setText(R.string.wallet_unlock_verifying);
             dialog.window.setCancelable(false);
             dialog.window.setCanceledOnTouchOutside(false);
         }
