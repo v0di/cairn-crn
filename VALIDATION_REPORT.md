@@ -445,3 +445,14 @@ Windows 11 x86-64 on an Intel Core i5-8265U with Intel UHD Graphics 620 and NVID
 - tools/test-peer-churn.ps1 ran 3,000 connections after opening 40 stalled connections on an isolated Regtest profile. It reported zero connection timeouts in 162.32 seconds. The node shut down cleanly and replay verified. After idle it reported 1,347,584 private bytes, 104 handles and two threads.
 - tools/test-races.sh stopped at its platform check, exit 2. The Windows machine has no Linux GNU ThreadSanitizer runner. There is no Swift compiler or Xcode for the iOS changes.
 - Raw logs and measurements for this work are in var/hardware-ui-review.
+
+| Check | Observed result |
+| --- | --- |
+| cargo test --release --locked --offline --test wallet_workspace encrypted_snapshot_survives_offline_restart_and_rejects_corruption -- --exact | Passed. An unlocked offline wallet recovered its funded 100 CRN spendable balance and history. Wrong credentials, the other wallet and a corrupt cache yielded no snapshot. An offline payment could not be prepared. |
+| cargo test --manifest-path wallet-ui/desktop/Cargo.toml --release --locked --offline --features visual-fixtures -- --include-ignored --test-threads=1 | The desktop regression build passed all 12 tests. The supervisor handled immediate exit, timeout and cancellation. CPU and NVIDIA results matched the reference nonce vectors. The final backend was checked separately on the production executable. |
+| tools/test-gpu-worker.ps1 -WalletExe RELEASE_EXE | The regular Windows build ran on NVIDIA GeForce MX110 and Intel UHD Graphics 620 through Dx12. Both passed the startup vector and maximum nonce check and each scanned 524,288 bounded hashes. Elapsed time including startup and process messages was 2.90 s for NVIDIA and 9.20 s for Intel. |
+| tools/demo.ps1 -Exe PRIOR_RELEASE_NODE -Nodes 8 -TransferRounds 10 | Eight isolated Regtest nodes reached height 14. Ten payments produced the expected 10 CRN balance and ten history entries. The wallet backup restored, and all eight databases replayed. The 1,132.98 s run sampled a peak aggregate working set of 69,320,704 bytes and 557,056 bytes of aggregate database growth. Relay polling took 34.61–60.11 s and convergence polling 39.30–64.78 s while compilation shared the same host. These observations include CLI polling and process startup. |
+| cargo test --manifest-path mobile/rust/Cargo.toml --release --locked --offline | Both bridge tests passed. |
+| cargo run --release --locked --offline --example fuzz -- 90 DISPOSABLE_PROFILE | Completed 938,315 block, 939,575 invitation, 939,696 transaction and 938,019 wire cases in 90 seconds. No panic or crash was reported. |
+
+Android release lint first rejected the hard-coded unlock progress message. The resource fix is recorded in the next revision. The initial lint output is android-lint-initial.log.
