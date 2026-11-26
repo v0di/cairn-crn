@@ -1723,9 +1723,6 @@ fn base_directory() -> PathBuf {
 }
 
 fn main() -> eframe::Result<()> {
-    if mining::gpu_worker_entry() {
-        return Ok(());
-    }
     let mut arguments = env::args_os().skip(1);
     let base = match (arguments.next(), arguments.next(), arguments.next()) {
         (None, None, None) => base_directory(),
