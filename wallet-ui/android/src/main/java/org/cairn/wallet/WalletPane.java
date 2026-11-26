@@ -283,11 +283,6 @@ final class WalletPane {
         ui.add(panel,ui.signal(a.connection,tone,13),7);
         var specifics=ui.row();
         ui.expand(specifics,ui.label(a.node,12,ui.p.quiet(),false));
-        if(!a.chain.equals("—")){
-            var stack=new LinearLayout.LayoutParams(ui.dp(16),ui.dp(16));
-            stack.setMarginEnd(ui.dp(5));
-            specifics.addView(ui.icon(STACKS,ui.p.quiet()),stack);
-        }
         specifics.addView(ui.figures(a.chain,12,ui.p.text(),true));
         ui.add(panel,specifics,6);
         var summary=ui.row();

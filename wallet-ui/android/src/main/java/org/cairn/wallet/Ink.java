@@ -31,7 +31,7 @@ final class Ink {
         GRID('\ue464'), LIST('\ue3ec'), WALLET('\ue68a'), NETWORK('\uedde'),
         GEAR('\ue434'), SEND('\ue522'), RECEIVE('\ue51c'), REWARD('\ue1da'), SCAN('\uebb6'),
         EYE('\ue220'), CLOSED_EYE('\ue224'), LOCK('\ue308'), LOCK_OPEN('\ue30a'),
-        COPY('\ue1ca'), STACKS('\ue4c2');
+        COPY('\ue1ca');
 
         final String character;
 

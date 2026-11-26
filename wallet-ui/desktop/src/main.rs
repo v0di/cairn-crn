@@ -822,10 +822,6 @@ impl Wallet {
         ui.scope(|ui| {
             ui.style_mut().spacing.interact_size.y = 21.;
             ui.horizontal(|ui| {
-                if title == "Chain height" {
-                    let (slot, _) = ui.allocate_exact_size(vec2(16., 18.), egui::Sense::hover());
-                    icon(ui.painter(), slot.center(), 15., Icon::Stacks, theme.quiet);
-                }
                 ui.label(RichText::new(title).color(theme.quiet).size(13.));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.label(RichText::new(value).color(theme.ink).size(13.));

@@ -233,7 +233,6 @@ pub enum Icon {
     EyeOff,
     Lock,
     LockOpen,
-    Stacks,
     Copy,
     Plus,
 }
@@ -259,7 +258,6 @@ impl Icon {
             Self::EyeOff => '\u{e224}',   // eye-slash
             Self::Lock => '\u{e308}',     // lock-simple
             Self::LockOpen => '\u{e30a}', // lock-simple-open
-            Self::Stacks => '\u{e4c2}',
             Self::Copy => '\u{e1ca}',
 
             Self::Plus => '\u{e3d4}',
@@ -476,7 +474,6 @@ mod icon_tests {
             Icon::EyeOff,
             Icon::Lock,
             Icon::LockOpen,
-            Icon::Stacks,
             Icon::Copy,
             Icon::Plus,
         ];
