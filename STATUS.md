@@ -210,3 +210,10 @@ Windows packaging and native startup passed. Android 0.5.0 installed in place wi
 - Desktop wallet 0.7.2 and Android wallet 0.7.6 use an unframed balance visibility button. Header network text has no dropdown arrow. The iOS edit is source-only on this Windows host.
 - Core, desktop, Android, and the Rust mobile bridge passed their local regression suites. The validation record documents the reproduction, concurrency stress, dependency findings, and platform limits. Raw logs and release evidence are under var/stability-076.
 - The physical hotspot follow-up needs an authorized phone. The Linux GNU ThreadSanitizer suite remains pending a compatible runner.
+
+## GPU process isolation and offline wallet review
+
+- Desktop 0.7.3 supervises GPU discovery and mining in a separate process. It times out failed requests, stops the helper when mining is canceled, and checks every reported nonce in the wallet process before submission.
+- Desktop and Android 0.7.7 use gently rounded controls and cards, filled actions, text navigation, and a centered unlock prompt. The desktop paints a frosted view of the app layout while the prompt is open. Android blurs the locked page on Android 12 and later. The iOS source uses a centered overlay.
+- Clients read the last authenticated balance and recent activity snapshot after wallet unlock. The display marks the snapshot as cached. The optional snapshot is scoped by network and wallet, and a missing or damaged snapshot leaves wallet files and syncing usable.
+- Verification and release evidence is collected in var/hardware-ui-review. This Windows host cannot run the Linux GNU ThreadSanitizer suite or build the iOS client.

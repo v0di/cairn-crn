@@ -51,7 +51,7 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
     private WalletDialog dialog;
     private QrReader camera;
     private long version;
-    private boolean foreground, refreshed, requestingRefresh, nativeUnlocked;
+    private boolean foreground, refreshed, showingSnapshot, requestingRefresh, nativeUnlocked;
     private ActivityResultLauncher<String[]> chooseWallet, imageFile;
     private ActivityResultLauncher<String> saveWallet, cameraAccess, localNetworkAccess;
     private byte[] pendingBackup;
@@ -69,6 +69,7 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
     JSONObject profile=new JSONObject(),node=new JSONObject(),view=new JSONObject(),review=new JSONObject();
     JSONObject outcome=new JSONObject(),inspected=new JSONObject(),selected=new JSONObject();
     WalletPane.Screen screen=HOME;
+    private WalletPane.Screen unlockBackground=HOME;
     private WalletPane.Screen setupReturn=HOME;
     String network="testnet",problem="",setupMode="",walletName="",imported="",nodeName="",invitation="";
     String recipient="",amount="",scanned="",query="";
@@ -211,16 +212,28 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
     private void call(Consumer<JSONObject> response,String operation,Object...fields){work(command(operation,fields),new byte[0],response);}
 
     @Override public void unlock(EditText entry){
-        if(busy)return;
+        if(busy||entry.length()==0)return;
+        if(dialog!=null&&dialog.unlockStatus!=null){
+            dialog.unlockStatus.setText("Verifying…");
+            dialog.window.setCancelable(false);
+            dialog.window.setCanceledOnTouchOutside(false);
+        }
         nativeUnlocked=true;
         work(command("unlock"),takeSecret(entry),state->{
             if(!foreground){lock();return;}
+            closeDialog();
             present(state);
         });
     }
 
     private void present(JSONObject state){
-        profile=state;screen=HOME;
+        var snapshot=state.optJSONObject("cachedView");
+        state.remove("cachedView");
+        if(snapshot!=null){
+            view=snapshot;refreshed=true;showingSnapshot=true;
+            refreshedAt=snapshot.optLong("cachedAt")*1000;
+        }
+        profile=state;screen=unlockBackground;
         if(recipientAfterUnlock.isEmpty())render();
         else{recipient=recipientAfterUnlock;recipientAfterUnlock="";navigate(SEND);}
         requestStatus(false);
@@ -278,9 +291,9 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
                     requestingRefresh=false;node=status;
                     if(data!=null){
                         JSONObject latest=data.optJSONObject("history"),prior=view.optJSONObject("history");
-                        if(latest!=null&&prior!=null&&latest.optString("tip").equals(prior.optString("tip"))&&
+                        if(!showingSnapshot&&latest!=null&&prior!=null&&latest.optString("tip").equals(prior.optString("tip"))&&
                             latest.optJSONArray("entries")!=null&&prior.optJSONArray("entries")!=null&&prior.optJSONArray("entries").length()>latest.optJSONArray("entries").length())put(data,"history",prior);
-                        view=data;refreshed=true;refreshedAt=System.currentTimeMillis();
+                        view=data;refreshed=true;showingSnapshot=false;refreshedAt=System.currentTimeMillis();
                     }
                     if(!busy&&(screen==HOME||screen==NETWORK||screen==ACTIVITY&&!(getCurrentFocus() instanceof EditText)))renderStatus();
                 });
@@ -318,7 +331,7 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
         view=new JSONObject();review=new JSONObject();outcome=new JSONObject();selected=new JSONObject();
         inspected=new JSONObject();invitation="";scanned="";recipient="";amount="";query="";
         imagePick=null;recipientAfterUnlock="";localNetworkRetry=null;localNetworkResume=null;
-        clearSetup();feedback="";refreshed=false;requestingRefresh=false;
+        clearSetup();feedback="";refreshed=false;showingSnapshot=false;requestingRefresh=false;
     }
 
     void lock(){
@@ -339,6 +352,16 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
         if(busy)return;
         problem="";
         next=walletDestination(next,hasWallet(),isLocked());
+        if(next==LOCKED){
+            if(screen!=LOCKED)unlockBackground=switch(screen){
+                case HOME,ACTIVITY,WALLETS,NETWORK,SETTINGS->screen;
+                default->HOME;
+            };
+            screen=LOCKED;
+            render();
+            showUnlockPrompt();
+            return;
+        }
         if(screen==SETUP&&next!=SETUP)clearSetup();
         if((next==HOME||next==ACTIVITY||next==WALLETS||next==NETWORK||next==SETTINGS)&&next!=screen){
             invitation="";inspected=new JSONObject();
@@ -478,12 +501,38 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
         showDialog(prompt,input);
     }
 
+    private void showUnlockPrompt(){
+        var prompt=new WalletDialog(this,ink,"Unlock wallet",profile.optString("name")+" · "+networkTitle());
+        var input=ink.password(prompt.content,"Wallet password",true);
+        var message=ink.centered("",13,ink.p.red(),false);
+        message.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        ink.add(prompt.content,message,7);
+        prompt.unlockStatus=message;
+        Runnable unlock=()->unlock(input);
+        input.setOnEditorActionListener((view,id,event)->{
+            if(id!=EditorInfo.IME_ACTION_GO)return false;
+            unlock.run();
+            return true;
+        });
+        prompt.action("Unlock wallet",true,unlock);
+        prompt.action("Cancel",false,()->{if(!busy)closeDialog();});
+        showDialog(prompt,input);
+        prompt.protectBackdrop();
+    }
+
     private void showDialog(WalletDialog prompt,EditText field){
         closeDialog();
         dialog=prompt;
         prompt.window.setOnDismissListener(ignored->{
             if(field!=null)field.getText().clear();
-            if(dialog==prompt)dialog=null;
+            if(dialog==prompt){
+                dialog=null;
+                prompt.clearBackdrop();
+                if(prompt.unlockStatus!=null&&screen==LOCKED){
+                    screen=unlockBackground;
+                    render();
+                }
+            }
         });
         prompt.show(field);
     }
@@ -492,7 +541,9 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
         if(dialog==null)return;
         WalletDialog current=dialog;
         dialog=null;
+        current.clearBackdrop();
         current.window.dismiss();
+        if(current.unlockStatus!=null&&screen==LOCKED)screen=unlockBackground;
     }
 
     private void choice(String title,List<String> names,IntConsumer selected){
@@ -725,6 +776,12 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
     private void failure(Exception error){
         busy=false;nativeUnlocked=profile.optBoolean("hasWallet")&&!isLocked();
         problem=message(error.getMessage());
+        if(dialog!=null&&dialog.unlockStatus!=null){
+            dialog.unlockStatus.setText(problem);
+            dialog.window.setCancelable(true);
+            dialog.window.setCanceledOnTouchOutside(true);
+            return;
+        }
         render();
     }
 
@@ -796,11 +853,12 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
             chain==null?"—":"Height "+String.format(Locale.US,"%,d",chain.optLong("height")),
             elapsed(node.optLong("lastContact")*1000),connection,number(funds,"spendable"),number(funds,"confirmed"),number(funds,"unconfirmed"),number(funds,"immature"),number(funds,"reserved"),
             !refreshed?(requestingRefresh?"Loading wallet data":"Balance unavailable"):
-                (state.equals("connected")?"Updated ":"Cached balance · ")+elapsed(refreshedAt),
+                (state.equals("connected")&&!showingSnapshot?"Updated ":"Cached balance · ")+elapsed(refreshedAt),
             entries,review.optString("amount"),review.optString("fee"),review.optString("total"),review.optString("address"),problem);
         if(ink==null||ink.dark!=dark)ink=new Ink(this,dark);
         pane=new WalletPane(this,ink,account,this,hidden,busy,0);
-        setContentView(pane.build(screen));
+        setContentView(pane.build(screen==LOCKED?unlockBackground:screen));
+        if(dialog!=null&&dialog.unlockStatus!=null)dialog.protectBackdrop();
         if(!feedback.isEmpty())pane.notice(feedback);
     }
 

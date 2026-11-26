@@ -40,6 +40,7 @@ impl Wallet {
                 egui::Frame::new()
                     .fill(t.paper)
                     .stroke(Stroke::new(1., t.line))
+                    .corner_radius(style::CARD_RADIUS)
                     .inner_margin(Margin::symmetric(12, 7))
                     .show(ui, |ui| {
                         style::signal(ui, t, text, if *error { t.red } else { t.green }, 13.);
@@ -232,6 +233,9 @@ impl Wallet {
                     let enabled = self.busy.is_none() && !self.password.is_empty();
                     let entered = self.password_field(ui, t, true);
                     let unlocking = self.busy == Some("unlock");
+                    if !self.error.is_empty() && !unlocking {
+                        style::signal(ui, t, public_error(&self.error), t.red, 13.);
+                    }
                     if (ui
                         .add_enabled_ui(enabled, |ui| {
                             action(

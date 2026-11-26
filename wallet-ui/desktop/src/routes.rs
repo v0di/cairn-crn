@@ -333,15 +333,7 @@ impl Wallet {
                         );
                     }
                     ui.horizontal_wrapped(|ui| {
-                        if (action(
-                            ui,
-                            t,
-                            "Continue",
-                            Some(Icon::Forward),
-                            true,
-                            vec2(107., 42.),
-                        )
-                        .clicked()
+                        if (action(ui, t, "Continue", None, true, vec2(107., 42.)).clicked()
                             || enter)
                             && self.busy.is_none()
                         {
@@ -367,8 +359,7 @@ impl Wallet {
                                 self.fail("choose-wallet-file");
                             }
                         }
-                        if action(ui, t, "Back", Some(Icon::Back), false, vec2(84., 42.)).clicked()
-                        {
+                        if action(ui, t, "Back to wallets", None, false, vec2(84., 42.)).clicked() {
                             self.password.zeroize();
                             self.reveal = false;
                             self.forms.wallet_mode = None;
@@ -395,7 +386,7 @@ impl Wallet {
                         Setup::Open,
                         "Open existing wallet",
                         "Open and register an existing wallet file.",
-                        Icon::Forward,
+                        Icon::Folder,
                     ),
                 ] {
                     card(ui, t, 18, |ui| {
@@ -512,7 +503,7 @@ impl Wallet {
             egui::Frame::new()
                 .fill(t.paper)
                 .stroke(Stroke::new(1., t.line))
-                .corner_radius(0)
+                .corner_radius(style::CARD_RADIUS)
                 .inner_margin(24),
         );
         let mut cancel = false;
@@ -664,7 +655,7 @@ impl Wallet {
                 ui.horizontal_wrapped(|ui| {
                     if ui
                         .add_enabled_ui(self.node_page > 0, |ui| {
-                            action(ui, t, "Previous", Some(Icon::Back), false, vec2(87., 35.))
+                            action(ui, t, "Previous", None, false, vec2(87., 35.))
                         })
                         .inner
                         .clicked()
@@ -674,7 +665,7 @@ impl Wallet {
                     ui.label(format!("Page {} of {pages}", self.node_page + 1));
                     if ui
                         .add_enabled_ui(self.node_page + 1 < pages, |ui| {
-                            action(ui, t, "Next", Some(Icon::Forward), false, vec2(76., 35.))
+                            action(ui, t, "Next", None, false, vec2(76., 35.))
                         })
                         .inner
                         .clicked()
@@ -694,7 +685,15 @@ impl Wallet {
         let state = str_field(row, "state");
         let (status, hue, glyph) = self.node_style(t, state, active);
         let available = self.busy.is_none();
-        card(ui, t, 15, |ui| {
+        let mut frame = egui::Frame::new()
+            .fill(t.paper)
+            .stroke(Stroke::new(1., t.line))
+            .corner_radius(style::CARD_RADIUS)
+            .inner_margin(15)
+            .begin(ui);
+        let focused = {
+            let ui = &mut frame.content_ui;
+            ui.set_min_width(ui.available_width());
             let summary = ui.vertical(|ui| {
                 ui.set_min_width(ui.available_width());
                 ui.horizontal_wrapped(|ui| {
@@ -729,14 +728,7 @@ impl Wallet {
             );
             let hint = format!("Details for {name}");
             hit.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, available, &hint));
-            if available && (hit.hovered() || hit.has_focus()) {
-                ui.painter().rect_stroke(
-                    hit.rect.expand(3.),
-                    0,
-                    Stroke::new(1., t.teal),
-                    egui::StrokeKind::Outside,
-                );
-            }
+            let focused = available && hit.has_focus();
             if available && hit.on_hover_text(&hint).clicked() {
                 self.send(
                     "inspect-local-node",
@@ -813,7 +805,14 @@ impl Wallet {
                     }
                 });
             });
-        });
+            focused
+        };
+        let hovered = available
+            && ui.rect_contains_pointer(frame.frame.widget_rect(frame.content_ui.min_rect()));
+        if hovered || focused {
+            frame.frame.fill = if focused { t.selected } else { t.fill };
+        }
+        frame.end(ui);
     }
 
     fn node_style(
@@ -1010,16 +1009,7 @@ impl Wallet {
                     {
                         self.nav_to(Page::Network);
                     }
-                } else if action(
-                    ui,
-                    t,
-                    "Review payment",
-                    Some(Icon::Forward),
-                    true,
-                    vec2(157., 44.),
-                )
-                .clicked()
-                {
+                } else if action(ui, t, "Review payment", None, true, vec2(157., 44.)).clicked() {
                     self.call("prepare",json!({"op":"prepare","address":self.forms.recipient.trim(),"amount":self.forms.amount.trim()}));
                 }
             })
@@ -1068,30 +1058,13 @@ impl Wallet {
                             json!({"op":"send","approval":self.reviewed["approval"]}),
                         );
                     }
-                    if action(
-                        ui,
-                        t,
-                        "Back to review",
-                        Some(Icon::Back),
-                        false,
-                        vec2(127., 44.),
-                    )
-                    .clicked()
-                    {
+                    if action(ui, t, "Back to review", None, false, vec2(127., 44.)).clicked() {
                         self.nav_to(Page::Review);
                     }
                 });
                 if !self.error.is_empty()
                     && self.busy.is_none()
-                    && action(
-                        ui,
-                        t,
-                        "Review again",
-                        Some(Icon::Back),
-                        false,
-                        vec2(112., 35.),
-                    )
-                    .clicked()
+                    && action(ui, t, "Review again", None, false, vec2(112., 35.)).clicked()
                 {
                     self.reviewed = Value::Null;
                     self.nav_to(Page::Details);

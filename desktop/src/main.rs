@@ -1486,6 +1486,9 @@ impl eframe::App for Cairn {
 }
 
 fn main() -> eframe::Result<()> {
+    if mining::gpu_worker_entry() {
+        return Ok(());
+    }
     let release: Value = serde_json::from_str(include_str!("../../wallet-release.json"))
         .expect("wallet release metadata");
     let version = release["version"].as_str().expect("wallet release version");

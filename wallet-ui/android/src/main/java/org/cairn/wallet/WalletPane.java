@@ -194,12 +194,27 @@ final class WalletPane {
     private void topBar(Screen screen){
         var bar=ui.row();bar.setPadding(ui.dp(14),ui.dp(5),ui.dp(19),ui.dp(6));
         bar.setBackgroundColor(ui.p.paper());
-        if(screen!=Screen.NETWORK){
-            bar.addView(ui.iconButton(BACK,"Go back",()->input.action("back")),new LinearLayout.LayoutParams(ui.dp(48),ui.dp(48)));
-        }
-        var name=ui.label(title(screen),18,ui.p.text(),true);name.setPadding(ui.dp(11),0,0,0);ui.expand(bar,name);
+        var name=ui.label(title(screen),18,ui.p.text(),true);ui.expand(bar,name);
         if(screen!=Screen.SETUP)bar.addView(networkStatus());
-        ui.add(root,bar,0);ui.rule(root,0);
+        ui.add(root,bar,0);
+        if(screen!=Screen.NETWORK){
+            String previous=switch(screen){
+                case REVIEW->"Back to payment";
+                case AUTHORIZE->"Back to review";
+                case TRANSACTION->"Back to activity";
+                case PAIR_NODE->"Back to network";
+                case SCANNER->input.pairingScanner()?"Back to network":"Back to payment";
+                case SETUP->"Cancel setup";
+                default->"Back to home";
+            };
+            var navigation=ui.row();
+            navigation.setPadding(ui.dp(12),0,ui.dp(12),0);
+            var back=ui.button(previous,null,false,()->input.action("back"));
+            ui.clickable(back,previous,ui.p.paper(),0,()->input.action("back"));
+            navigation.addView(back,new LinearLayout.LayoutParams(-2,-2));
+            ui.add(root,navigation,0);
+        }
+        ui.rule(root,0);
     }
 
     private void tabs(Screen selected){
@@ -227,7 +242,6 @@ final class WalletPane {
         var heading=ui.row();
         ui.expand(heading,ui.label("Available balance",14,ui.p.balanceQuiet(),true));
         var toggle=ui.iconButton(hidden?CLOSED_EYE:EYE,hidden?"Show balance":"Hide balance",()->input.action("visibility"));
-        toggle.setBackground(ui.surface(ui.p.balanceFill(),0,ui.p.balanceRule()));
         var iconHolder=(FrameLayout)toggle;iconHolder.removeAllViews();
         iconHolder.addView(ui.icon(hidden?CLOSED_EYE:EYE,ui.p.balanceInk()),new FrameLayout.LayoutParams(ui.dp(20),ui.dp(20),Gravity.CENTER));
         heading.addView(toggle,new LinearLayout.LayoutParams(ui.dp(44),ui.dp(44)));
@@ -269,6 +283,11 @@ final class WalletPane {
         ui.add(panel,ui.signal(a.connection,tone,13),7);
         var specifics=ui.row();
         ui.expand(specifics,ui.label(a.node,12,ui.p.quiet(),false));
+        if(!a.chain.equals("—")){
+            var stack=new LinearLayout.LayoutParams(ui.dp(16),ui.dp(16));
+            stack.setMarginEnd(ui.dp(5));
+            specifics.addView(ui.icon(STACKS,ui.p.quiet()),stack);
+        }
         specifics.addView(ui.figures(a.chain,12,ui.p.text(),true));
         ui.add(panel,specifics,6);
         var summary=ui.row();
@@ -349,8 +368,8 @@ final class WalletPane {
         ui.add(details,ui.button("Copy address",COPY,false,()->input.action("copy-recipient")),10);
         ui.add(content,details,14);
         if(!a.issue.isEmpty())ui.add(content,ui.signal(a.issue,ui.p.red(),13),9);
-        ui.add(content,ui.button("Continue to authorization",FORWARD,true,()->input.action("AUTHORIZE")),15);
-        ui.add(content,ui.button("Edit details",BACK,false,()->input.action("SEND")),8);
+        ui.add(content,ui.button("Continue to authorization",null,true,()->input.action("AUTHORIZE")),15);
+        ui.add(content,ui.button("Edit details",null,false,()->input.action("SEND")),8);
     }
 
     private LinearLayout amountRow(String amount,int size,int foreground,int unitColor){

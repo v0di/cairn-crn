@@ -3,6 +3,12 @@ package org.cairn.wallet;
 import android.app.Activity;
 import android.app.Dialog;
 import android.graphics.Color;
+import android.graphics.RenderEffect;
+import android.graphics.Shader;
+import android.os.Build;
+import android.view.Gravity;
+import android.view.View;
+import android.widget.TextView;
 import android.graphics.drawable.ColorDrawable;
 import android.view.Window;
 import android.view.WindowManager;
@@ -15,6 +21,8 @@ final class WalletDialog {
     final LinearLayout content;
     private final Activity owner;
     private final Ink ink;
+    private View blurred;
+    TextView unlockStatus;
 
     WalletDialog(Activity owner,Ink ink,String title,String description) {
         this.owner=owner;
@@ -34,12 +42,26 @@ final class WalletDialog {
         var flags=window.getWindow();
         flags.addFlags(WindowManager.LayoutParams.FLAG_SECURE|WindowManager.LayoutParams.FLAG_DIM_BEHIND);
         flags.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
-        flags.setDimAmount(.45f);
+        flags.setDimAmount(.52f);
+        flags.setGravity(Gravity.CENTER);
         flags.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
     }
 
     void action(String label,boolean primary,Runnable handler) {
         ink.add(content,ink.button(label,null,primary,handler),9);
+    }
+
+    void protectBackdrop() {
+        window.getWindow().setDimAmount(.82f);
+        if(Build.VERSION.SDK_INT>=31){
+            blurred=owner.findViewById(android.R.id.content);
+            if(blurred!=null)blurred.setRenderEffect(RenderEffect.createBlurEffect(ink.dp(16),ink.dp(16),Shader.TileMode.CLAMP));
+        }
+    }
+
+    void clearBackdrop() {
+        if(Build.VERSION.SDK_INT>=31&&blurred!=null)blurred.setRenderEffect(null);
+        blurred=null;
     }
 
     void show(EditText field) {

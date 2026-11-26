@@ -103,6 +103,7 @@ struct Wallet {
     appearance: String,
     profile: Value,
     balance: Value,
+    showing_snapshot: bool,
     activity: Value,
     node: Value,
     saved_nodes: Value,
@@ -177,6 +178,7 @@ impl Wallet {
             appearance: "system".into(),
             profile: Value::Null,
             balance: Value::Null,
+            showing_snapshot: false,
             activity: Value::Null,
             node: Value::Null,
             saved_nodes: Value::Null,
@@ -242,6 +244,7 @@ impl Wallet {
         self.reveal = false;
         self.focus_password = false;
         self.balance = Value::Null;
+        self.showing_snapshot = false;
         self.activity = Value::Null;
         self.reviewed = Value::Null;
         self.contact = None;
@@ -307,6 +310,15 @@ impl Wallet {
                         self.refresh_node = true;
                     }
                     "unlock" => {
+                        let mut value = value;
+                        if let Some(snapshot) =
+                            value.as_object_mut().and_then(|p| p.remove("cachedView"))
+                        {
+                            self.balance = snapshot["balance"].clone();
+                            self.activity = snapshot["history"].clone();
+                            self.contact = snapshot["cachedAt"].as_u64();
+                            self.showing_snapshot = true;
+                        }
                         self.profile = value;
                         self.auth = None;
                         self.last_input = Instant::now();
@@ -331,12 +343,18 @@ impl Wallet {
                         }
                     }
                     "wallet-view" => {
-                        self.balance = value["balance"].clone();
-                        if self.activity["tip"] != value["history"]["tip"]
-                            || self.activity.is_null()
-                        {
-                            self.activity = value["history"].clone();
+                        let mut value = value;
+                        let recent = &value["history"];
+                        let entry_count =
+                            |history: &Value| history["entries"].as_array().map_or(0, Vec::len);
+                        let keep_paged = !self.showing_snapshot
+                            && self.activity["tip"] == recent["tip"]
+                            && entry_count(&self.activity) > entry_count(recent);
+                        if !keep_paged {
+                            self.activity = value["history"].take();
                         }
+                        self.showing_snapshot = false;
+                        self.balance = value["balance"].take();
                         self.contact = Some(cairn_rust::now());
                     }
                     _ => self.apply_route_reply(reply.kind, value),
@@ -426,7 +444,7 @@ impl Wallet {
         ui.horizontal(|ui| {
             egui::Frame::new()
                 .fill(rgb(0xf2f6fd))
-                .corner_radius(0)
+                .corner_radius(style::CONTROL_RADIUS)
                 .inner_margin(6)
                 .show(ui, |ui| self.mark(ui, if compact { 25. } else { 32. }));
             if !compact {
@@ -599,7 +617,13 @@ impl Wallet {
         let response = ui.add(
             egui::Button::new("")
                 .frame(!borderless)
-                .corner_radius(0)
+                .fill(if borderless {
+                    egui::Color32::TRANSPARENT
+                } else {
+                    theme.fill
+                })
+                .stroke(Stroke::NONE)
+                .corner_radius(style::CONTROL_RADIUS)
                 .min_size(vec2(34., 37.)),
         );
         response
@@ -625,6 +649,7 @@ impl Wallet {
         let narrow = ui.available_width() < 560.;
         egui::Frame::new()
             .fill(theme.balance_fill)
+            .corner_radius(style::CARD_RADIUS)
             .inner_margin(Margin::same(16))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
@@ -642,7 +667,7 @@ impl Wallet {
                     } else {
                         "Balance unavailable".into()
                     }
-                } else if matches!(self.node["state"].as_str(), Some("behind" | "disconnected")) {
+                } else if self.showing_snapshot || self.node["state"] != "connected" {
                     format!("Cached balance · {}", model::last_contact(self.contact))
                 } else {
                     format!("Updated {}", model::last_contact(self.contact))
@@ -797,6 +822,10 @@ impl Wallet {
         ui.scope(|ui| {
             ui.style_mut().spacing.interact_size.y = 21.;
             ui.horizontal(|ui| {
+                if title == "Chain height" {
+                    let (slot, _) = ui.allocate_exact_size(vec2(16., 18.), egui::Sense::hover());
+                    icon(ui.painter(), slot.center(), 15., Icon::Stacks, theme.quiet);
+                }
                 ui.label(RichText::new(title).color(theme.quiet).size(13.));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.label(RichText::new(value).color(theme.ink).size(13.));
@@ -1140,23 +1169,14 @@ impl Wallet {
             });
             ui.add_space(13.);
             ui.horizontal_wrapped(|ui| {
-                if action(
-                    ui,
-                    theme,
-                    "Edit details",
-                    Some(Icon::Back),
-                    false,
-                    vec2(118., 44.),
-                )
-                .clicked()
-                {
+                if action(ui, theme, "Edit details", None, false, vec2(118., 44.)).clicked() {
                     self.page = Page::Details;
                 }
                 if action(
                     ui,
                     theme,
                     "Continue to authorization",
-                    Some(Icon::Forward),
+                    None,
                     true,
                     vec2(215., 44.),
                 )
@@ -1336,6 +1356,39 @@ impl eframe::App for Wallet {
         ui.painter().rect_filled(ui.max_rect(), 0, theme.canvas);
         let compact = ui.available_width() < 1120.;
         let compact_header = ui.available_width() < 760.;
+        if self.auth == Some(AuthDialog::Unlock) {
+            // The frosted silhouette is drawn from theme colors only. No wallet
+            // content or even wallet labels are rendered behind the unlock dialog.
+            let rect = ui.max_rect();
+            for panel in [
+                egui::Rect::from_min_size(
+                    rect.min,
+                    vec2((rect.width() * 0.2).min(170.), rect.height()),
+                ),
+                egui::Rect::from_min_size(
+                    rect.min + vec2(rect.width() * 0.24, 36.),
+                    vec2(rect.width() * 0.70, 46.),
+                ),
+                egui::Rect::from_min_size(
+                    rect.min + vec2(rect.width() * 0.24, 120.),
+                    vec2(rect.width() * 0.70, (rect.height() * 0.34).min(200.)),
+                ),
+            ] {
+                let shadow = egui::epaint::Shadow {
+                    offset: [0, 0],
+                    blur: 44,
+                    spread: 6,
+                    color: theme.ink.linear_multiply(0.28),
+                };
+                ui.painter().add(shadow.as_shape(panel, style::CARD_RADIUS));
+                ui.painter()
+                    .rect_filled(panel, style::CARD_RADIUS, theme.fill);
+            }
+            self.dialogs(&ctx, theme);
+            #[cfg(feature = "visual-fixtures")]
+            self.capture(&ctx);
+            return;
+        }
         {
             egui::Panel::left("navigation")
                 .exact_size(if compact { 68. } else { 224. })
@@ -1398,7 +1451,14 @@ impl eframe::App for Wallet {
 fn public_error(code: &str) -> &str {
     match code {
         "mining-worker" => "The mining worker stopped unexpectedly.",
-        "mining-gpu-unavailable" => "This GPU could not mine. Choose another GPU or CPU.",
+        "mining-gpu-unavailable" => {
+            "This GPU did not pass its mining check. Select another GPU or CPU."
+        }
+        "mining-gpu-worker" => {
+            "The graphics driver or mining process stopped. Select another GPU or CPU."
+        }
+        "mining-gpu-timeout" => "The GPU stopped responding. Select another GPU or CPU.",
+        "mining-gpu-result" => "The GPU returned an invalid solution. Select another GPU or CPU.",
         "mining-settings" => "Review the mining settings and try again.",
         "mining-stopped" => "Mining was stopped.",
         "local-pairing-required" | "phone-listener-disabled" => {
@@ -1637,6 +1697,9 @@ fn app_icon() -> egui::IconData {
 }
 
 fn main() -> eframe::Result<()> {
+    if mining::gpu_worker_entry() {
+        return Ok(());
+    }
     let args = std::env::args_os().skip(1).collect::<Vec<_>>();
     #[cfg(feature = "visual-fixtures")]
     if let [flag, screen, theme, width, height, output] = args.as_slice()

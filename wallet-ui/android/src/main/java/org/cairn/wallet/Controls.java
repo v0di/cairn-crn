@@ -107,8 +107,8 @@ final class Controls {
             owner.finishSetup(input);return true;
         });
         description(ui,info,"Use 12–1,024 bytes. Keep the password with your backup.");
-        button(ui,info,owner.busy?"Working…":"Continue",FORWARD,true,()->owner.finishSetup(input));
-        button(ui,info,"Cancel",BACK,false,owner::cancelSetup);
+        button(ui,info,owner.busy?"Working…":"Continue",null,true,()->owner.finishSetup(input));
+        button(ui,info,"Cancel",null,false,owner::cancelSetup);
     }
 
     private void wallets(Ink ui,WalletPane pane,LinearLayout body){
@@ -148,6 +148,11 @@ final class Controls {
         if(nodes!=null)for(int i=0;i<nodes.length();i++){
             JSONObject row=nodes.optJSONObject(i);if(row==null)continue;
             var panel=box(ui,body,row.optString("name"));
+            panel.setOnHoverListener((card,event)->{
+                boolean highlighted=event.getActionMasked()!=android.view.MotionEvent.ACTION_HOVER_EXIT;
+                card.setBackground(ui.surface(highlighted?ui.p.layer():ui.p.paper(),Ink.CARD_RADIUS,ui.p.line()));
+                return false;
+            });
             ui.add(panel,ui.identifier(row.optString("endpoint")),6);
             if(row.optBoolean("active"))description(ui,panel,"Active node");
             button(ui,panel,"Test connection",NETWORK,false,()->owner.nodeAction("test-node",row));
@@ -198,7 +203,7 @@ final class Controls {
         if(owner.profile.isNull("endpoint")){
             description(ui,details,"Connect a node to review the network fee and submit a payment.");
             button(ui,details,"Open Network",NETWORK,false,()->owner.navigate(WalletPane.Screen.NETWORK));
-        }else button(ui,details,"Review payment",FORWARD,true,owner::prepare);
+        }else button(ui,details,"Review payment",null,true,owner::prepare);
     }
 
     private void authorize(Ink ui,WalletPane pane,LinearLayout body){
@@ -211,8 +216,8 @@ final class Controls {
             owner.submitPayment(password);return true;
         });
         button(ui,panel,owner.busy?"Submitting…":"Sign and submit",LOCK,true,()->owner.submitPayment(password));
-        button(ui,panel,"Back to review",BACK,false,()->owner.navigate(WalletPane.Screen.REVIEW));
-        if(!owner.problem.isEmpty())button(ui,panel,"Review again",BACK,false,()->owner.navigate(WalletPane.Screen.SEND));
+        button(ui,panel,"Back to review",null,false,()->owner.navigate(WalletPane.Screen.REVIEW));
+        if(!owner.problem.isEmpty())button(ui,panel,"Review again",null,false,()->owner.navigate(WalletPane.Screen.SEND));
     }
 
     private void result(Ink ui,LinearLayout body){
@@ -261,7 +266,7 @@ final class Controls {
             button(ui,panel,"Paste invitation",null,false,owner::pastePairing);
         }else{
             field(ui,panel,"Recipient address",owner.scanned,InputType.TYPE_CLASS_TEXT,value->owner.scanned=value);
-            button(ui,panel,"Use recipient",FORWARD,true,()->owner.acceptCode(owner.scanned.trim()));
+            button(ui,panel,"Use recipient",null,true,()->owner.acceptCode(owner.scanned.trim()));
         }
         if(!owner.busy)owner.camera(camera,torch);
     }
@@ -314,6 +319,6 @@ final class Controls {
         description(ui,panel,"Transaction ID");
         String id=row.optString("txid");ui.add(panel,ui.identifier(id),6);
         button(ui,panel,"Copy ID",COPY,true,()->owner.copy(id,"Transaction ID copied"));
-        button(ui,panel,"Back to activity",BACK,false,()->owner.navigate(WalletPane.Screen.ACTIVITY));
+        button(ui,panel,"Back to activity",null,false,()->owner.navigate(WalletPane.Screen.ACTIVITY));
     }
 }

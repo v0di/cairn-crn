@@ -2,7 +2,10 @@ use eframe::egui::{
     self, Color32, FontData, FontFamily, FontId, Margin, Pos2, Rect, RichText, Stroke, StrokeKind,
     Ui, Vec2, vec2,
 };
-use std::sync::Arc;
+use std::{ops::RangeInclusive, sync::Arc};
+
+pub const CONTROL_RADIUS: u8 = 7;
+pub const CARD_RADIUS: u8 = 11;
 
 pub fn rgb(value: u32) -> Color32 {
     Color32::from_rgb((value >> 16) as u8, (value >> 8) as u8, value as u8)
@@ -83,6 +86,7 @@ impl Theme {
         let style = ui.style_mut();
         style.spacing.item_spacing = vec2(7., 6.);
         style.spacing.interact_size.y = 36.;
+        style.spacing.slider_rail_height = 5.;
         style.spacing.button_padding = vec2(14., 7.);
         style
             .text_styles
@@ -110,10 +114,10 @@ impl Theme {
             widget.bg_fill = self.fill;
             widget.bg_stroke = Stroke::new(1., self.line);
             widget.fg_stroke = Stroke::new(1.4, self.ink);
-            widget.corner_radius = 0.into();
+            widget.corner_radius = CONTROL_RADIUS.into();
         }
         visual.widgets.hovered.weak_bg_fill = self.fill;
-        visual.widgets.hovered.bg_stroke = Stroke::new(1., self.teal);
+        visual.widgets.hovered.bg_stroke = Stroke::new(1., self.line);
         visual.widgets.active.weak_bg_fill = self.selected;
         visual.widgets.active.bg_stroke = Stroke::new(1.5, self.teal);
         style.visuals = visual;
@@ -202,7 +206,7 @@ pub fn card(ui: &mut Ui, theme: Theme, padding: i8, add: impl FnOnce(&mut Ui)) {
     egui::Frame::new()
         .fill(theme.paper)
         .stroke(Stroke::new(1., theme.line))
-        .corner_radius(0)
+        .corner_radius(CARD_RADIUS)
         .inner_margin(Margin::same(padding.min(17)))
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
@@ -229,17 +233,12 @@ pub enum Icon {
     EyeOff,
     Lock,
     LockOpen,
-    Forward,
+    Stacks,
     Copy,
-    Back,
     Plus,
 }
 
 impl Icon {
-    fn is_navigation(self) -> bool {
-        matches!(self, Self::Back | Self::Forward)
-    }
-
     // Phosphor Web 2.1.2 Fill code points. Android uses the same font and map.
     fn codepoint(self) -> char {
         match self {
@@ -257,10 +256,10 @@ impl Icon {
             Self::Reward => '\u{e1da}',   // cube
             Self::Scan => '\u{ebb6}',
             Self::Eye => '\u{e220}',
-            Self::EyeOff => '\u{e224}',               // eye-slash
-            Self::Lock => '\u{e308}',                 // lock-simple
-            Self::LockOpen => '\u{e30a}',             // lock-simple-open
-            Self::Back | Self::Forward => '\u{e3d0}', // same solid triangle as Android
+            Self::EyeOff => '\u{e224}',   // eye-slash
+            Self::Lock => '\u{e308}',     // lock-simple
+            Self::LockOpen => '\u{e30a}', // lock-simple-open
+            Self::Stacks => '\u{e4c2}',
             Self::Copy => '\u{e1ca}',
 
             Self::Plus => '\u{e3d4}',
@@ -280,14 +279,7 @@ pub fn icon(p: &egui::Painter, center: Pos2, extent: f32, glyph: Icon, color: Co
     let galley = icon_layout(p, extent, glyph, color);
     // Center the visible shape in its slot, independent of the font's baseline.
     let offset = galley.mesh_bounds.center().to_vec2();
-    if matches!(glyph, Icon::Back) {
-        p.add(
-            egui::epaint::TextShape::new(center + offset, galley, color)
-                .with_angle(std::f32::consts::PI),
-        );
-    } else {
-        p.galley(center - offset, galley, color);
-    }
+    p.galley(center - offset, galley, color);
 }
 pub fn action(
     ui: &mut Ui,
@@ -298,7 +290,6 @@ pub fn action(
     size: Vec2,
 ) -> egui::Response {
     let enabled = ui.is_enabled();
-    let navigation = glyph.is_some_and(Icon::is_navigation);
     let ink = if enabled && primary {
         theme.action_ink
     } else {
@@ -318,48 +309,27 @@ pub fn action(
     );
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
     let color = if !enabled {
-        theme.fill
+        theme.canvas
     } else if primary {
         theme.action
     } else {
-        theme.paper
+        theme.fill
     };
-    let color = if response.is_pointer_button_down_on() {
-        color.lerp_to_gamma(theme.teal, 0.26)
-    } else {
-        color
-    };
-    ui.painter().rect(
-        rect,
-        0,
-        color,
-        if navigation {
-            Stroke::NONE
-        } else {
-            Stroke::new(
-                1.,
-                if enabled && primary {
-                    theme.action
-                } else {
-                    theme.line
-                },
-            )
-        },
-        StrokeKind::Inside,
-    );
-    let fade = ui
+    let hover = ui
         .ctx()
-        .animate_bool_with_time(response.id, response.hovered(), 0.15);
-    if (!navigation && fade > 0.) || response.has_focus() {
+        .animate_bool_with_time(response.id, enabled && response.hovered(), 0.12);
+    let shade = if response.is_pointer_button_down_on() {
+        0.25
+    } else {
+        hover * 0.12
+    };
+    ui.painter()
+        .rect_filled(rect, CONTROL_RADIUS, color.lerp_to_gamma(theme.teal, shade));
+    if response.has_focus() {
         ui.painter().rect_stroke(
-            response.rect,
-            0,
-            Stroke::new(
-                if response.has_focus() { 2. } else { 1. },
-                theme
-                    .teal
-                    .linear_multiply(if response.has_focus() { 1. } else { fade }),
-            ),
+            rect,
+            CONTROL_RADIUS,
+            Stroke::new(2., theme.teal),
             StrokeKind::Inside,
         );
     }
@@ -390,18 +360,24 @@ pub fn dialog<T>(
     let id = egui::Id::unique(id);
     let width = width.min(ctx.content_rect().width() - 68.).max(220.);
     let height = (ctx.content_rect().height() - 94.).max(180.);
-    let modal = egui::Modal::new(id);
-    let modal = if id == egui::Id::unique("wallet-locked") {
-        modal.backdrop_color(theme.canvas)
-    } else {
-        modal
-    };
-    modal
+    egui::Modal::new(id)
+        .backdrop_color(egui::Color32::from_black_alpha(if theme.dark {
+            145
+        } else {
+            95
+        }))
         .area(egui::Modal::default_area(id).default_size(vec2(width + 48., height + 48.)))
         .frame(
             egui::Frame::new()
                 .fill(theme.paper)
                 .stroke(Stroke::new(1., theme.line))
+                .corner_radius(CARD_RADIUS)
+                .shadow(egui::epaint::Shadow {
+                    offset: [0, 9],
+                    blur: 24,
+                    spread: 0,
+                    color: Color32::from_black_alpha(76),
+                })
                 .inner_margin(23),
         )
         .show(ctx, |ui| {
@@ -414,6 +390,31 @@ pub fn dialog<T>(
                 .show(ui, |ui| ui.vertical_centered(body).inner)
                 .inner
         })
+}
+
+pub fn slider<T: egui::emath::Numeric>(
+    ui: &mut Ui,
+    theme: Theme,
+    label: &str,
+    value: &mut T,
+    range: RangeInclusive<T>,
+) -> egui::Response {
+    ui.scope(|ui| {
+        ui.label(heading(label, 13., theme.ink));
+        let rail = (ui.available_width() - 76.).clamp(70., 290.);
+        ui.spacing_mut().slider_width = rail;
+        ui.visuals_mut().widgets.inactive.bg_fill = theme.line;
+        ui.visuals_mut().widgets.inactive.fg_stroke.color = theme.teal;
+        ui.visuals_mut().widgets.hovered.fg_stroke.color = theme.teal;
+        ui.visuals_mut().widgets.active.fg_stroke.color = theme.teal;
+        ui.add(
+            egui::Slider::new(value, range)
+                .handle_shape(egui::style::HandleShape::Circle)
+                .trailing_fill(true),
+        )
+        .on_hover_text(label)
+    })
+    .inner
 }
 
 pub fn toggle(ui: &mut Ui, theme: Theme, value: &mut bool, label: &str) {
@@ -437,7 +438,7 @@ pub fn toggle(ui: &mut Ui, theme: Theme, value: &mut bool, label: &str) {
     };
     ui.painter().rect(
         square,
-        0,
+        4,
         color,
         Stroke::new(1., border),
         StrokeKind::Inside,
@@ -475,11 +476,10 @@ mod icon_tests {
             Icon::EyeOff,
             Icon::Lock,
             Icon::LockOpen,
-            Icon::Forward,
+            Icon::Stacks,
             Icon::Copy,
             Icon::Plus,
         ];
-        assert_eq!(Icon::Back.codepoint(), Icon::Forward.codepoint());
         let ctx = egui::Context::default();
         fonts(&ctx);
         for density in [1., 1.25, 1.5, 2.] {

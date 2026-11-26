@@ -26,11 +26,12 @@ import java.io.IOException;
 
 final class Ink {
     // Phosphor Web 2.1.2 Fill code points. Desktop uses the same font and map.
+    static final int CONTROL_RADIUS=7, CARD_RADIUS=11;
     enum Glyph {
         GRID('\ue464'), LIST('\ue3ec'), WALLET('\ue68a'), NETWORK('\uedde'),
         GEAR('\ue434'), SEND('\ue522'), RECEIVE('\ue51c'), REWARD('\ue1da'), SCAN('\uebb6'),
         EYE('\ue220'), CLOSED_EYE('\ue224'), LOCK('\ue308'), LOCK_OPEN('\ue30a'),
-        COPY('\ue1ca'), BACK('\ue3d0'), FORWARD('\ue3d0');
+        COPY('\ue1ca'), STACKS('\ue4c2');
 
         final String character;
 
@@ -38,9 +39,7 @@ final class Ink {
             this.character = Character.toString(character);
         }
 
-        boolean isNavigation() {
-            return this == BACK || this == FORWARD;
-        }
+
     }
     record Palette(int canvas,int paper,int layer,int text,int quiet,int line,int teal,int action,int actionText,int selected,int green,int amber,int red,
                    int balanceFill,int balanceInk,int balanceQuiet,int balanceRule) {}
@@ -101,8 +100,8 @@ final class Ink {
     }
     private StateListDrawable inputSurface(int fill) {
         var states=new StateListDrawable();
-        states.addState(new int[]{android.R.attr.state_focused},surface(fill,0,p.teal));
-        states.addState(new int[]{},surface(fill,0,p.line));
+        states.addState(new int[]{android.R.attr.state_focused},surface(fill,CONTROL_RADIUS,p.teal));
+        states.addState(new int[]{},surface(fill,CONTROL_RADIUS,p.line));
         return states;
     }
     EditText field(String name,String hint,int inputType) {
@@ -161,7 +160,7 @@ final class Ink {
     }
     LinearLayout card(int inset){
         var panel=column();panel.setPadding(dp(inset),dp(inset),dp(inset),dp(inset));
-        panel.setBackground(surface(p.paper,12,p.line));return panel;
+        panel.setBackground(surface(p.paper,CARD_RADIUS,p.line));return panel;
     }
     void add(LinearLayout parent,View child,int topDp){
         var position=new LinearLayout.LayoutParams(-1,-2);position.topMargin=dp(topDp);parent.addView(child,position);
@@ -184,7 +183,6 @@ final class Ink {
     }
     View icon(Glyph glyph,int color){
         var icon=new SolidIcon(context,icons,glyph,color);
-        if(glyph==Glyph.BACK)icon.setRotation(180);
         return icon;
     }
     View iconButton(Glyph glyph,String title,Runnable handler){
@@ -192,8 +190,7 @@ final class Ink {
         frame.setMinimumWidth(dp(44));frame.setMinimumHeight(dp(44));
         var size=new FrameLayout.LayoutParams(dp(22),dp(22),Gravity.CENTER);
         frame.addView(icon(glyph,p.text),size);
-        boolean borderless=glyph.isNavigation()||glyph==Glyph.EYE||glyph==Glyph.CLOSED_EYE;
-        clickable(frame,title,borderless?Color.TRANSPARENT:p.paper,borderless?0:p.line,handler);
+        clickable(frame,title,Color.TRANSPARENT,0,handler);
         return frame;
     }
     LinearLayout button(String title,Glyph glyph,boolean primary,Runnable action){
@@ -204,21 +201,15 @@ final class Ink {
         control.addView(titleView,new LinearLayout.LayoutParams(-2,-2));
         if(glyph!=null){
             var geometry=new LinearLayout.LayoutParams(dp(19),dp(19));
-            if(glyph==Glyph.FORWARD){
-                geometry.setMarginStart(dp(6));
-                control.addView(icon(glyph,foreground),geometry);
-            }else{
-                geometry.setMarginEnd(dp(6));
-                control.addView(icon(glyph,foreground),0,geometry);
-            }
+            geometry.setMarginEnd(dp(6));
+            control.addView(icon(glyph,foreground),0,geometry);
         }
-        boolean navigation=glyph!=null&&glyph.isNavigation();
-        clickable(control,title,primary?p.action:p.paper,primary||navigation?0:p.line,action);
+        clickable(control,title,primary?p.action:p.layer,0,action);
         return control;
     }
     void clickable(View view,String title,int color,int border,Runnable handler){
         view.setContentDescription(title);view.setFocusable(true);view.setClickable(true);
-        view.setBackground(new RippleDrawable(ColorStateList.valueOf(dark?0x44b9e4d4:0x332e6c60),surface(color,0,border),surface(Color.WHITE,0,0)));
+        view.setBackground(new RippleDrawable(ColorStateList.valueOf(dark?0x44b9e4d4:0x332e6c60),surface(color,CONTROL_RADIUS,border),surface(Color.WHITE,CONTROL_RADIUS,0)));
         view.setOnClickListener(ignored->handler.run());
     }
 }

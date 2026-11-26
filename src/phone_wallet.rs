@@ -7,6 +7,7 @@ use std::{
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
+use zeroize::Zeroizing;
 
 use crate::{
     RunResult,
@@ -38,6 +39,9 @@ pub struct MobileWallet {
     pending: Option<Payment>,
     unlocked: bool,
     track_broadcast: bool,
+    cache_path: PathBuf,
+    cache_key: Option<Zeroizing<[u8; 32]>>,
+    last_snapshot: Option<Instant>,
 }
 
 impl MobileWallet {
@@ -62,6 +66,9 @@ impl MobileWallet {
             pending: None,
             unlocked: false,
             track_broadcast: false,
+            cache_path: root.join("wallet-view-v1.cache"),
+            cache_key: None,
+            last_snapshot: None,
         })
     }
 
@@ -78,8 +85,11 @@ impl MobileWallet {
             .ok_or_else(|| "phone-not-paired".into())
     }
 
-    pub(crate) fn select_file(&mut self, file: PathBuf) {
+    pub(crate) fn select_file(&mut self, file: PathBuf, cache_path: PathBuf) {
         self.file = file;
+        self.cache_path = cache_path;
+        self.cache_key = None;
+        self.last_snapshot = None;
         self.unlocked = false;
         self.pending = None;
     }
@@ -154,6 +164,24 @@ impl MobileWallet {
         }))
     }
 
+    fn unlocked_state(&mut self, password: &[u8]) -> RunResult<Value> {
+        let signing = wallet::unlock(&self.file, self.net, password)?;
+        // A high-entropy wallet seed and a dedicated domain separate the cache key from signing.
+        self.cache_key = Some(Zeroizing::new(crate::consensus::hash(
+            b"wallet-view-cache-key-v1",
+            &[&self.net.id.to_be_bytes(), signing.as_bytes()],
+        )));
+        self.unlocked = true;
+        self.last_snapshot = None;
+        let mut state = self.wallet_state()?;
+        if let Some(key) = &self.cache_key
+            && let Ok(snapshot) = crate::wallet_snapshot::load(&self.cache_path, key)
+        {
+            state["cachedView"] = snapshot;
+        }
+        Ok(state)
+    }
+
     pub fn dispatch(&mut self, raw: &[u8], password: &[u8]) -> RunResult<Value> {
         if raw.len() > COMMAND_MAX || password.len() > 1024 {
             return Err("phone-command-size".into());
@@ -192,26 +220,24 @@ impl MobileWallet {
                 wire::fields(&value, &["op"])?;
                 self.pending = None;
                 self.unlocked = false;
+                self.cache_key = None;
+                self.last_snapshot = None;
                 self.wallet_state()
             }
             "unlock" => {
                 wire::fields(&value, &["op"])?;
-                drop(wallet::unlock(&self.file, self.net, password)?);
-                self.unlocked = true;
-                self.wallet_state()
+                self.unlocked_state(password)
             }
             "create" => {
                 wire::fields(&value, &["op"])?;
                 wallet::create(&self.file, self.net, password)?;
-                self.unlocked = true;
-                self.wallet_state()
+                self.unlocked_state(password)
             }
             "restore" => {
                 wire::fields(&value, &["op", "envelope"])?;
                 let envelope = STANDARD.decode(wire::text(&value, "envelope")?)?;
                 wallet::restore_bytes(&envelope, &self.file, self.net, password)?;
-                self.unlocked = true;
-                self.wallet_state()
+                self.unlocked_state(password)
             }
             "backup" => {
                 wire::fields(&value, &["op"])?;
@@ -258,7 +284,18 @@ impl MobileWallet {
             "wallet-view" => {
                 wire::fields(&value, &["op", "history"])?;
                 let history = value["history"].as_bool().ok_or("wallet-view-history")?;
-                self.endpoint()?.wallet_view(&self.address()?, history)
+                let view = self.endpoint()?.wallet_view(&self.address()?, history)?;
+                if history
+                    && self
+                        .last_snapshot
+                        .is_none_or(|last| last.elapsed() >= Duration::from_secs(15))
+                    && let Some(key) = &self.cache_key
+                {
+                    self.last_snapshot = Some(Instant::now());
+                    // An optional snapshot can fail independently of a live refresh.
+                    let _ = crate::wallet_snapshot::save(&self.cache_path, key, &view);
+                }
+                Ok(view)
             }
             "history" => {
                 wire::fields(&value, &["op", "cursor", "tip"])?;

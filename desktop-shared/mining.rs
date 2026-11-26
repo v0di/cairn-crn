@@ -1,3 +1,8 @@
+#[path = "gpu_worker.rs"]
+mod gpu_worker;
+#[allow(unused_imports)] // Adapter discovery is used by the primary wallet.
+pub(super) use gpu_worker::{Adapter, discover as gpu_adapters, entry as gpu_worker_entry};
+
 use std::{
     sync::{
         Arc,
@@ -50,7 +55,7 @@ pub(super) fn cpu_threads() -> usize {
 pub(super) struct Settings {
     pub engine: Engine,
     pub threads: usize,
-    pub adapter: Option<wgpu::Adapter>,
+    pub adapter: Option<Adapter>,
     pub batch: u32,
     pub pause: Duration,
     pub refresh: Duration,
@@ -145,9 +150,9 @@ impl Job {
         if self.stopping() {
             return Ok(());
         }
-        let gpu = match settings.engine {
+        let mut gpu = match settings.engine {
             Engine::Cpu => None,
-            Engine::Gpu => Some(GpuScanner::new(settings.adapter.as_ref())?),
+            Engine::Gpu => Some(gpu_worker::Worker::open(settings.adapter.as_ref(), self)?),
         };
         while count.is_none_or(|limit| self.completed() < limit) && !self.stopping() {
             let template = match endpoint.call("template", json!({"address":address})) {
@@ -166,7 +171,7 @@ impl Job {
             if header.network != net.id || header.time > now().saturating_add(120) {
                 return Err("The node returned a template for a different network or time.".into());
             }
-            if !self.solve(&mut header, gpu.as_ref(), settings)? || self.stopping() {
+            if !self.solve(&mut header, gpu.as_mut(), settings)? || self.stopping() {
                 continue;
             }
             raw[..HEADER_BYTES].copy_from_slice(&header.encode());
@@ -200,7 +205,7 @@ impl Job {
     fn solve(
         &self,
         header: &mut Header,
-        gpu: Option<&GpuScanner>,
+        mut gpu: Option<&mut gpu_worker::Worker>,
         settings: &Settings,
     ) -> RunResult<bool> {
         let mut remaining = MAX_HASHES;
@@ -210,9 +215,9 @@ impl Job {
                 return Ok(false);
             }
             let count = batch_size(header.nonce, settings.batch.min(remaining));
-            let nonce = match gpu {
+            let nonce = match gpu.as_deref_mut() {
                 Some(gpu) => {
-                    let nonce = gpu.find(header, count)?;
+                    let nonce = gpu.find(header, count, self)?;
                     self.attempts.fetch_add(u64::from(count), Ordering::Relaxed);
                     nonce
                 }
@@ -272,9 +277,20 @@ fn batch_size(nonce: u64, remaining: u32) -> u32 {
         .min(u64::from(MAX_BATCH.min(remaining))) as u32
 }
 
-pub(super) fn gpu_adapters() -> Vec<wgpu::Adapter> {
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-    let mut adapters = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::PRIMARY));
+fn local_adapters() -> Vec<wgpu::Adapter> {
+    // Intel's Windows Vulkan driver caused process-level wallet crashes.
+    // Limit instance creation itself, since filtering afterward still loads Vulkan.
+    let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+    descriptor.backends = if cfg!(target_os = "windows") {
+        wgpu::Backends::DX12
+    } else if cfg!(target_os = "macos") {
+        wgpu::Backends::METAL
+    } else {
+        wgpu::Backends::VULKAN
+    };
+    let backends = descriptor.backends;
+    let instance = wgpu::Instance::new(descriptor);
+    let mut adapters = pollster::block_on(instance.enumerate_adapters(backends));
     adapters.retain(|adapter| {
         matches!(
             adapter.get_info().device_type,
@@ -308,8 +324,9 @@ struct GpuScanner {
 }
 
 impl GpuScanner {
+    #[cfg(test)]
     fn new(selected: Option<&wgpu::Adapter>) -> RunResult<Self> {
-        let adapters = selected.map_or_else(gpu_adapters, |adapter| vec![adapter.clone()]);
+        let adapters = selected.map_or_else(local_adapters, |adapter| vec![adapter.clone()]);
         for adapter in adapters {
             if let Ok(scanner) = Self::open(&adapter) {
                 let vector = Network::named("mainnet")?.genesis();
@@ -469,7 +486,7 @@ fn checked_nonce(header: &Header, count: u32, offset: u32) -> RunResult<Option<u
             return Ok(Some(nonce));
         }
     }
-    Err("The graphics device returned an invalid mining result.".into())
+    Err("mining-gpu-result".into())
 }
 
 #[cfg(test)]

@@ -126,6 +126,7 @@ private final class WalletModel: ObservableObject {
     @Published var busy = false
     @Published var notice: WalletNotice?
     @Published var stale = false
+    @Published var cachedAt: Date?
     private var bridge: RustWallet?
     private var root: URL?
     private var revision: UInt64 = 0
@@ -141,6 +142,7 @@ private final class WalletModel: ObservableObject {
         revision &+= 1
         if !address.isEmpty { transition = WalletTransition(locked: true) }
         self.network = network
+        cachedAt = nil
         hasWallet = false
         address = ""
         endpoint = ""
@@ -206,6 +208,7 @@ private final class WalletModel: ObservableObject {
                 olderHistory = false
             }
             if stale { stale = false }
+            if cachedAt != nil { cachedAt = nil }
         } catch {
             if !Task.isCancelled, started == revision, !stale { stale = true }
         }
@@ -220,9 +223,11 @@ private final class WalletModel: ObservableObject {
         if wasUnlocked != !nextAddress.isEmpty {
             transition = WalletTransition(locked: nextAddress.isEmpty)
         }
-        balance = [:]
-        history = [:]
-        stale = false
+        let cached = nextAddress.isEmpty ? nil : wallet["cachedView"] as? [String: Any]
+        balance = cached?["balance"] as? [String: Any] ?? [:]
+        history = cached?["history"] as? [String: Any] ?? [:]
+        cachedAt = (cached?["cachedAt"] as? Double).map { Date(timeIntervalSince1970: $0) }
+        stale = cached != nil
         olderHistory = false
     }
 
@@ -324,7 +329,7 @@ private struct WalletLockFeedback: View {
         }
         .padding(.horizontal, 10).padding(.vertical, 5)
         .frame(maxWidth: 728)
-        .background(surface).overlay { Rectangle().strokeBorder(line) }
+        .background(surface, in: RoundedRectangle(cornerRadius: 11)).overlay { RoundedRectangle(cornerRadius: 11).strokeBorder(line) }
         .opacity(opacity)
         .task(id: transition.id) {
             opacity = 1
@@ -453,7 +458,7 @@ private struct WalletView: View {
             .padding(16)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(surface)
-            .overlay { Rectangle().strokeBorder(line) }
+            .overlay { RoundedRectangle(cornerRadius: 11).strokeBorder(line) }
             .overlay(alignment: .leading) { Rectangle().fill(stripe).frame(width: 3) }
     }
 
@@ -565,13 +570,13 @@ private struct WalletView: View {
                 .padding(.horizontal, 10).padding(.vertical, 7)
                 .frame(minHeight: 44).frame(maxWidth: .infinity)
                 .foregroundStyle(primary ? .white : ink ? portfolioText : accent)
-                .background(primary ? financeColor(0x245BBB, 0x194AA7) : ink ? financeColor(0x224A73, 0xF3F8FF) : surface)
-                .overlay { Rectangle().strokeBorder(primary ? .clear : ink ? portfolioMuted.opacity(0.5) : line) }
+                .background(primary ? financeColor(0x245BBB, 0x194AA7) : ink ? financeColor(0x224A73, 0xF3F8FF) : canvas, in: RoundedRectangle(cornerRadius: 7))
         }.buttonStyle(.plain)
     }
 
     private func openUnlock() {
         password = ""
+        wallet.notice = nil
         showUnlock = true
     }
 
@@ -595,16 +600,18 @@ private struct WalletView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(canvas.ignoresSafeArea())
-        .disabled(wallet.busy)
+        .blur(radius: showUnlock ? 14 : 0)
+        .accessibilityHidden(showUnlock)
+        .disabled(wallet.busy || showUnlock)
         .tint(accent)
-        .overlay(alignment: .center) { if wallet.busy { ProgressView().padding(14).background(surface).overlay { Rectangle().strokeBorder(line) } } }
+        .overlay(alignment: .center) { if wallet.busy { ProgressView().padding(14).background(surface, in: RoundedRectangle(cornerRadius: 11)).overlay { RoundedRectangle(cornerRadius: 11).strokeBorder(line) } } }
         .preferredColorScheme(appearance == "Dark" ? .dark : appearance == "Light" ? .light : nil)
         .task { await wallet.select(savedNetwork) }
-        .task(id: tab) { if tab == 0 || tab == 3 { await wallet.refreshVisible(includeHistory: tab == 3) } }
+        .task(id: tab) { if tab == 0 || tab == 3 { await wallet.refreshVisible(includeHistory: true) } }
         .task(id: scenePhase) {
             guard scenePhase == .active else { return }
             while !Task.isCancelled {
-                if tab == 0 || tab == 3 { await wallet.refreshVisible(includeHistory: tab == 3) }
+                if tab == 0 || tab == 3 { await wallet.refreshVisible(includeHistory: true) }
                 try? await Task.sleep(for: .seconds(wallet.stale ? 12 : 4))
             }
         }
@@ -612,7 +619,7 @@ private struct WalletView: View {
             if let notice = wallet.notice {
                 Text(notice.text).font(.footnote).padding(12)
                     .foregroundStyle(notice.tone.color(colorScheme))
-                    .background(surface).overlay { Rectangle().strokeBorder(line) }
+                    .background(surface, in: RoundedRectangle(cornerRadius: 11)).overlay { RoundedRectangle(cornerRadius: 11).strokeBorder(line) }
                     .padding(.horizontal).padding(.bottom, 54)
                     .allowsHitTesting(false)
                     .task(id: notice.id) {
@@ -621,10 +628,35 @@ private struct WalletView: View {
                     }
             }
         }
-        .sheet(isPresented: $showUnlock, onDismiss: { password = "" }) {
-            passwordSheet("Unlock wallet") { data in
-                Task { await wallet.unlock(data) }
-            } close: { showUnlock = false }
+        .overlay(alignment: .center) {
+            if showUnlock {
+                ZStack {
+                    canvas.opacity(0.92).ignoresSafeArea()
+                    VStack(spacing: 15) {
+                        Text("Unlock wallet").font(.title2.weight(.semibold))
+                        Text(wallet.network.capitalized).foregroundStyle(.secondary)
+                        WalletPasswordField(password: $password)
+                        if let message = wallet.notice, !wallet.busy {
+                            Text(message.text).font(.footnote)
+                                .foregroundStyle(message.tone.color(colorScheme))
+                        }
+                        action(wallet.busy ? "Verifying…" : "Unlock wallet", primary: true) {
+                            let secret = Data(password.utf8)
+                            password = ""
+                            Task {
+                                await wallet.unlock(secret)
+                                if !wallet.address.isEmpty { showUnlock = false }
+                            }
+                        }.disabled(wallet.busy || password.isEmpty)
+                        action("Cancel") { password = ""; showUnlock = false }.disabled(wallet.busy)
+                    }
+                    .padding(22)
+                    .frame(maxWidth: 390)
+                    .background(surface, in: RoundedRectangle(cornerRadius: 12))
+                    .shadow(color: .black.opacity(0.22), radius: 16, y: 6)
+                    .padding(22)
+                }
+            }
         }
         .sheet(isPresented: $showCreate, onDismiss: { password = "" }) {
             passwordSheet("Create wallet") { data in
@@ -764,7 +796,7 @@ private struct WalletView: View {
                     Text(wallet.network.capitalized)
                         .font(.subheadline.weight(.semibold))
                         .padding(.horizontal, 9).frame(minHeight: 44)
-                        .background(surface).overlay { Rectangle().strokeBorder(line) }
+                        .background(surface, in: RoundedRectangle(cornerRadius: 11)).overlay { RoundedRectangle(cornerRadius: 11).strokeBorder(line) }
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Network, \(wallet.network.capitalized)")
@@ -773,7 +805,7 @@ private struct WalletView: View {
                 } label: {
                     Image(systemName: colorScheme == .dark ? "sun.max" : "moon.fill")
                         .frame(width: 44, height: 44).background(surface)
-                        .overlay { Rectangle().strokeBorder(line) }
+                        .overlay { RoundedRectangle(cornerRadius: 11).strokeBorder(line) }
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(colorScheme == .dark ? "Switch to light appearance" : "Switch to dark appearance")
@@ -797,7 +829,7 @@ private struct WalletView: View {
                         }.buttonStyle(.plain)
                         if network != "mainnet" { Divider() }
                     }
-                }.overlay { Rectangle().strokeBorder(line) }
+                }.overlay { RoundedRectangle(cornerRadius: 11).strokeBorder(line) }
             }
         }
         .frame(maxWidth: 728).padding(.horizontal, 16).padding(.vertical, 8)
@@ -811,7 +843,7 @@ private struct WalletView: View {
                 .font(.subheadline.weight(.semibold))
                 .frame(maxWidth: .infinity, minHeight: 46)
                 .background(surface)
-                .overlay { Rectangle().strokeBorder(line) }
+                .overlay { RoundedRectangle(cornerRadius: 11).strokeBorder(line) }
         }
         .buttonStyle(.plain).foregroundStyle(accent)
         .confirmationDialog("Shortcuts", isPresented: $showShortcuts, titleVisibility: .visible) {
@@ -890,6 +922,7 @@ private struct WalletView: View {
             financeCard(stripe: (wallet.stale || wallet.endpoint.isEmpty ? WalletTone.warning : .good).color(colorScheme)) {
                 Text("Node connection").font(.headline)
                 Text(wallet.stale ? "Node unavailable. Showing the last update." : wallet.endpoint.isEmpty ? "No node paired" : wallet.endpoint)
+                if let cachedAt = wallet.cachedAt { Text("Cached balance · \(cachedAt.formatted(date: .abbreviated, time: .shortened))").font(.footnote) }
                     .foregroundStyle(.secondary)
                 if wallet.endpoint.isEmpty {
                     action("Pair with a node") { tab = 4 }
@@ -929,11 +962,11 @@ private struct WalletView: View {
                     Text("Receiving address").font(.subheadline.weight(.semibold))
                     TextField("Paste a Cairn address", text: $recipient)
                         .textInputAutocapitalization(.never).autocorrectionDisabled()
-                        .padding(10).frame(minHeight: 44).overlay { Rectangle().strokeBorder(line) }
+                        .padding(10).frame(minHeight: 44).overlay { RoundedRectangle(cornerRadius: 11).strokeBorder(line) }
                     action("Scan address") { scan = .address }
                     Text("Amount in CRN").font(.subheadline.weight(.semibold))
                     TextField("0.00", text: $amount).keyboardType(.decimalPad)
-                        .padding(10).frame(minHeight: 44).overlay { Rectangle().strokeBorder(line) }
+                        .padding(10).frame(minHeight: 44).overlay { RoundedRectangle(cornerRadius: 11).strokeBorder(line) }
                     action("Review transfer", primary: true) { prepareTransfer() }
                 }
                 if let funding { fundingCard(funding) }

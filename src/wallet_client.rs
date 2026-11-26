@@ -110,8 +110,14 @@ impl Workspace {
             .active_wallet()
             .map(|row| decode_path(&row.path))
             .transpose()?;
-        self.wallet
-            .select_file(path.unwrap_or_else(|| self.root.join(".no-selected-wallet")));
+        let snapshot = self.active_wallet().map_or_else(
+            || self.root.join(".no-wallet-view"),
+            |row| self.root.join(format!("view-{}.cache", row.id)),
+        );
+        self.wallet.select_file(
+            path.unwrap_or_else(|| self.root.join(".no-selected-wallet")),
+            snapshot,
+        );
         self.pending_check = None;
         Ok(())
     }
@@ -558,6 +564,9 @@ impl Workspace {
                     }
                 }
                 self.commit(updated)?;
+                if operation == "remove-wallet" {
+                    let _ = fs::remove_file(self.root.join(format!("view-{id}.cache")));
+                }
                 if operation != "rename-wallet" {
                     self.refresh_selected_wallet()?;
                 } else {
@@ -566,7 +575,7 @@ impl Workspace {
                 self.wallet_info()
             }
             "lock" | "unlock" => {
-                self.forward(&request, password)?;
+                let mut state = self.forward(&request, password)?;
                 if operation == "unlock" {
                     match self.wallet.pending_broadcast() {
                         Ok(id) => self.pending_check = id,
@@ -578,7 +587,11 @@ impl Workspace {
                 } else {
                     self.pending_check = None;
                 }
-                self.wallet_info()
+                let mut info = self.wallet_info()?;
+                if let Some(snapshot) = state.get_mut("cachedView") {
+                    info["cachedView"] = snapshot.take();
+                }
+                Ok(info)
             }
             "backup" => {
                 drop(wallet::unlock(&self.active_path()?, self.net, password)?);

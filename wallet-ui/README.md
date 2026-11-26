@@ -1,6 +1,6 @@
 # CAIRN Wallet 0.7.2 interface
 
-Windows wallet 0.7.2 and Android wallet 0.7.6 select the new five-minute Mainnet and Testnet. See the [network transition](../FIVE_MINUTE.md) for legacy wallets and nodes.
+Windows wallet 0.7.3 and Android wallet 0.7.7 select the new five-minute Mainnet and Testnet. See the [network transition](../FIVE_MINUTE.md) for legacy wallets and nodes.
 
 ## Windows
 
@@ -19,7 +19,7 @@ The node process stays running when the wallet closes. **Stop** issues authentic
 
 A pairing QR contains the wallet listener endpoint, which uses a separate port from peer networking and local administration. If the phone has no route to the PC, first verify device-to-device connectivity on the local network. Changing the pairing code cannot restore a missing route. As an alternative on Windows, connect the phone to the PC’s [mobile hotspot](https://support.microsoft.com/en-us/windows/experience/connectivity-networking/use-your-windows-device-as-a-mobile-hotspot). Try the existing node's fresh QR over the hotspot first. If the advertised address is still unreachable, stop the profile cleanly, then in **Network → Configure and start → Advanced**, bind the phone listener to the PC’s hotspot IPv4 address and leave the advertised address blank. The app uses the bind address for the next QR. A restart invalidates that listener’s previous pairings.
 
-The **Mining** page uses the selected running local node. Choose CPU or GPU, supply a reward address for its network, and set the CPU worker count or GPU adapter, then configure batch size, pause, and template refresh time. Mining continues until stopped, node selection changes, or the app closes. The live strip on every page shows accepted blocks and hash rate. The Mining page also reports hashes, elapsed time, fetched templates and solutions that did not enter the selected chain. Stop waits for the current operation. A solution already submitted can still be accepted.
+The **Mining** page uses the selected running local node. Choose CPU or GPU, supply a reward address for its network, and set the CPU worker count or GPU adapter, then configure batch size, pause, and template refresh time. Mining continues until stopped, node selection changes, or the app closes. The live strip shows the engine, accepted blocks and hash rate. Hover for elapsed time, templates and stale solutions. GPU discovery and hashing run in a separate process. Windows uses Direct3D 12 for mining. An adapter failure stops its mining job and leaves the wallet open. The Mining page also reports hashes, elapsed time, fetched templates and solutions that did not enter the selected chain. Stop waits for the current operation. A solution already submitted can still be accepted.
 
 ## Android
 
@@ -35,6 +35,8 @@ On Android 17, pairing with a local node can prompt for local network permission
 ./wallet-ui/android/gradlew.bat -p wallet-ui/android assembleLiveDebug lintLiveRelease
 ./wallet-ui/android/gradlew.bat -p wallet-ui/android assemblePreviewDebug
 ```
+
+After unlocking, the wallet can show its last encrypted snapshot of balances and recent activity while offline. The snapshot records when it was saved. Once the node responds, a live refresh takes its place. Payment preparation and submission require live node data.
 
 Home, Activity, Wallets, Network and Settings remain accessible with a locked wallet. Unlock when you want to view private wallet data or use payments. A pairing review shows the certificate fingerprint directly. Pairing another chain opens that chain only after the node has been verified and the connection has been saved.
 

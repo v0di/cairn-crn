@@ -300,3 +300,80 @@ fn interrupted_broadcast_is_visible_after_restart_only_to_the_unlocked_wallet() 
     assert!(sidecar.join("broadcast-v1").is_file());
     Ok(())
 }
+
+#[test]
+fn encrypted_snapshot_survives_offline_restart_and_rejects_corruption() -> RunResult<()> {
+    use cairn_rust::{
+        codec::{HEADER_BYTES, Header},
+        consensus::scan,
+    };
+
+    let root = Directory::new()?;
+    let net = Network::named("regtest")?;
+    let chain = LocalNode::start(&root.0.join(net.storage_name()).join("node-v2"), net)?;
+    let password = b"synthetic cache test wallet password";
+    let mut ui = Workspace::open(&root.0, net.name(), true)?;
+    let created = ui.execute(
+        json!({"op":"create-wallet","name":"Snapshot test"}),
+        password,
+    )?;
+    let cache = root.0.join(net.storage_name()).join(format!(
+        "view-{}.cache",
+        created["walletId"].as_str().unwrap()
+    ));
+    let open = ui.execute(json!({"op":"unlock"}), password)?;
+    let owner = wallet::decode_address(net, open["address"].as_str().unwrap())?;
+    for _ in 0..4 {
+        let mut raw = chain.engine.template(owner, None)?;
+        let mut header = Header::decode(&raw[..HEADER_BYTES])?;
+        header.nonce = scan(&header, 100_000)?
+            .solution
+            .ok_or("test-no-solution")?
+            .0;
+        raw[..HEADER_BYTES].copy_from_slice(&header.encode());
+        assert!(chain.engine.submit_block(&raw)?.selected);
+    }
+    let live = ui.execute(json!({"op":"wallet-view","history":true}), &[])?;
+    // At height four, outputs from heights one and two can be spent in block five.
+    assert_eq!(live["balance"]["spendable"], "10000000000");
+    let encrypted = fs::read(&cache)?;
+    assert!(!encrypted.windows(10).any(|bytes| bytes == b"\"spendable"));
+    drop(ui);
+    drop(chain);
+
+    let mut offline = Workspace::open(&root.0, net.name(), true)?;
+    assert!(
+        offline
+            .execute(json!({"op":"wallet-view","history":true}), &[])
+            .is_err()
+    );
+    assert!(
+        offline
+            .execute(json!({"op":"unlock"}), b"wrong password for test only")
+            .is_err()
+    );
+    assert!(offline.execute(json!({"op":"workspace"}), &[])?["cachedView"].is_null());
+    let open = offline.execute(json!({"op":"unlock"}), password)?;
+    assert_eq!(open["cachedView"]["balance"], live["balance"]);
+    assert_eq!(open["cachedView"]["history"], live["history"]);
+    assert!(open["cachedView"]["cachedAt"].is_u64());
+    assert!(
+        offline
+            .execute(
+                json!({"op":"prepare","address":open["address"],"amount":"1"}),
+                &[]
+            )
+            .is_err()
+    );
+
+    offline.execute(json!({"op":"lock"}), &[])?;
+    let alternate = offline.execute(json!({"op":"create-wallet","name":"Alternate"}), password)?;
+    assert!(offline.execute(json!({"op":"unlock"}), password)?["cachedView"].is_null());
+    offline.execute(json!({"op":"select-wallet","id":created["walletId"]}), &[])?;
+    assert_ne!(created["walletId"], alternate["walletId"]);
+    let mut corrupt = encrypted;
+    *corrupt.last_mut().unwrap() ^= 1;
+    fs::write(&cache, &corrupt)?;
+    assert!(offline.execute(json!({"op":"unlock"}), password)?["cachedView"].is_null());
+    Ok(())
+}

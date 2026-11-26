@@ -295,6 +295,7 @@ pub(super) struct MiningRun {
     pub finished: mpsc::Receiver<Result<(), String>>,
     worker: Option<thread::JoinHandle<()>>,
     started: Instant,
+    engine: mining::Engine,
 }
 
 impl Drop for MiningRun {
@@ -310,8 +311,8 @@ impl Drop for MiningRun {
 pub(super) struct MiningForm {
     address: String,
     settings: mining::Settings,
-    adapters: Option<Vec<wgpu::Adapter>>,
-    discovery: Option<mpsc::Receiver<Vec<wgpu::Adapter>>>,
+    adapters: Option<Vec<mining::Adapter>>,
+    discovery: Option<mpsc::Receiver<Result<Vec<mining::Adapter>, String>>>,
     candidate: Option<MiningRun>,
 }
 
@@ -335,11 +336,11 @@ impl Wallet {
     pub(super) fn poll_mining(&mut self) {
         if let Some(incoming) = &self.mining_form.discovery {
             match incoming.try_recv() {
-                Ok(adapters) => {
+                Ok(Ok(adapters)) => {
                     self.mining_form.adapters = Some(adapters);
                     self.mining_form.discovery = None;
                 }
-                Err(mpsc::TryRecvError::Disconnected) => {
+                Ok(Err(_)) | Err(mpsc::TryRecvError::Disconnected) => {
                     self.mining_form.adapters = Some(Vec::new());
                     self.mining_form.discovery = None;
                 }
@@ -365,6 +366,10 @@ impl Wallet {
             ),
             Ok(()) => self.notice(
                 format!("Mining finished · {completed} blocks accepted"),
+                false,
+            ),
+            Err(error) if error == "mining-stopped" => self.notice(
+                format!("Mining stopped · {completed} blocks accepted"),
                 false,
             ),
             Err(error) => self.notice(format!("Mining stopped · {}", public_error(&error)), true),
@@ -454,7 +459,10 @@ impl Wallet {
                                     let (out, incoming) = mpsc::sync_channel(1);
                                     self.mining_form.discovery = Some(incoming);
                                     thread::spawn(move || {
-                                        let _ = out.send(mining::gpu_adapters());
+                                        let _ = out.send(
+                                            mining::gpu_adapters()
+                                                .map_err(|error| error.to_string()),
+                                        );
                                     });
                                 }
                             }
@@ -554,9 +562,12 @@ impl Wallet {
             mining::Engine::Cpu => {
                 let available = thread::available_parallelism().map_or(1, |count| count.get());
                 ui.label(format!("{available} logical CPU threads available"));
-                ui.add(
-                    egui::Slider::new(&mut settings.threads, 1..=mining::cpu_threads())
-                        .text("Mining threads"),
+                style::slider(
+                    ui,
+                    t,
+                    "Mining threads",
+                    &mut settings.threads,
+                    1..=mining::cpu_threads(),
                 );
             }
             mining::Engine::Gpu => match &self.mining_form.adapters {
@@ -570,7 +581,7 @@ impl Wallet {
                     let caption = settings
                         .adapter
                         .as_ref()
-                        .map_or_else(|| "Automatic".to_owned(), |adapter| adapter.get_info().name);
+                        .map_or_else(|| "Automatic".to_owned(), |adapter| adapter.name.clone());
                     egui::ComboBox::from_id_salt("mining-adapter")
                         .selected_text(caption)
                         .show_ui(ui, |ui| {
@@ -581,15 +592,14 @@ impl Wallet {
                                 settings.adapter = None;
                             }
                             for (index, adapter) in adapters.iter().enumerate() {
-                                let info = adapter.get_info();
                                 if ui
                                     .selectable_label(
                                         settings.adapter.as_ref() == Some(adapter),
                                         format!(
-                                            "{} · {} ({:?})",
+                                            "{} · {} ({})",
                                             index + 1,
-                                            info.name,
-                                            info.backend
+                                            adapter.name,
+                                            adapter.backend
                                         ),
                                     )
                                     .clicked()
@@ -601,22 +611,19 @@ impl Wallet {
                 }
             },
         }
-        ui.add(
-            egui::Slider::new(&mut settings.batch, 64..=mining::MAX_BATCH).text("Hashes per batch"),
+        style::slider(
+            ui,
+            t,
+            "Hashes per batch",
+            &mut settings.batch,
+            64..=mining::MAX_BATCH,
         );
-        ui.label("Smaller batches check for stops and fresh work more often.");
         let mut pause = settings.pause.as_millis() as u32;
-        if ui
-            .add(egui::Slider::new(&mut pause, 0..=250).text("Pause after a batch (ms)"))
-            .changed()
-        {
+        if style::slider(ui, t, "Pause between batches (ms)", &mut pause, 0..=250).changed() {
             settings.pause = Duration::from_millis(u64::from(pause));
         }
         let mut age = settings.refresh.as_secs();
-        if ui
-            .add(egui::Slider::new(&mut age, 1..=30).text("Refresh template after (s)"))
-            .changed()
-        {
+        if style::slider(ui, t, "Template refresh (s)", &mut age, 1..=30).changed() {
             settings.refresh = Duration::from_secs(age);
         }
     }
@@ -629,7 +636,7 @@ impl Wallet {
         let state = if run.job.stopping() {
             "Stopping miner"
         } else if run.job.waiting_for_time() {
-            "Waiting for a valid block time"
+            "Waiting for block time"
         } else if run.job.templates() == 0 {
             "Starting miner"
         } else {
@@ -647,8 +654,21 @@ impl Wallet {
                 },
                 13.,
             );
-            ui.label(format!("{} accepted · {rate:.0} H/s", run.job.completed()));
-            if !run.job.stopping() && ui.button("Stop").clicked() {
+            let details = format!(
+                "{} · {rate:.0} H/s · {} accepted",
+                run.engine.label(),
+                run.job.completed()
+            );
+            let tooltip = format!(
+                "{} · {} s running · {} templates · {} stale solutions",
+                network_name(&self.network),
+                run.started.elapsed().as_secs(),
+                run.job.templates(),
+                run.job.stale()
+            );
+            ui.label(RichText::new(details).color(t.quiet))
+                .on_hover_text(tooltip);
+            if !run.job.stopping() && action(ui, t, "Stop", None, false, vec2(54., 31.)).clicked() {
                 run.job.stop();
             }
         });
@@ -661,6 +681,7 @@ impl Wallet {
     fn start_mining(&mut self) {
         let address = self.mining_form.address.trim().to_owned();
         let settings = self.mining_form.settings.clone();
+        let engine = settings.engine;
         let job = Arc::new(mining::Job::default());
         let worker_job = job.clone();
         let (out, finished) = mpsc::sync_channel(1);
@@ -699,6 +720,7 @@ impl Wallet {
             worker: Some(worker),
             finished,
             started: Instant::now(),
+            engine,
         };
         self.send("start-mining", Command::MiningEndpoint(endpoint_tx));
         if self.busy == Some("start-mining") {
