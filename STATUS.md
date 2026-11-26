@@ -217,3 +217,6 @@ Windows packaging and native startup passed. Android 0.5.0 installed in place wi
 - Desktop and Android 0.7.7 use gently rounded controls and cards, filled actions, text navigation, and a centered unlock prompt. The desktop paints a frosted view of the app layout while the prompt is open. Android blurs the locked page on Android 12 and later. The iOS source uses a centered overlay.
 - Clients read the last authenticated balance and recent activity snapshot after wallet unlock. The display marks the snapshot as cached. The optional snapshot is scoped by network and wallet, and a missing or damaged snapshot leaves wallet files and syncing usable.
 - Verification and release evidence is collected in var/hardware-ui-review. This Windows host cannot run the Linux GNU ThreadSanitizer suite or build the iOS client.
+
+- Verified release files are in dist/Cairn-Wallet-0.7.3. The Open Cairn Wallet shortcut targets the packaged Windows binary. Android 0.7.7 is available as a verified test APK and an unsigned release bundle. ADB found no authorized physical phone.
+- The packaged revision is c5bf356. The separate compatibility workspace client compiled after its GPU entry hook was removed. See the validation report for exact commands, observed performance and platform limits.
