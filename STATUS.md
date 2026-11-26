@@ -220,3 +220,7 @@ Windows packaging and native startup passed. Android 0.5.0 installed in place wi
 
 - Verified release files are in dist/Cairn-Wallet-0.7.3. The Open Cairn Wallet shortcut targets the packaged Windows binary. Android 0.7.7 is available as a verified test APK and an unsigned release bundle. ADB found no authorized physical phone.
 - The packaged revision is c5bf356. The separate compatibility workspace client compiled after its GPU entry hook was removed. See the validation report for exact commands, observed performance and platform limits.
+
+## Chain height label update
+
+- Windows 0.7.4 and Android 0.7.8 display chain height as text. The verified Windows build is the Desktop shortcut target. The APK and unsigned bundle are in dist/Cairn-Wallet-0.7.4.

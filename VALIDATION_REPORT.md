@@ -461,3 +461,7 @@ Android release lint first rejected the hard-coded unlock progress message. The 
 - tools/verify-networks.ps1 ran against the packaged Windows node. All three networks mined their first block, rejected cross-network administration, synchronized a follower and replayed both profiles. The isolated single-block follower sync samples were 365 ms on Regtest, 348 ms on Testnet, and 479 ms on Mainnet.
 - Android assembleLiveDebug, testLiveDebugUnitTest, lintLiveRelease and bundleLiveRelease passed after the resource fix. Five JVM tests passed. The APK signature, both 64-bit ABIs, 16 KiB alignment, and release bundle passed verification. No authorized physical Android device was visible, so the package was not installed or exercised on a phone.
 - The packages in dist/Cairn-Wallet-0.7.3 identify source revision c5bf356cbc39d203443bdea90addd332a94d2a0f. The privacy scan reported no matches. All 733 manifest hashes matched independently. The exact Windows wallet opened in an isolated profile, closed gracefully and became the verified shortcut target.
+
+## Chain height label update
+
+- Revision 8bb51d2 passed desktop formatting, release compilation, and an isolated launch and shutdown. Android passed five JVM tests, release lint, both 64-bit ABI checks, APK signing, 16 KiB alignment and bundle validation. The package privacy scan reported zero matches and all 733 hashes matched. ADB found no authorized phone. Raw results are in var/height-label-074.
