@@ -29,14 +29,14 @@ function Invoke-Worker($Process, [hashtable]$Request, [int]$Timeout) {
     $length = [BitConverter]::GetBytes([uint32]$raw.Length)
     if ([BitConverter]::IsLittleEndian) { [array]::Reverse($length) }
     $inputStream = $Process.StandardInput.BaseStream
-    $inputStream.Write($length)
-    $inputStream.Write($raw)
+    $inputStream.Write($length, 0, $length.Length)
+    $inputStream.Write($raw, 0, $raw.Length)
     $inputStream.Flush()
     $timer = [Diagnostics.Stopwatch]::StartNew()
     $output = $Process.StandardOutput.BaseStream
     $prefix = Read-Bytes $output 4 $timer $Timeout
     if ([BitConverter]::IsLittleEndian) { [array]::Reverse($prefix) }
-    $size = [BitConverter]::ToUInt32($prefix)
+    $size = [BitConverter]::ToUInt32($prefix, 0)
     if ($size -eq 0 -or $size -gt 65536) { throw 'Invalid GPU worker reply size' }
     $payload = Read-Bytes $output $size $timer $Timeout
     ConvertFrom-Json -NoEnumerate ([Text.Encoding]::UTF8.GetString($payload))
