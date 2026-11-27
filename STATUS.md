@@ -233,3 +233,9 @@ Windows packaging and native startup passed. Android 0.5.0 installed in place wi
 - The final source passed 30 core tests, 13 desktop tests, two bridge tests, and five Android JVM tests. Desktop and core strict Clippy, Android strict lint, APK and AAB verification, and the iOS source archive checks passed. See the validation report for an inventory of the 24 desktop fixture images and the individual results.
 - dist/Cairn-Wallet-0.8.0 contains the verified Windows and Android build. The Open Cairn Wallet shortcut targets the packaged binary. The iOS 0.5.0 source archive and SHA-256 are in dist.
 - The source revision is f2aa8776fb44965170571ea67f62752097311000 on the private wallet-interface-0.6.0 branch. Android device and iOS runtime checks remain open. The Windows host has no Apple SDK, and Android software emulation did not boot. ADB reported zero authorized physical devices.
+
+## Focused wallet states and hover
+
+- Wallet locked and Unlock wallet are now separate centered prompts on Windows, Android, and iOS. The real page behind each prompt is blurred after private state is cleared. Users can dismiss the prompt and continue with public views.
+- Pointer hover highlights the fill on desktop buttons, navigation, toolbar actions, transaction rows, node cards, and relevant input controls. The mobile button palettes also react to hover or press.
+- First Windows renders show both prompts in light and dark at wide and narrow sizes. The paired 0.8.1 release and iOS 0.5.1 source archive use the same wallet format and node interfaces. Local verification evidence is under var/focus-dialogs.

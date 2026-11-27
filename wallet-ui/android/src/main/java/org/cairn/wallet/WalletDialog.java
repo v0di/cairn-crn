@@ -2,6 +2,8 @@ package org.cairn.wallet;
 
 import android.app.Activity;
 import android.app.Dialog;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.RenderEffect;
 import android.graphics.Shader;
@@ -13,6 +15,8 @@ import android.graphics.drawable.ColorDrawable;
 import android.view.Window;
 import android.view.WindowManager;
 import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 
@@ -22,6 +26,8 @@ final class WalletDialog {
     private final Activity owner;
     private final Ink ink;
     private View blurred;
+    private ImageView fallback;
+    boolean privacyBackdrop;
     TextView unlockStatus;
 
     WalletDialog(Activity owner,Ink ink,String title,String description) {
@@ -32,7 +38,8 @@ final class WalletDialog {
         window.setTitle(title);
         window.setCanceledOnTouchOutside(true);
         content=ink.card(22);
-        if(title.equals("Unlock wallet")){
+        boolean walletPrompt=title.equals("Unlock wallet")||title.equals("Wallet locked");
+        if(walletPrompt){
             var identity=ink.row();
             identity.setGravity(Gravity.CENTER);
             identity.addView(ink.mark(),new LinearLayout.LayoutParams(ink.dp(54),ink.dp(42)));
@@ -40,7 +47,7 @@ final class WalletDialog {
         }
         var heading=ink.sectionTitle(title,25);
         heading.setGravity(Gravity.CENTER);
-        ink.add(content,heading,title.equals("Unlock wallet")?10:0);
+        ink.add(content,heading,walletPrompt?10:0);
         if(!description.isEmpty())ink.add(content,ink.centered(description,14,ink.p.quiet(),false),9);
         var scroll=new ScrollView(owner);
         scroll.setFillViewport(true);
@@ -59,15 +66,33 @@ final class WalletDialog {
     }
 
     void protectBackdrop() {
-        window.getWindow().setDimAmount(.82f);
+        privacyBackdrop=true;
+        window.getWindow().setDimAmount(ink.dark?.46f:.32f);
+        clearBackdrop();
+        blurred=owner.findViewById(android.R.id.content);
+        if(blurred==null)return;
         if(Build.VERSION.SDK_INT>=31){
-            blurred=owner.findViewById(android.R.id.content);
-            if(blurred!=null)blurred.setRenderEffect(RenderEffect.createBlurEffect(ink.dp(16),ink.dp(16),Shader.TileMode.CLAMP));
+            blurred.setRenderEffect(RenderEffect.createBlurEffect(ink.dp(13),ink.dp(13),Shader.TileMode.CLAMP));
+        }else if(blurred instanceof FrameLayout frame&&frame.getWidth()>0&&frame.getHeight()>0){
+            int width=frame.getWidth(),height=frame.getHeight();
+            int step=ink.dp(11);
+            var sample=Bitmap.createBitmap(Math.max(1,width/step),Math.max(1,height/step),Bitmap.Config.ARGB_8888);
+            var snapshot=new Canvas(sample);
+            snapshot.scale((float)sample.getWidth()/width,(float)sample.getHeight()/height);
+            // The activity has already cleared wallet values before either prompt.
+            frame.draw(snapshot);
+            fallback=new ImageView(owner);
+            fallback.setImageBitmap(sample);
+            fallback.setScaleType(ImageView.ScaleType.FIT_XY);
+            fallback.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            frame.addView(fallback,new FrameLayout.LayoutParams(-1,-1));
         }
     }
 
     void clearBackdrop() {
         if(Build.VERSION.SDK_INT>=31&&blurred!=null)blurred.setRenderEffect(null);
+        if(fallback!=null&&fallback.getParent() instanceof FrameLayout parent)parent.removeView(fallback);
+        fallback=null;
         blurred=null;
     }
 

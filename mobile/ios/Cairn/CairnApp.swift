@@ -230,6 +230,12 @@ private final class WalletModel: ObservableObject {
     }
 
     func lock() async {
+        guard !busy else { return }
+        address = ""
+        balance = [:]
+        history = [:]
+        cachedAt = nil
+        lastRefresh = nil
         if let info = await run("lock") { applyWallet(info) }
     }
 
@@ -355,6 +361,34 @@ private enum Destination: Hashable {
 }
 
 
+private enum WalletPrompt: Equatable { case locked, unlock }
+
+private struct FilledFeedback: ButtonStyle {
+    let base: Color
+    let highlighted: Color
+
+    func makeBody(configuration: Configuration) -> some View {
+        Surface(label: configuration.label, base: base, highlighted: highlighted, pressed: configuration.isPressed)
+    }
+
+    private struct Surface<Label: View>: View {
+        let label: Label
+        let base: Color
+        let highlighted: Color
+        let pressed: Bool
+        @State private var hovered = false
+        @Environment(\.isEnabled) private var enabled
+
+        var body: some View {
+            label
+                .background((enabled && (hovered || pressed)) ? highlighted : base,
+                            in: RoundedRectangle(cornerRadius: 7))
+                .onHover { hovered = $0 }
+                .opacity(enabled ? 1 : 0.55)
+        }
+    }
+}
+
 private struct WalletView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.colorScheme) private var colorScheme
@@ -379,7 +413,7 @@ private struct WalletView: View {
     private static let qrContext = CIContext()
     @State private var password = ""
     @State private var showCreate = false
-    @State private var showUnlock = false
+    @State private var walletPrompt: WalletPrompt?
     @State private var showEntry = false
     @State private var restore = false
     @State private var restoreBytes: Data?
@@ -541,14 +575,16 @@ private struct WalletView: View {
                 .padding(.horizontal, 10).padding(.vertical, 7)
                 .frame(minHeight: 44).frame(maxWidth: .infinity)
                 .foregroundStyle(primary ? financeColor(0x152B37, 0xFFFFFF) : ink ? portfolioText : accent)
-                .background(primary ? financeColor(0xA4DBEC, 0x174F66) : ink ? financeColor(0x263944, 0xEAECE7) : canvas, in: RoundedRectangle(cornerRadius: 7))
-        }.buttonStyle(.plain)
+        }.buttonStyle(FilledFeedback(
+            base: primary ? financeColor(0xA4DBEC, 0x174F66) : ink ? financeColor(0x263944, 0xEAECE7) : canvas,
+            highlighted: primary ? financeColor(0xC8ECF6, 0x113C50) : financeColor(0x34525F, 0xD6E8EA)
+        ))
     }
 
     private func openUnlock() {
         password = ""
         wallet.notice = nil
-        showUnlock = true
+        walletPrompt = .unlock
     }
 
     var body: some View {
@@ -567,9 +603,9 @@ private struct WalletView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(canvas.ignoresSafeArea())
-        .blur(radius: showUnlock ? 14 : 0)
-        .accessibilityHidden(showUnlock)
-        .disabled(wallet.busy || showUnlock)
+        .blur(radius: walletPrompt == nil ? 0 : 13)
+        .accessibilityHidden(walletPrompt != nil)
+        .disabled(wallet.busy || walletPrompt != nil)
         .tint(accent)
         .overlay(alignment: .center) { if wallet.busy { ProgressView().padding(14).background(surface, in: RoundedRectangle(cornerRadius: 11)).overlay { RoundedRectangle(cornerRadius: 11).strokeBorder(line) } } }
         .preferredColorScheme(appearance == "Dark" ? .dark : appearance == "Light" ? .light : nil)
@@ -587,7 +623,7 @@ private struct WalletView: View {
             }
         }
         .overlay(alignment: .bottom) {
-            if let notice = wallet.notice {
+            if walletPrompt == nil, let notice = wallet.notice {
                 indicator(notice.text, notice.tone).padding(12)
                     .background(surface, in: RoundedRectangle(cornerRadius: 11)).overlay { RoundedRectangle(cornerRadius: 11).strokeBorder(line) }
                     .padding(.horizontal).padding(.bottom, 54)
@@ -599,27 +635,34 @@ private struct WalletView: View {
             }
         }
         .overlay(alignment: .center) {
-            if showUnlock {
+            if let prompt = walletPrompt {
                 ZStack {
-                    canvas.opacity(0.92).ignoresSafeArea()
+                    Color.black.opacity(colorScheme == .dark ? 0.42 : 0.27).ignoresSafeArea()
                     VStack(spacing: 15) {
                         Image("CairnMark").resizable().scaledToFit().frame(width: 60, height: 37).accessibilityHidden(true)
-                        Text("Unlock wallet").font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader)
+                        Text(prompt == .locked ? "Wallet locked" : "Unlock wallet")
+                            .font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader)
                         Text(wallet.network.capitalized).foregroundStyle(.secondary)
-                        WalletPasswordField(password: $password)
-                        if let message = wallet.notice, !wallet.busy {
-                            Text(message.text).font(.footnote)
-                                .foregroundStyle(message.tone.color(colorScheme))
-                        }
-                        action(wallet.busy ? "Verifying…" : "Unlock wallet", primary: true) {
-                            let secret = Data(password.utf8)
-                            password = ""
-                            Task {
-                                await wallet.unlock(secret)
-                                if !wallet.address.isEmpty { showUnlock = false }
+                        if prompt == .locked {
+                            Text("Unlock to see your balance, activity, and payments.")
+                                .multilineTextAlignment(.center).foregroundStyle(.secondary)
+                            action("Unlock wallet", primary: true) { openUnlock() }.disabled(wallet.busy)
+                            action("Continue locked") { walletPrompt = nil }
+                        } else {
+                            WalletPasswordField(password: $password)
+                            if let message = wallet.notice, !wallet.busy {
+                                indicator(message.text, message.tone)
                             }
-                        }.disabled(wallet.busy || password.isEmpty)
-                        action("Cancel") { password = ""; showUnlock = false }.disabled(wallet.busy)
+                            action(wallet.busy ? "Verifying…" : "Unlock wallet", primary: true) {
+                                let secret = Data(password.utf8)
+                                password = ""
+                                Task {
+                                    await wallet.unlock(secret)
+                                    if !wallet.address.isEmpty { walletPrompt = nil }
+                                }
+                            }.disabled(wallet.busy || password.isEmpty)
+                            action("Close") { password = ""; walletPrompt = nil }.disabled(wallet.busy)
+                        }
                     }
                     .padding(22)
                     .frame(maxWidth: 390)
@@ -801,11 +844,12 @@ private struct WalletView: View {
                     }
                     .padding(.vertical, 7)
                     .frame(maxWidth: .infinity, minHeight: 52)
-                    .background(selected ? financeColor(0x294856, 0xDFEAEC) : surface,
-                                in: RoundedRectangle(cornerRadius: 7))
                     .foregroundStyle(selected ? accent : Color.secondary)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(FilledFeedback(
+                    base: selected ? financeColor(0x294856, 0xDFEAEC) : surface,
+                    highlighted: financeColor(0x34525F, 0xD6E8EA)
+                ))
                 .accessibilityLabel(item.title)
                 .accessibilityAddTraits(selected ? .isSelected : [])
             }
@@ -1157,7 +1201,10 @@ private struct WalletView: View {
                 } else {
                     action("Lock wallet") {
                         recipient = ""; amount = ""; funding = nil
-                        Task { await wallet.lock() }
+                        Task {
+                            await wallet.lock()
+                            if wallet.address.isEmpty { walletPrompt = .locked }
+                        }
                     }
                     action("Save encrypted backup") {
                         Task {

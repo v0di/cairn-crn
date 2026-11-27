@@ -11,7 +11,7 @@ cargo build --release --locked
 cargo build --release --locked --manifest-path wallet-ui/desktop/Cargo.toml
 ```
 
-Use the Rust version in `rust-toolchain.toml`. In the Wallet 0.8.0 package, open `Windows/cairn-wallet-desktop.exe`. `Windows/cairn-rust.exe` provides the node, CLI wallet, and miner. On Windows the wallet uses the existing workspace. Mainnet and Testnet open the separate five-minute network namespaces. Node administration uses a separate authenticated loopback service. [Wallet builds and packaging](wallet-ui/README.md)
+Use the Rust version in `rust-toolchain.toml`. In the Wallet 0.8.1 package, open `Windows/cairn-wallet-desktop.exe`. `Windows/cairn-rust.exe` provides the node, CLI wallet, and miner. On Windows the wallet uses the existing workspace. Mainnet and Testnet open the separate five-minute network namespaces. Node administration uses a separate authenticated loopback service. [Wallet builds and packaging](wallet-ui/README.md)
 
 Use **Wallets** to create, open, restore, or back up a wallet. The header opens the wallet picker and lock controls. **Overview** shows available, confirmed, pending, immature and reserved amounts beside the payment actions. Select an **Activity** entry for transaction details. **Settings** offers System, Light, and Dark appearances and an auto-lock delay. The initial delay is five minutes of inactivity.
 

@@ -337,6 +337,11 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
         clearSetup();feedback="";refreshed=false;showingSnapshot=false;requestingRefresh=false;
     }
 
+    void lockFromMenu(){
+        lock();
+        if(foreground&&hasWallet())showLockedPrompt();
+    }
+
     void lock(){
         if(!profile.optBoolean("hasWallet"))return;
         closeDialog();stopCamera();++version;
@@ -504,6 +509,15 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
         prompt.action("Continue",true,submit);
         prompt.action("Cancel",false,this::closeDialog);
         showDialog(prompt,input);
+    }
+
+    private void showLockedPrompt(){
+        var prompt=new WalletDialog(this,ink,"Wallet locked",profile.optString("name")+" · "+networkTitle());
+        ink.add(prompt.content,ink.centered("Unlock to see your balance, activity, and payments.",14,ink.p.quiet(),false),12);
+        prompt.action("Unlock wallet",true,()->navigate(LOCKED));
+        prompt.action("Continue locked",false,this::closeDialog);
+        showDialog(prompt,null);
+        prompt.protectBackdrop();
     }
 
     private void showUnlockPrompt(){
@@ -864,7 +878,7 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
         if(ink==null||ink.dark!=dark)ink=new Ink(this,dark);
         pane=new WalletPane(this,ink,account,this,hidden,busy,0);
         setContentView(pane.build(screen==LOCKED?unlockBackground:screen));
-        if(dialog!=null&&dialog.unlockStatus!=null)dialog.protectBackdrop();
+        if(dialog!=null&&dialog.privacyBackdrop)dialog.protectBackdrop();
         if(!feedback.isEmpty())pane.notice(feedback);
     }
 
@@ -898,7 +912,7 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
         choice("Choose wallet",names,index->{
             if(index<ids.size())selectWallet(ids.get(index));
             else switch(index-ids.size()){
-                case 0->navigate(WALLETS);case 1->setup("create-wallet");case 2->setup("restore-wallet");case 3->lock();default->{}
+                case 0->navigate(WALLETS);case 1->setup("create-wallet");case 2->setup("restore-wallet");case 3->lockFromMenu();default->{}
             }
         });
     }

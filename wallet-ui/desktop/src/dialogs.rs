@@ -1,8 +1,9 @@
 use super::*;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum AuthDialog {
     Lock,
+    Locked,
     Unlock,
     Switch,
 }
@@ -190,18 +191,20 @@ impl Wallet {
             return;
         };
         let mut exit = false;
-        let modal = if state == AuthDialog::Unlock {
-            "wallet-locked"
-        } else {
-            "wallet-session"
+        let modal = match state {
+            AuthDialog::Lock => "wallet-lock-confirmation",
+            AuthDialog::Locked => "wallet-locked",
+            AuthDialog::Unlock => "wallet-unlock",
+            AuthDialog::Switch => "wallet-session",
         };
         let response = style::dialog(ctx, t, modal, 392., |ui| {
-            if state == AuthDialog::Unlock {
+            if matches!(state, AuthDialog::Locked | AuthDialog::Unlock) {
                 self.mark(ui, 66.);
                 ui.add_space(6.);
             }
             let label = match state {
                 AuthDialog::Lock => "Lock this wallet?",
+                AuthDialog::Locked => "Wallet locked",
                 AuthDialog::Unlock => "Unlock wallet",
                 AuthDialog::Switch => "Choose wallet",
             };
@@ -230,7 +233,29 @@ impl Wallet {
                     .clicked()
                     {
                         self.lock_wallet();
-                        self.feedback("Wallet locked");
+                    }
+                }
+                AuthDialog::Locked => {
+                    ui.label("Unlock to see your balance, activity, and payments.");
+                    if !self.error.is_empty() {
+                        style::signal(ui, t, public_error(&self.error), t.red, 13.);
+                    }
+                    ui.add_space(4.);
+                    if ui
+                        .add_enabled_ui(self.busy.is_none(), |ui| {
+                            action(
+                                ui,
+                                t,
+                                "Unlock wallet",
+                                Some(Icon::LockOpen),
+                                true,
+                                vec2(ui.available_width(), 43.),
+                            )
+                        })
+                        .inner
+                        .clicked()
+                    {
+                        self.open_auth(AuthDialog::Unlock);
                     }
                 }
                 AuthDialog::Unlock => {
@@ -319,7 +344,12 @@ impl Wallet {
                     }
                 }
             }
-            exit = action(ui, t, "Close", None, false, vec2(90., 35.)).clicked();
+            let close_text = if state == AuthDialog::Locked {
+                "Continue locked"
+            } else {
+                "Close"
+            };
+            exit = action(ui, t, close_text, None, false, vec2(90., 35.)).clicked();
         });
         if (exit || response.should_close())
             && !matches!(self.busy, Some("unlock" | "select-wallet" | "lock"))

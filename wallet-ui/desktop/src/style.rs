@@ -82,6 +82,10 @@ impl Theme {
         }
     }
 
+    pub fn hover_fill(self, base: Color32) -> Color32 {
+        base.lerp_to_gamma(self.teal, 0.20)
+    }
+
     pub fn apply(self, ui: &mut Ui) {
         let style = ui.style_mut();
         style.spacing.item_spacing = vec2(10., 8.);
@@ -116,7 +120,8 @@ impl Theme {
             widget.fg_stroke = Stroke::new(1.4, self.ink);
             widget.corner_radius = CONTROL_RADIUS.into();
         }
-        visual.widgets.hovered.weak_bg_fill = self.fill;
+        visual.widgets.hovered.weak_bg_fill = self.hover_fill(self.fill);
+        visual.widgets.hovered.bg_fill = self.hover_fill(self.fill);
         visual.widgets.hovered.bg_stroke = Stroke::new(1., self.line);
         visual.widgets.active.weak_bg_fill = self.selected;
         visual.widgets.active.bg_stroke = Stroke::new(1.5, self.teal);
@@ -377,13 +382,21 @@ pub fn action(
     let hover = ui
         .ctx()
         .animate_bool_with_time(response.id, enabled && response.hovered(), 0.12);
-    let shade = if response.is_pointer_button_down_on() {
-        0.25
+    let highlight = if primary {
+        color.lerp_to_gamma(theme.ink, 0.22)
     } else {
-        hover * 0.12
+        theme.hover_fill(color)
     };
-    ui.painter()
-        .rect_filled(rect, CONTROL_RADIUS, color.lerp_to_gamma(theme.teal, shade));
+    let intensity = if enabled && response.is_pointer_button_down_on() {
+        1.
+    } else {
+        hover
+    };
+    ui.painter().rect_filled(
+        rect,
+        CONTROL_RADIUS,
+        color.lerp_to_gamma(highlight, intensity),
+    );
     if response.has_focus() {
         ui.painter().rect_stroke(
             rect,
@@ -489,7 +502,17 @@ pub fn toggle(ui: &mut Ui, theme: Theme, value: &mut bool, label: &str) {
         egui::pos2(rect.left() + 13., rect.center().y),
         vec2(17., 17.),
     );
-    let color = if *value { theme.teal } else { theme.canvas };
+    if response.hovered() {
+        ui.painter()
+            .rect_filled(rect, CONTROL_RADIUS, theme.hover_fill(theme.paper));
+    }
+    let color = if *value {
+        theme.teal
+    } else if response.hovered() {
+        theme.selected
+    } else {
+        theme.canvas
+    };
     let border = if response.hovered() || response.has_focus() || *value {
         theme.teal
     } else {
@@ -515,6 +538,44 @@ pub fn toggle(ui: &mut Ui, theme: Theme, value: &mut bool, label: &str) {
 mod icon_tests {
     use super::*;
 
+    #[test]
+    fn hovering_changes_primary_and_secondary_button_fill_in_both_themes() {
+        for (dark, primary) in [(false, true), (false, false), (true, true), (true, false)] {
+            let theme = Theme::new(dark);
+            let ctx = egui::Context::default();
+            fonts(&ctx);
+            let bounds = std::cell::Cell::new(Rect::NOTHING);
+            let fill = |time, events| {
+                let output = ctx.run_ui(
+                    egui::RawInput {
+                        time: Some(time),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        theme.apply(ui);
+                        bounds.set(
+                            action(ui, theme, "Test button", None, primary, vec2(130., 42.)).rect,
+                        );
+                    },
+                );
+                output
+                    .shapes
+                    .iter()
+                    .find_map(|shape| match &shape.shape {
+                        egui::Shape::Rect(rect) if rect.rect == bounds.get() => Some(rect.fill),
+                        _ => None,
+                    })
+                    .expect("control fill")
+            };
+            let idle = fill(1., vec![]);
+            let pointer = bounds.get().center();
+            let _ = fill(1.05, vec![egui::Event::PointerMoved(pointer)]);
+            let _ = fill(1.15, vec![]);
+            let hovered = fill(1.35, vec![]);
+            assert_ne!(idle, hovered, "dark={dark}, primary={primary}");
+        }
+    }
     #[test]
     fn every_icon_has_distinct_visible_ink_at_toolbar_densities() {
         let icons = [

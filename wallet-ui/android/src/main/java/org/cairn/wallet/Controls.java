@@ -123,7 +123,7 @@ final class Controls {
                 button(ui,panel,active?"Unlock wallet":"Switch wallet",WALLET,false,()->owner.selectWallet(row.optString("id")));
             button(ui,panel,"Rename",null,false,()->owner.rename(row,true));
             if(active && !owner.isLocked()) {
-                button(ui,panel,"Lock wallet",LOCK_OPEN,false,owner::lock);
+                button(ui,panel,"Lock wallet",LOCK_OPEN,false,owner::lockFromMenu);
                 button(ui,panel,"Back up",null,false,owner::backup);
             }
             button(ui,panel,"Remove from list",null,false,()->owner.removeWallet(row));

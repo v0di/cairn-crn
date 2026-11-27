@@ -1,6 +1,8 @@
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 #![cfg_attr(all(target_os = "windows", not(test)), windows_subsystem = "windows")]
 
+#[allow(unsafe_code)]
+mod backdrop;
 mod dialogs;
 #[path = "../../../desktop-shared/mining.rs"]
 mod mining;
@@ -128,6 +130,7 @@ struct Wallet {
 struct Fixture {
     path: PathBuf,
     requested: bool,
+    hover_at: Option<egui::Pos2>,
 }
 
 impl Wallet {
@@ -264,7 +267,7 @@ impl Wallet {
         self.busy = None;
         self.clear_private();
         self.refresh_pending = false;
-        self.auth = None;
+        self.open_auth(AuthDialog::Locked);
         self.call("lock", json!({"op":"lock"}));
     }
 
@@ -304,7 +307,7 @@ impl Wallet {
                         self.forms.add_wallet = false;
                         if self.locked() && reply.kind == "select-wallet" {
                             self.open_auth(AuthDialog::Unlock);
-                        } else {
+                        } else if reply.kind != "lock" || !self.locked() {
                             self.auth = None;
                         }
                         self.next_refresh = Instant::now();
@@ -385,7 +388,6 @@ impl Wallet {
                 || self.last_input.elapsed() >= Duration::from_secs(self.idle_minutes * 60))
         {
             self.lock_wallet();
-            self.feedback("Wallet locked");
         } else if ctx.input(|i| {
             i.events.iter().any(|event| {
                 matches!(
@@ -473,13 +475,13 @@ impl Wallet {
             let ink = if active { theme.teal } else { theme.quiet };
             let width = ui.available_width().max(42.);
             let (bounds, response) = ui.allocate_exact_size(vec2(width, 44.), egui::Sense::click());
-            if active || response.is_pointer_button_down_on() {
+            if response.hovered() || response.is_pointer_button_down_on() {
+                let base = if active { theme.selected } else { theme.fill };
+                ui.painter()
+                    .rect_filled(bounds, style::CONTROL_RADIUS, theme.hover_fill(base));
+            } else if active {
                 ui.painter()
                     .rect_filled(bounds, style::CONTROL_RADIUS, theme.selected);
-            }
-            if response.hovered() && !active {
-                ui.painter()
-                    .rect_filled(bounds, style::CONTROL_RADIUS, theme.fill);
             }
             if response.has_focus() {
                 ui.painter().rect_stroke(
@@ -633,30 +635,21 @@ impl Wallet {
 
     fn toolbar_icon(&self, ui: &mut Ui, theme: Theme, glyph: Icon, label: &str) -> egui::Response {
         let borderless = matches!(glyph, Icon::Eye | Icon::EyeOff);
-        let response = ui.add(
-            egui::Button::new("")
-                .frame(!borderless)
-                .fill(if borderless {
-                    egui::Color32::TRANSPARENT
-                } else {
-                    theme.fill
-                })
-                .stroke(Stroke::NONE)
-                .corner_radius(style::CONTROL_RADIUS)
-                .min_size(vec2(34., 37.)),
-        );
+        let (bounds, response) = ui.allocate_exact_size(vec2(34., 37.), egui::Sense::click());
         response
             .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label));
-        let ink = if borderless && (response.hovered() || response.has_focus()) {
-            theme.teal
-        } else {
-            theme.ink
-        };
-        icon(ui.painter(), response.rect.center(), 21., glyph, ink);
-        if !borderless && response.has_focus() {
+        if response.hovered() || response.is_pointer_button_down_on() {
+            ui.painter()
+                .rect_filled(bounds, style::CONTROL_RADIUS, theme.hover_fill(theme.fill));
+        } else if !borderless {
+            ui.painter()
+                .rect_filled(bounds, style::CONTROL_RADIUS, theme.fill);
+        }
+        icon(ui.painter(), bounds.center(), 21., glyph, theme.ink);
+        if response.has_focus() {
             ui.painter().rect_stroke(
-                response.rect,
-                0,
+                bounds,
+                style::CONTROL_RADIUS,
                 Stroke::new(2., theme.teal),
                 egui::StrokeKind::Inside,
             );
@@ -880,6 +873,7 @@ impl Wallet {
                     .get(..10)
                     .map_or_else(|| "—".to_owned(), |prefix| format!("{prefix}…"));
                 let top = ui.next_widget_position().y;
+                let row_fill = ui.painter().add(egui::Shape::Noop);
                 if wide {
                     self.table_cells(
                         ui,
@@ -920,6 +914,16 @@ impl Wallet {
                             format!("Details for {kind}"),
                         )
                     });
+                    if click.hovered() || click.has_focus() {
+                        ui.painter().set(
+                            row_fill,
+                            egui::Shape::rect_filled(
+                                zone,
+                                style::CONTROL_RADIUS,
+                                theme.hover_fill(theme.paper),
+                            ),
+                        );
+                    }
                     if click.clicked() {
                         self.forms.detail = row.clone();
                         self.forms.detail_open = true;
@@ -1045,7 +1049,15 @@ impl Wallet {
         }
         ui.painter().set(
             background,
-            egui::Shape::rect_filled(bounds, style::CONTROL_RADIUS, theme.canvas),
+            egui::Shape::rect_filled(
+                bounds,
+                style::CONTROL_RADIUS,
+                if ui.rect_contains_pointer(bounds) {
+                    theme.hover_fill(theme.canvas)
+                } else {
+                    theme.canvas
+                },
+            ),
         );
         ui.painter().rect_stroke(
             bounds,
@@ -1093,7 +1105,7 @@ impl Wallet {
         self.password_field(ui, theme, false)
     }
 
-    fn content(&mut self, ui: &mut Ui, theme: Theme) {
+    fn content(&mut self, ui: &mut Ui, theme: Theme, locked_backdrop: bool) {
         if self.profile.is_null() {
             self.brand(ui, theme, false);
             ui.spinner();
@@ -1107,6 +1119,14 @@ impl Wallet {
                 if action(ui, theme, "Retry", None, true, vec2(90., 40.)).clicked() {
                     self.send("open", Command::Open(self.network.clone()));
                 }
+            }
+            return;
+        }
+        if locked_backdrop && self.page.wallet_required() {
+            if self.page == Page::Activity {
+                self.history(ui, theme, false);
+            } else {
+                self.overview(ui, theme);
             }
             return;
         }
@@ -1173,6 +1193,13 @@ impl Wallet {
 }
 
 impl eframe::App for Wallet {
+    #[cfg(feature = "visual-fixtures")]
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, input: &mut egui::RawInput) {
+        if let Some(point) = self.fixture.as_ref().and_then(|fixture| fixture.hover_at) {
+            input.events.push(egui::Event::PointerMoved(point));
+        }
+    }
+
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.process(&ctx);
@@ -1198,16 +1225,10 @@ impl eframe::App for Wallet {
         ui.painter().rect_filled(ui.max_rect(), 0, theme.canvas);
         let compact = ui.available_width() < 960.;
         let compact_header = ui.available_width() < 1020.;
-        if self.auth == Some(AuthDialog::Unlock) {
-            // Paint only a private surface while the unlock prompt has focus.
-            let viewport = ui.max_rect();
-            ui.painter().rect_filled(viewport, 0, theme.balance_fill);
-            let edge = egui::Rect::from_min_size(viewport.min, vec2(viewport.width(), 4.));
-            ui.painter().rect_filled(edge, 0, theme.teal);
-            self.dialogs(&ctx, theme);
-            #[cfg(feature = "visual-fixtures")]
-            self.capture(&ctx);
-            return;
+        let locked_backdrop =
+            self.locked() && matches!(self.auth, Some(AuthDialog::Locked | AuthDialog::Unlock));
+        if locked_backdrop {
+            ui.disable();
         }
         {
             egui::Panel::left("navigation")
@@ -1256,14 +1277,19 @@ impl eframe::App for Wallet {
                                         if compact { 14 } else { 32 },
                                         24,
                                     ))
-                                    .show(ui, |ui| self.content(ui, theme));
+                                    .show(ui, |ui| self.content(ui, theme, locked_backdrop));
                             },
                         );
                     });
                 });
         });
+        if locked_backdrop {
+            backdrop::blur(ui.painter(), ctx.content_rect());
+        }
         self.dialogs(&ctx, theme);
-        self.toast(&ctx, theme);
+        if !locked_backdrop {
+            self.toast(&ctx, theme);
+        }
         #[cfg(feature = "visual-fixtures")]
         self.capture(&ctx);
     }
@@ -1384,7 +1410,13 @@ fn update_node(previous: &mut Value, mut next: Value) {
 
 #[cfg(feature = "visual-fixtures")]
 impl Wallet {
-    fn fixture(ctx: &egui::Context, view: &str, theme: &str, output: PathBuf) -> Self {
+    fn fixture(
+        ctx: &egui::Context,
+        view: &str,
+        theme: &str,
+        output: PathBuf,
+        hover_at: Option<egui::Pos2>,
+    ) -> Self {
         use cairn_rust::{consensus::Network, wallet};
         let mut app = Self::new(ctx, PathBuf::new());
         app.appearance = theme.into();
@@ -1392,7 +1424,7 @@ impl Wallet {
         let address = wallet::address(network, [21; 32]).unwrap();
         let name = "Harbor Reserve and Long-term Savings";
         app.profile = json!({
-            "hasWallet":true,"locked":view=="locked","name":name,"address":address,
+            "hasWallet":true,"locked":false,"name":name,"address":address,
             "walletId":"fixture","wallets":[{"id":"fixture","name":name,"active":true},
                 {"id":"fixture-2","name":"Shared expenses","active":false}],
             "nodes":[{"active":true,"local":true,"name":"Harbor Test Node"}]
@@ -1434,7 +1466,14 @@ impl Wallet {
         };
         match view {
             "password" => app.begin_wallet_dialog("fixture", name, false),
-            "locked" => app.open_auth(AuthDialog::Unlock),
+            "locked" | "unlock" => {
+                app.clear_private();
+                app.open_auth(if view == "locked" {
+                    AuthDialog::Locked
+                } else {
+                    AuthDialog::Unlock
+                });
+            }
             "wallets" => app.open_auth(AuthDialog::Switch),
             "transaction" => {
                 app.forms.detail = app.activity["entries"][1].clone();
@@ -1466,6 +1505,7 @@ impl Wallet {
         app.fixture = Some(Fixture {
             path: output,
             requested: false,
+            hover_at,
         });
         app
     }
@@ -1525,7 +1565,7 @@ fn main() -> eframe::Result<()> {
     }
     let args = std::env::args_os().skip(1).collect::<Vec<_>>();
     #[cfg(feature = "visual-fixtures")]
-    if let [flag, screen, theme, width, height, output, scale @ ..] = args.as_slice()
+    if let [flag, screen, theme, width, height, output, scale_args @ ..] = args.as_slice()
         && flag == "--fixture"
     {
         let sizes =
@@ -1533,12 +1573,24 @@ fn main() -> eframe::Result<()> {
         let screen = screen.to_string_lossy().into_owned();
         let theme = theme.to_string_lossy().into_owned();
         let output = PathBuf::from(output);
-        let scale = scale.first().map_or(1., |value| {
+        let scale = scale_args.first().map_or(1., |value| {
             value
                 .to_string_lossy()
                 .parse::<f32>()
                 .expect("fixture scale")
         });
+        let hover_at = match scale_args {
+            [_, x, y] => {
+                let [x, y] = [x, y].map(|value| {
+                    value
+                        .to_string_lossy()
+                        .parse::<f32>()
+                        .expect("fixture pointer")
+                });
+                Some(pos2(x, y))
+            }
+            _ => None,
+        };
         return eframe::run_native(
             "CAIRN visual fixture",
             eframe::NativeOptions {
@@ -1555,6 +1607,7 @@ fn main() -> eframe::Result<()> {
                     &screen,
                     &theme,
                     output,
+                    hover_at,
                 )))
             }),
         );
@@ -1606,7 +1659,9 @@ mod interface_tests {
         let mut app = Wallet::new(&ctx, PathBuf::new());
         app.profile = json!({"hasWallet":false});
         let theme = Theme::new(false);
-        let rendered = ctx.run_ui(egui::RawInput::default(), |ui| app.content(ui, theme));
+        let rendered = ctx.run_ui(egui::RawInput::default(), |ui| {
+            app.content(ui, theme, false)
+        });
         let has_label = |label| {
             rendered.shapes.iter().any(|shape| {
                 matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text() == label)
@@ -1614,6 +1669,38 @@ mod interface_tests {
         };
         assert!(has_label("No wallet open"));
         assert!(!has_label("Create wallet"));
+    }
+    #[test]
+    fn lock_renders_the_real_overview_without_private_values() {
+        let ctx = egui::Context::default();
+        let mut app = Wallet::new(&ctx, PathBuf::new());
+        app.profile = json!({"hasWallet":true,"locked":false,"name":"Fixture wallet","address":"private-address"});
+        app.balance = json!({"spendable":"92713000"});
+        app.activity = json!({"entries":[{"txid":"private-transaction","net":"59032"}]});
+        app.reviewed = json!({"address":"private-recipient"});
+        app.lock_wallet();
+        assert_eq!(app.auth, Some(AuthDialog::Locked));
+        assert!(app.profile["address"].is_null());
+        assert!(app.balance.is_null() && app.activity.is_null() && app.reviewed.is_null());
+        let rendered = ctx.run_ui(egui::RawInput::default(), |ui| {
+            ui.disable();
+            app.content(ui, Theme::new(false), true);
+        });
+        let labels = rendered
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) => Some(text.galley.text()),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert!(labels.contains(&"Available balance"));
+        assert!(labels.contains(&"Send CRN"));
+        assert!(
+            labels
+                .iter()
+                .all(|text| !text.contains("private-") && !text.contains("0.92713"))
+        );
     }
     #[test]
     fn reselecting_the_active_wallet_preserves_the_session_and_page() {
@@ -1633,7 +1720,7 @@ mod interface_tests {
         assert!(app.locked());
         assert!(app.page == Page::Activity);
         assert!(app.balance.is_null());
-        assert!(app.auth.is_none());
+        assert_eq!(app.auth, Some(AuthDialog::Locked));
         app.select_saved_wallet("selected");
         assert!(matches!(app.auth, Some(AuthDialog::Unlock)));
     }

@@ -825,7 +825,11 @@ impl Wallet {
         let hovered = available
             && ui.rect_contains_pointer(frame.frame.widget_rect(frame.content_ui.min_rect()));
         if hovered || focused {
-            frame.frame.fill = if focused { t.selected } else { t.fill };
+            frame.frame.fill = if hovered {
+                t.hover_fill(t.fill)
+            } else {
+                t.selected
+            };
         }
         frame.end(ui);
     }

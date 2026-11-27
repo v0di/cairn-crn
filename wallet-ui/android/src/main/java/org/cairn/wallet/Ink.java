@@ -100,7 +100,9 @@ final class Ink {
     }
     private StateListDrawable inputSurface(int fill) {
         var states=new StateListDrawable();
+        states.addState(new int[]{android.R.attr.state_focused,android.R.attr.state_hovered},surface(hoverFill(fill),CONTROL_RADIUS,p.teal));
         states.addState(new int[]{android.R.attr.state_focused},surface(fill,CONTROL_RADIUS,p.teal));
+        states.addState(new int[]{android.R.attr.state_hovered},surface(hoverFill(fill),CONTROL_RADIUS,p.line));
         states.addState(new int[]{},surface(fill,CONTROL_RADIUS,p.line));
         return states;
     }
@@ -212,9 +214,20 @@ final class Ink {
         clickable(control,title,primary?p.action:p.layer,0,action);
         return control;
     }
+    private int hoverFill(int color){
+        if(color==Color.TRANSPARENT)return p.layer;
+        int target=color==p.action?p.text:p.teal;
+        return Color.rgb(
+            Math.round(Color.red(color)*.79f+Color.red(target)*.21f),
+            Math.round(Color.green(color)*.79f+Color.green(target)*.21f),
+            Math.round(Color.blue(color)*.79f+Color.blue(target)*.21f));
+    }
     void clickable(View view,String title,int color,int border,Runnable handler){
         view.setContentDescription(title);view.setFocusable(true);view.setClickable(true);
-        view.setBackground(new RippleDrawable(ColorStateList.valueOf(dark?0x44a4dbec:0x33215b72),surface(color,CONTROL_RADIUS,border),surface(Color.WHITE,CONTROL_RADIUS,0)));
+        var fill=new StateListDrawable();
+        fill.addState(new int[]{android.R.attr.state_hovered},surface(hoverFill(color),CONTROL_RADIUS,border));
+        fill.addState(new int[]{},surface(color,CONTROL_RADIUS,border));
+        view.setBackground(new RippleDrawable(ColorStateList.valueOf(dark?0x44a4dbec:0x33215b72),fill,surface(Color.WHITE,CONTROL_RADIUS,0)));
         view.setOnClickListener(ignored->handler.run());
     }
 }
