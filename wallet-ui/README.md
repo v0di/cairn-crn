@@ -50,7 +50,7 @@ The desktop fixture uses the app's own renderer. Normal builds omit the fixture 
 cargo run --release --locked --features visual-fixtures --manifest-path wallet-ui/desktop/Cargo.toml -- --fixture overview light 1440 900 overview-light.png
 ```
 
-Use `overview`, `mining`, `review`, `locked`, `password`, `network`, `pairing`, `wallets`, `transaction`, `launch`, or `settings` as the desktop screen. Use `locked` for the lock confirmation state and `unlock` for password entry. The fixture also supports `activity`, `send`, and `receive`. Pass an optional layout scale after the image path, such as `1.25`, `1.5`, or `2`. Choose `light` or `dark`. The Android preview uses `home`, `review`, `locked`, `unlock`, `activity`, or `password` as the `screen` extra. Set the `theme` extra to `light` or `dark`. Its optional integer `width` extra limits the layout width in dp.
+Use `overview`, `mining`, `review`, `locked`, `password`, `network`, `pairing`, `wallets`, `transaction`, `launch`, or `settings` as the desktop screen. Use `locked` for the locked status and `unlock` for password entry. The fixture also supports `activity`, `send`, and `receive`. Pass an optional layout scale after the image path, such as `1.25`, `1.5`, or `2`. Choose `light` or `dark`. The Android preview uses `home`, `review`, `locked`, `unlock`, `activity`, or `password` as the `screen` extra. Set the `theme` extra to `light` or `dark`. Its optional integer `width` extra limits the layout width in dp.
 
 See [DESIGN.md](DESIGN.md) for the visual system and [asset notices](assets/NOTICES.md) for the official mountain and fonts.
 

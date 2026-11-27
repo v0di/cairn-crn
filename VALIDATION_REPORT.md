@@ -1,5 +1,20 @@
 # Cairn validation
 
+## Focused wallet states 0.8.1 and iOS 0.5.1
+
+The Windows lock status and password entry use separate centered prompts over the rendered Cairn page. The wallet clears balances, transaction history, receive data, and in-progress payments before composing the backdrop. Desktop uses bounded, frame-local GL renderbuffers with no CPU readback in the production blur. The OpenGL calls are limited to backdrop.rs and restore the framebuffer bindings before the dialog is drawn. Android uses RenderEffect where available and a downsampled cleared view on older supported versions. iOS layers a centered SwiftUI prompt over its blurred view. Public navigation remains available when the prompt is dismissed.
+
+The Windows fixture captured both prompts at 480 × 720 and 1160 × 810 in light and dark. The modal-center check measured at most half a pixel of vertical offset across the final captures. Hover changes fill for primary and secondary buttons, including on dark surfaces and the header controls. The preview-only pointer fixture uses the same egui pointer handling as the live app. [Center measurements](var/focus-dialogs/modal-centering-final.json) · [Hover pixel check](var/focus-dialogs/hover-screenshot-final.json)
+
+- Desktop passed 15 release tests, including the regression that inspects the actual cleared backdrop and the hover check for both button styles in both themes. Strict Clippy passed. Commands used locked offline dependencies and the visual-fixtures feature for tests. [Tests](var/focus-dialogs/desktop-tests.log) · [Lint](var/focus-dialogs/desktop-final-clippy.log)
+- Android compiled the live and preview packages, passed five JVM cases and strict release lint, and verified the APK signature, native library alignment, and unsigned bundle format. The APK uses the previous development signer. [Gradle](var/focus-dialogs/android-gradle-081.log) · [Package checks](var/focus-dialogs/android-artifacts-081.json) · [Signer](var/focus-dialogs/android-upgrade.json)
+- iOS metadata and the source archive checksum passed. The Windows environment has no Xcode and ADB detected zero authorized phones. Android runtime and iOS compilation and runtime remain open. [iOS packaging](var/focus-dialogs/ios-source-package.json) · [ADB check](var/focus-dialogs/android-device.json)
+The 30-test core regression also passed. The source revision is ddd1de12f33757161dc927835a87e14d6c796896. Wallet package verification checked all 733 manifest entries. The packaged Windows application opened and closed normally with a disposable profile. The Desktop shortcut targets the verified executable. [Core tests](var/focus-dialogs/core-tests.log) · [Package manifest](dist/Cairn-Wallet-0.8.1/SHA256SUMS) · [Windows launch and shortcut](var/focus-dialogs/release-delivery.json)
+
+The hover fixture is available with the usual desktop fixture command. For the Send button comparison, pass overview light 1160 810 OUTPUT.png 1 970 211 after --fixture. Omit the two coordinates for the idle capture.
+
+
+
 ## Banking wallet 0.8.0 and iOS 0.5.0
 
 The redesign started at 90cc2691c32eed22799629c424767d2b74106efc. The installed Windows shortcut pointed to version 0.7.4, and the previous Android test APK was version 0.7.8. The active clients are wallet-ui/desktop, wallet-ui/android, and mobile/ios. The source revision tested and packaged is f2aa8776fb44965170571ea67f62752097311000. This work retains the wallet envelope, desktop workspace, node protocol, and consensus.
