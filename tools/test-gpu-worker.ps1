@@ -65,7 +65,7 @@ $results = foreach ($adapter in $adapters) {
         if ((Invoke-Worker $worker @{ open = $adapter } 25000) -ne $true) { throw 'Adapter failed its startup vector' }
         $header = [byte[]]::new(122)
         $header[1] = 1
-        $header[5] = 3
+        $header[5] = 8
         [array]::Fill[byte]($header, 255, 82, 40)
         $boundary = [Convert]::ToHexString($header).ToLowerInvariant()
         if ((Invoke-Worker $worker @{ header = $boundary; count = 1 } 10000) -ne 0) {

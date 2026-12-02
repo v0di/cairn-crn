@@ -127,7 +127,7 @@ fn connection_qr_is_preview_only_and_shared_by_desktop_and_mobile() -> RunResult
             wallet.execute(json!({"op":"workspace"}), &[])?["nodes"],
             json!([])
         );
-        assert!(!base.join("regtest/client-workspace-v1.json").exists());
+        assert!(!base.join("regtest-37m/client-workspace-v1.json").exists());
         let explicit = json!({"op":"connect-node","name":"Scanned fixture","address":fields["address"],"fingerprint":fields["fingerprint"]});
         let selected = wallet.execute(explicit, &[])?;
         assert_eq!(selected["endpoint"], details.address);
@@ -151,7 +151,7 @@ fn desktop_remote_selection_and_trust_are_atomic_across_contending_writers() -> 
     let a = Fixture::new(&temp.0.join("a"))?;
     let b = Fixture::new(&temp.0.join("b"))?;
     let base = temp.0.join("desktop");
-    let root = base.join("regtest");
+    let root = base.join("regtest-37m");
     let mut desktop = Workspace::open(&base, "regtest", true)?;
     let mut stale = Workspace::open(&base, "regtest", true)?;
     let added = desktop.execute(a.connect_request(Some("A")), &[])?;
@@ -249,7 +249,7 @@ fn legacy_desktop_connection_is_read_and_damaged_trust_stays_offline() -> RunRes
     let upgraded = desktop.execute(node.connect_request(Some("Migrated")), &[])?;
     assert_ne!(upgraded["nodes"][0]["id"], "previous");
     drop(desktop);
-    let index = base.join("regtest/client-workspace-v1.json");
+    let index = base.join("regtest-37m/client-workspace-v1.json");
     let mut document: Value = serde_json::from_slice(&fs::read(&index)?)?;
     document["nodes"][0]["trust"] = Value::Null;
     let damaged = serde_json::to_vec(&document)?;
@@ -390,7 +390,7 @@ fn workspace_connects_and_authorizes_an_exact_payment() -> RunResult<()> {
     let mut client = Workspace::open(&directory, "regtest", true)?;
     let initial = client.execute(json!({"op":"workspace"}), &[])?;
     assert_eq!(initial["nodes"], json!([]));
-    assert!(!directory.join("regtest/node-v2").exists());
+    assert!(!directory.join("regtest-37m/node-v2").exists());
     let password = b"Isolated workspace node";
     let created = client.execute(
         json!({"op":"create-wallet","name":"Gateway test"}),
@@ -780,7 +780,7 @@ fn phone_connection_reports_failed_storage_and_can_be_retried() -> RunResult<()>
     let node = Fixture::new(&temp.0.join("node"))?;
     let root = temp.0.join("phone");
     let mut phone = MobileWallet::open(&root, "regtest")?;
-    let profile = root.join("regtest");
+    let profile = root.join("regtest-37m");
     let token = profile.join("connection.token");
     let password = b"Test-only storage fixture password";
     let receiving = call(&mut phone, json!({"op":"create"}), password)?["address"].clone();

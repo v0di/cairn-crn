@@ -535,6 +535,7 @@ mod tests {
         assert_eq!(format_amount(Some("-64725100365")), "−647.25100365");
         assert_eq!(format_amount(Some("1000")), "0.00001");
         assert_eq!(format_amount(Some("0")), "0.00");
+        assert_eq!(format_amount(Some("3700000000000000")), "37,000,000.00");
         assert_eq!(format_amount(None), "—");
     }
 
@@ -841,7 +842,7 @@ mod tests {
     fn live_service_reopens_a_previous_wallet_and_clears_it_on_network_switch() -> RunResult<()> {
         let random = u64::from_be_bytes(wallet::random()?);
         let base = std::env::temp_dir().join(format!("cairn-client-compat-{random}"));
-        let owner = base.join("regtest");
+        let owner = base.join("regtest-37m");
         std::fs::create_dir_all(&owner)?;
         let previous = owner.join("local.wallet");
         let secret = b"Isolated encrypted client test";

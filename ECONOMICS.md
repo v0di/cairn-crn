@@ -1,4 +1,8 @@
-# Economic assessment of the five-minute target
+# Cairn monetary policy
+
+See the [37 million CRN economic study and issuance tables](docs/ISSUANCE_37M.md) for the current candidate. It retains five-minute blocks and uses an exact grain-level issuance budget.
+
+## Historical assessment of the five-minute target
 
 The proposal changes block frequency and keeps the existing ledger monetary rules. The coin cap is the sum of all positive subsidies with integer grain rounding. Rewards still begin at 50 CRN, halve every 210,000 blocks, terminate at height 6,930,001, and can produce at most 20,999,999.97690000 CRN. Fees redistribute coins. Underclaimed issuance permanently reduces the realized total.
 

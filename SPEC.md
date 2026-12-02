@@ -1,6 +1,14 @@
 # Rust cutover requirements
 
-1. Keep the existing Cairn protocol, all three genesis IDs, addresses and encrypted version 1 wallet backup format. Verify against committed vectors and live archival exports. Use new data paths for format changes.
+## 37 million CRN candidate acceptance
+
+- Authorize exactly 3,700,000,000,000,000 grains by height, with no genesis allocation, no increases between positive rewards, one grain at height 12,640,736, and zero at the next height and beyond. An independent wide-integer oracle must match each positive reward. Reject excess coinbase value and test fee-only blocks and irreversible underclaims.
+- Keep Mainnet and Testnet at a 300-second target and isolate all three replacement chains with their own IDs, genesis, prefixes, and profile namespaces. Exercise fresh-node sync and replay, plus rejection of old chain and wallet data using the preceding executable as a source.
+- Deliver verifiable packages and a compatibility record with scope, actual observations and platform or security gates. See [Protocol](PROTOCOL.md) and [reset record](docs/NETWORK_RESET_37M.md).
+
+## Cutover requirements carried forward
+
+1. Preserve canonical encodings and the encrypted version 1 wallet backup format. Bind storage, wire, wallet and signature validation to the active network identity. Use new data paths for incompatible transitions.
 2. Node, networking, storage, mining, wallet and tests run without Node.js. Use bounded frames, validation work, disk access and connection counts. Persist chain transitions atomically with replay verification independent of derived state.
 3. Preserve the useful operator paths across CLI, desktop and mobile. Validate peer discovery, chain sync, transfer, fork selection, restart and recovery with independent processes. Verify encrypted wallet interoperability and local authentication before deployment.
 4. Measure release builds on representative workloads. Track advisory, source and artifact review and reproduce builds where tooling allows it. Delete legacy source only after replacement verification. The current installations and their encrypted wallets are separate from the candidate.

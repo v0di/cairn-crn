@@ -33,7 +33,7 @@ public final class WalletStyleTest {
   }
 
   @Test public void amountsKeepEveryGrainAndRejectUnexpectedInput() {
-    assertEquals("20999999.9769", WalletStyle.amount("2099999997690000"));
+    assertEquals("37000000", WalletStyle.amount("3700000000000000"));
     assertEquals("-0.00000001", WalletStyle.amount("-1"));
     assertEquals("0", WalletStyle.amount("0"));
     assertEquals("—", WalletStyle.amount("1e999999"));

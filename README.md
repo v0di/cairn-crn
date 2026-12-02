@@ -2,7 +2,9 @@
 
 <img src="branding/mountain.svg" width="100" height="56" alt="Cairn mountain logo">
 
-Cairn is a SHA-256 Proof-of-Work payment network. The Rust implementation includes a full node, CLI wallet, miner, disk-backed UTXO validation and native desktop and phone wallets. It uses the existing protocol 1 genesis identities, addresses, transaction encodings and encrypted wallet backup format.
+Cairn is a SHA-256 Proof-of-Work payment network. The Rust implementation includes a full node, CLI wallet, miner, disk-backed UTXO validation and native desktop and phone wallets.
+
+The pre-launch 37 million CRN candidate uses fresh chain identities on all three networks and a five-minute target on Mainnet and Testnet. Review the [issuance study](docs/ISSUANCE_37M.md) and [network reset record](docs/NETWORK_RESET_37M.md) before selecting a profile or upgrading a client.
 
 ## Build
 
@@ -11,7 +13,7 @@ cargo build --release --locked
 cargo build --release --locked --manifest-path wallet-ui/desktop/Cargo.toml
 ```
 
-Use the Rust version in `rust-toolchain.toml`. In the Wallet 0.8.3 package, open `Windows/cairn-wallet-desktop.exe`. `Windows/cairn-rust.exe` provides the node, CLI wallet, and miner. On Windows the wallet uses the existing workspace. Mainnet and Testnet open the separate five-minute network namespaces. Node administration uses a separate authenticated loopback service. [Wallet builds and packaging](wallet-ui/README.md)
+Use the Rust version in `rust-toolchain.toml`. In the candidate package, open `Windows/cairn-wallet-desktop.exe`. `Windows/cairn-rust.exe` provides the node, CLI wallet, and miner. Use `--data-dir PATH` to run the desktop wallet in a separate workspace. Mainnet, Testnet, and Regtest use separate 37 million CRN namespaces. Node administration uses an authenticated loopback service. [Wallet builds and packaging](wallet-ui/README.md)
 
 Use **Wallets** to create, open, restore, or back up a wallet. The header opens the wallet picker and lock controls. **Overview** shows available, confirmed, pending, immature and reserved amounts beside the payment actions. Select an **Activity** entry for transaction details. **Settings** offers System, Light, and Dark appearances and an auto-lock delay. The initial delay is five minutes of inactivity.
 
@@ -28,12 +30,12 @@ See [Validation](VALIDATION_REPORT.md), [Economics](ECONOMICS.md), and the [rele
 From PowerShell 7 in the project directory, run the two-node Regtest demo. It mines, relays a payment, restores the receiver’s backup, checks the exact balance, and verifies both chains.
 
 ```powershell
-./tools/demo.ps1 -Exe dist/Cairn-Wallet-0.7.0/Windows/cairn-rust.exe
+./tools/demo.ps1 -Exe target/release/cairn-rust.exe
 ```
 
 Add `-Nodes 5 -TransferRounds 24` for a longer loopback run with five isolated nodes. It reports peer relay and convergence poll times, sampled process memory, database growth, and the final restored balance.
 
-Set `$exe = (Resolve-Path 'dist/Cairn-Wallet-0.7.0/Windows/cairn-rust.exe').Path` in two PowerShell terminals. For a local build use `target/release/cairn-rust.exe`. Start a fresh isolated node.
+Set `$exe = (Resolve-Path 'target/release/cairn-rust.exe').Path` in two PowerShell terminals. For a packaged build, use its `Windows/cairn-rust.exe`. Start a fresh isolated node.
 
 ```powershell
 & $exe node start --network regtest --dir var/rust-demo --bind 127.0.0.1 --port 39771 --rpc-port 39772 --allow-local
@@ -61,9 +63,9 @@ For transaction construction and transfers, choose `--priority economy|standard|
 
 ## Chain and wallet migration
 
-Stop the old node and use its archival exporter to produce canonical `.block` files. Import them into a new Rust profile with `cairn-rust chain import --network NETWORK --dir NEW-PROFILE --file EXPORT-DIRECTORY`. To carry over an equal-work selection, specify the old verified tip with `--incumbent`. A fresh node can also sync from an archival peer. A legacy pruned profile needs an archival source to reconstruct all block bodies.
+Start fresh 37 million CRN profiles and create wallets for those chains. Prior releases use different network identities. Keep the prior executable and encrypted backups if you need access to old development chains. [Network reset and rollback details](docs/NETWORK_RESET_37M.md)
 
-The 0.3 release also requires this export/import process for existing Rust format 1 profiles. Use the prior Rust executable for `chain export`. Verify the new profile with `chain verify` before switching. The confirmation history is rebuilt during import and can be queried with `wallet history`.
+For recovery **within the same chain identity**, stop the node and export canonical `.block` files. Import them into a new profile with `cairn-rust chain import --network NETWORK --dir NEW-PROFILE --file EXPORT-DIRECTORY`. To carry over an equal-work selection, specify the old verified tip with `--incumbent`. Run `chain verify` before switching. A pruned profile needs an archival source to reconstruct all block bodies.
 
 Use a verified encrypted wallet backup and restore to a fresh filename. Reconcile any pending sends in the old wallet first. Signed intents are stored separately from the key backup, so keep the wallet's intent directory for uncertain broadcasts. Inspect it with `wallet intents` and use `wallet rebroadcast --txid ID --yes`. Keep the original profile and backup until the new node's history and wallet amounts match.
 
@@ -85,9 +87,9 @@ See [Windows GNU build and packaging instructions](BUILD.md), [validation result
 
 The [release checklist](RELEASE_CHECKLIST.md) tracks platform verification and public operation separately.
 
-## Installing the five-minute release
+## Running the 37 million CRN candidate
 
-The 0.7.0 Mainnet and Testnet use new chain identities. Read FIVE_MINUTE.md before switching a node or wallet with balances on a two-minute chain.
+The candidate is intended for isolated pre-launch evaluation. The previous installation can continue to open its own profiles and wallets.
 
 On Windows, verify the distribution checksum, extract the Windows wallet package, and run .\Install-Cairn.ps1 from PowerShell. The per-user installer checks the package manifest and installs the wallet and CLI together under LocalAppData\Programs\Cairn. Open Cairn Wallet from the Start menu. The executable can also run directly from the Windows subfolder of the package.
 

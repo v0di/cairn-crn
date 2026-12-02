@@ -1,6 +1,6 @@
 use cairn_rust::{
     codec::{Block, Header},
-    consensus::{Network, asert, block_id, scan, subsidy, verify_signature, work},
+    consensus::{Network, asert, block_id, scan, verify_signature, work},
     ledger::Ledger,
 };
 use num_bigint::BigUint;
@@ -10,15 +10,15 @@ fn published_genesis_commitments_and_canonical_bytes() {
     for (name, id) in [
         (
             "mainnet",
-            "00003ee44d5647d42587e5dca56a6c2da51656c6d019b8c2b6047203c92d5cff",
+            "000029f94f31c35473f1723653db942e80a7e3d3014d24057bd9d7cecd568892",
         ),
         (
             "testnet",
-            "00909da5c90a06a5e672d3caf90bcdffee6b26baf949fdeb25841e3d27389f5b",
+            "0073ff32d0e75056f37c574a3d096e05726003ff069c383a1a97a6510495d072",
         ),
         (
             "regtest",
-            "09658fb01b4949f8a2c6e799689fc683efaebc3610691a4fd6d8d54648b47b95",
+            "0351f11ba90440e4089662147f5e62a4a2d86d6297a1a1deb748809add9a941b",
         ),
     ] {
         let net = Network::named(name).unwrap();
@@ -56,6 +56,10 @@ fn genesis_mining_and_bounded_nonce_preimages() {
     header.target[31] = 1;
     assert!(scan(&header, 1).unwrap().exhausted_nonce);
     assert!(matches!(scan(&header, 5_000_001), Err("hash-budget")));
+    for previous_network in 3..=5 {
+        header.network = previous_network;
+        assert!(matches!(scan(&header, 1), Err("block-identity")));
+    }
 }
 
 #[test]
@@ -79,11 +83,11 @@ fn network_start_and_maximum_targets_imply_distinct_hash_budgets() {
 
 #[test]
 fn new_chains_follow_the_five_minute_asert_schedule() {
-    for (name, old_id, port) in [("mainnet", 1, 49_371), ("testnet", 2, 59_371)] {
+    for (name, id, port) in [("mainnet", 6, 49_371), ("testnet", 7, 59_371)] {
         let net = Network::named(name).unwrap();
         let genesis = net.genesis();
         let scheduled = genesis.time + 300 * 600;
-        assert_ne!(net.id, old_id);
+        assert_eq!(net.id, id);
         assert_eq!(net.port(), port);
         assert_eq!(asert(net, 600, scheduled), genesis.target);
         assert!(asert(net, 600, genesis.time + 120 * 600) < genesis.target);
@@ -106,27 +110,12 @@ fn new_chains_follow_the_five_minute_asert_schedule() {
 }
 
 #[test]
-fn target_and_subsidy_boundaries() {
+fn target_boundaries() {
     let net = Network::named("mainnet").unwrap();
     let genesis = net.genesis();
     assert_eq!(asert(net, 0, genesis.time), genesis.target);
     assert_eq!(hex::encode(asert(net, u32::MAX, 0)), format!("{:064x}", 1));
     assert_eq!(work(&genesis.target).unwrap().to_string(), "65536");
-    assert_eq!(subsidy(0), 0);
-    assert_eq!(subsidy(210_000), 5_000_000_000);
-    assert_eq!(subsidy(210_001), 2_500_000_000);
-    assert_eq!(subsidy(u32::MAX), 0);
-    let issued: u64 = (0..33)
-        .map(|era| {
-            let first = era * 210_000 + 1;
-            let amount = 5_000_000_000u64 / (1u64 << era);
-            assert_eq!(subsidy(first), amount);
-            assert_eq!(subsidy(first + 209_999), amount);
-            amount * 210_000
-        })
-        .sum();
-    assert_eq!(subsidy(6_930_001), 0);
-    assert_eq!(issued, cairn_rust::consensus::MAX_MONEY);
 }
 
 #[test]

@@ -1,5 +1,12 @@
 # Rust cutover plan
 
+## Exact issuance candidate
+
+1. Establish the preceding baseline, independently reproduce its issuance and publish the economic comparison before consensus changes.
+2. Specify new commitments and exact grain rounding, then implement shared consensus and audit all consumers of network identity and the monetary limit.
+3. Run `cargo test --release --locked`, all client suites, the isolation test `tools/test-37m-reset.ps1`, the five-node demo and storage, mining and failure tests on disposable profiles.
+4. Verify release binaries, dependency and privacy scans, document unchecked platforms and preserve an old-chain rollback path. Publish the evidence with the candidate.
+
 ## Wallet connection and network header verification
 
 1. Verify wallet endpoint terminology and confirm that both CLI names return the same details.

@@ -10,7 +10,12 @@ use crate::{
     require,
 };
 
-pub const MAX_MONEY: u64 = 2_099_999_997_690_000;
+pub const MAX_MONEY: u64 = 3_700_000_000_000_000;
+const SUBSIDY_EPOCH: u32 = 370_000;
+const SUBSIDY_TAIL_EPOCH: u32 = 33;
+const MAINNET_ID: u32 = 6;
+const TESTNET_ID: u32 = 7;
+const REGTEST_ID: u32 = 8;
 pub const GENESIS_TIME: u64 = 1_794_614_400;
 pub const MAX_HASHES: u32 = 5_000_000;
 
@@ -38,9 +43,18 @@ impl Network {
             genesis_nonce,
             genesis_time,
         ) = match name {
-            "mainnet" => (4, 300, 172_800, 240, 244, 100, 50_672, 1_795_478_400),
-            "testnet" => (5, 300, 172_800, 248, 252, 100, 133, 1_795_478_400),
-            "regtest" => (3, 10, 60, 252, 255, 3, 21, GENESIS_TIME),
+            "mainnet" => (
+                MAINNET_ID,
+                300,
+                172_800,
+                240,
+                244,
+                100,
+                314_230,
+                1_795_478_400,
+            ),
+            "testnet" => (TESTNET_ID, 300, 172_800, 248, 252, 100, 58, 1_795_478_400),
+            "regtest" => (REGTEST_ID, 10, 60, 252, 255, 3, 41, GENESIS_TIME),
             _ => return Err("network"),
         };
         Ok(Self {
@@ -70,8 +84,8 @@ impl Network {
 
     pub fn name(self) -> &'static str {
         match self.id {
-            4 => "mainnet",
-            5 => "testnet",
+            MAINNET_ID => "mainnet",
+            TESTNET_ID => "testnet",
             _ => "regtest",
         }
     }
@@ -80,25 +94,33 @@ impl Network {
         self.interval as u64
     }
 
+    pub fn is_regtest(self) -> bool {
+        self.id == REGTEST_ID
+    }
+
     pub fn address_prefix(self) -> &'static str {
         match self.id {
-            4 => "crn5",
-            5 => "tcrn5",
-            _ => "rcrn",
+            MAINNET_ID => "crn37",
+            TESTNET_ID => "tcrn37",
+            _ => "rcrn37",
         }
     }
 
     /// The profile and invitation namespace isolates replacement chains.
     pub fn storage_name(self) -> &'static str {
         match self.id {
-            4 => "mainnet-5m",
-            5 => "testnet-5m",
-            _ => "regtest",
+            MAINNET_ID => "mainnet-37m",
+            TESTNET_ID => "testnet-37m",
+            _ => "regtest-37m",
         }
     }
 
     pub fn port(self) -> u16 {
-        (9 + self.id as u16 * 10) * 1000 + 371
+        match self.id {
+            MAINNET_ID => 49_371,
+            TESTNET_ID => 59_371,
+            _ => 39_371,
+        }
     }
 }
 
@@ -152,15 +174,20 @@ fn limited_target(value: BigUint) -> Id {
 }
 
 pub fn subsidy(height: u32) -> u64 {
-    if height == 0 {
+    let Some(index) = height.checked_sub(1) else {
         return 0;
+    };
+    let epoch = index / SUBSIDY_EPOCH;
+    if epoch >= SUBSIDY_TAIL_EPOCH {
+        let tail_index = index - SUBSIDY_EPOCH * SUBSIDY_TAIL_EPOCH;
+        return u64::from(u64::from(tail_index) < (MAX_MONEY >> SUBSIDY_TAIL_EPOCH));
     }
-    let shift = (height - 1) / 210_000;
-    if shift >= 33 {
-        0
-    } else {
-        5_000_000_000 >> shift
-    }
+    let remaining = MAX_MONEY >> epoch;
+    let budget = remaining - (remaining >> 1);
+    let interval = u64::from(SUBSIDY_EPOCH);
+    let position = u64::from(index % SUBSIDY_EPOCH);
+    // Allocate indivisible grains at the start of the epoch, then pay its quotient.
+    budget / interval + u64::from(position < budget % interval)
 }
 
 pub fn asert(net: Network, height: u32, time: u64) -> Id {
@@ -295,7 +322,7 @@ pub struct Scan {
 pub fn scan(header: &Header, limit: u32) -> Result<Scan> {
     require(limit > 0 && limit <= MAX_HASHES, "hash-budget")?;
     require(
-        (3..=5).contains(&header.network) && header.target != [0; 32],
+        matches!(header.network, MAINNET_ID | TESTNET_ID | REGTEST_ID) && header.target != [0; 32],
         "block-identity",
     )?;
     let mut prefix = tagged(b"block");

@@ -178,12 +178,14 @@ mod tests {
             }
         };
         let info = admin.call("phone-info", json!({}))?;
+        let endpoint = cairn_rust::wire::text(&info, "address")?;
+        let address: std::net::SocketAddr = endpoint.parse()?;
         let phone = PhoneClient::connect(
-            cairn_rust::wire::text(&info, "address")?,
+            endpoint,
             cairn_rust::wire::text(&info, "fingerprint")?,
             net,
         )?;
-        assert_eq!(*address.ip(), Ipv4Addr::LOCALHOST);
+        assert_eq!(address.ip(), Ipv4Addr::LOCALHOST);
         assert_ne!(address.port(), preferred_port);
         assert_eq!(phone.call("status", json!({}))?["height"], 0);
         assert!(phone.call("shutdown", json!({})).is_err());

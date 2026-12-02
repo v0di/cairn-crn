@@ -1,6 +1,6 @@
 # CAIRN Wallet
 
-Windows 0.8.8, Android 0.8.8, and the iOS 0.5.3 client use the five-minute Mainnet and Testnet. See the [network transition](../FIVE_MINUTE.md) for legacy wallets and nodes.
+The Windows and Android candidates and iOS source use the 37 million CRN identities. Mainnet and Testnet retain five-minute targets. See the [network reset record](../docs/NETWORK_RESET_37M.md) for access to older wallets and nodes.
 
 ## Windows
 
@@ -68,7 +68,7 @@ Put existing encrypted `.wallet` files directly in the directory. The clients re
 
 Create and restore save a new encrypted file with a generated filename. Restoring an address that is already present reports a duplicate. Backup exports an authenticated encrypted envelope without changing its password. The desktop refuses to overwrite an existing file. Android asks its system picker to create a new document.
 
-For compatibility, the default directory view also recognizes valid wallets registered by a previous release at their original locations. Choosing a custom directory switches discovery to that directory alone. Legacy wallet files and their encryption remain compatible. Older clients may fail to read the updated workspace preferences after they have been saved.
+The default directory view also checks previously registered paths for valid wallets on the same network identity. Choosing a custom directory switches discovery to that directory alone. Encrypted wallets from the prior chain identities remain readable by their matching release. Older clients may fail to read newer workspace preferences after they have been saved. Use a separate workspace for the candidate when keeping both generations.
 
 **Delete wallet file** requires the selected wallet’s password, including when it is already unlocked. Check the name and full address in the confirmation. Make a valid backup first. Deletion acts on the selected file and leaves other wallets and backups intact. If there are duplicate copies in the discovery directories, move the backup copy out of those directories before deleting. If deletion was interrupted, a hidden `.cairn-delete-…` directory beside the original file can contain its encrypted file. Move it back to its original folder when the original filename is free. On Android, restore from a verified backup if the interrupted file is in private app storage you cannot access.
 

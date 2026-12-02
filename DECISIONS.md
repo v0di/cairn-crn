@@ -1,5 +1,10 @@
 # Rust design decisions
 
+## Exact issuance pre-launch reset
+
+- Preserve 50 CRN initial compensation and five-minute Mainnet and Testnet targets. A cumulative budget that halves the remaining issuance and apportions indivisible grains deterministically reaches 37 million CRN without an upward reward step. The independent model covers every positive reward. [Economic study](docs/ISSUANCE_37M.md)
+- Bind the replacement schedule to new identities on all three networks. Domains for signatures, addresses, wallet envelopes, storage and peer handshakes apply to the new chains without changing encoding. Preserve prior local distributions and data as an explicit rollback path. [Network reset](docs/NETWORK_RESET_37M.md)
+
 - Use redb with durable commits and a small explicit page cache. Persist the selected UTXO and transaction indexes and branch deltas. Full bodies are separate from metadata and do not require resident memory.
 - Keep the version 1 scrypt and AES-256-GCM wallet envelope. Generate seeds locally with OS randomness, keep signing outside the node, and atomically write an encrypted envelope without replacing an existing backup.
 - The new database does not open a live legacy database. Import canonical block exports into a new profile, or independently sync from genesis. Keep protocol identity separate from storage version.

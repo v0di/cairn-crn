@@ -519,7 +519,7 @@ fn transport_rejects_wrong_authentication_and_malformed_frames() -> RunResult<()
     wire::write(
         &mut stream,
         wire::ADMIN_MAGIC,
-        &json!({"method":"shutdown","params":{},"token":"00".repeat(32),"network":3,"version":1}),
+        &json!({"method":"shutdown","params":{},"token":"00".repeat(32),"network":Network::named("regtest").unwrap().id,"version":1}),
     )?;
     let mut budget = wire::Budget::default();
     let response = wait("auth-response", || {

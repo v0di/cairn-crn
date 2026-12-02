@@ -1,5 +1,7 @@
 # Five-minute Cairn network transition
 
+This document records the previous 21-million-era networks. The current candidate uses [fresh 37 million CRN network identities](docs/NETWORK_RESET_37M.md).
+
 Mainnet and Testnet select new network identities beginning with this release. They target 300 seconds with their existing two-day ASERT half-life. Regtest retains 10 seconds, its existing genesis, and its 60-second half-life.
 
 | Parameter | Mainnet | Testnet | Regtest |

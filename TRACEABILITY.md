@@ -2,6 +2,8 @@
 
 | Requirement | Implementation | Validation |
 | --- | --- | --- |
+| Exactly 37 million CRN and monotonic issuance | `src/consensus.rs`, `src/ledger.rs`, `PROTOCOL.md` | `tests/issuance.rs` independent per-height budget oracle and boundary vectors, ledger fee and coinbase tests |
+| Five-minute targets and clear pre-launch separation | `src/consensus.rs`, `src/commands.rs`, `src/node.rs`, `docs/NETWORK_RESET_37M.md` | Genesis nonce search in `tests/consensus.rs`, previous executable isolation in `tools/test-37m-reset.ps1`, three-network sync and replay in `tools/verify-networks.ps1` |
 | Protocol, addresses and consensus | `src/codec.rs`, `src/consensus.rs`, `src/ledger.rs` | `tests/consensus.rs`, legacy interoperability log, Rust mutation campaign |
 | Atomic state, work selection and pruning | `src/store.rs` and `chain` CLI | Side branches, equal-work incumbent replay, shorter higher-work reorg, pruned restart, database and data-loss guards |
 | Permissionless P2P, discovery and relay | `src/node.rs`, `src/wire.rs` | Six-process test, legacy Rust and Node Testnet relay, partition recovery, oversized framing rejection |

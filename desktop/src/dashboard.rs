@@ -662,7 +662,11 @@ impl Cairn {
                 ui.vertical_centered(|ui| {
                     theme::badge(ui, Icon::Phone, t.soft, t.purple);
                     ui.label(theme::title("Connect my phone", 24.0));
-                    theme::caption(ui, t, "Enter these details in the phone wallet’s node connection form.");
+                    theme::caption(
+                        ui,
+                        t,
+                        "Enter these details in the phone wallet’s node connection form.",
+                    );
                     ui.label(egui::RichText::new(invite.as_str()).monospace());
                     if theme::action(ui, t, "Copy details", false).clicked() {
                         ui.ctx().copy_text(invite.to_string());

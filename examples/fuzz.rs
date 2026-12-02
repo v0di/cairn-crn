@@ -100,7 +100,7 @@ fn main() -> RunResult<()> {
     )?;
     let mut header = Header {
         version: 1,
-        network: 3,
+        network: net.id,
         height: 1,
         parent: block_id(&net.genesis()),
         merkle: merkle(&[tx_id(&coin)]),
@@ -116,8 +116,8 @@ fn main() -> RunResult<()> {
         br#"{"addresses":["127.0.0.1:39371"],"t":"addr"}"#,
     ];
     let mut framed = Vec::new();
-    let magic = *b"CRN3";
-    wire::write(&mut framed, &magic, &wire::decode(frames[0])?)?;
+    let magic = wire::PEER_MAGIC;
+    wire::write(&mut framed, magic, &wire::decode(frames[0])?)?;
     let endpoint = "localhost:39600";
     phone::validate_address(endpoint, &"00".repeat(32))?;
     let connection = phone::ConnectionDetails::new(endpoint, net, &"9a".repeat(32))?.encode()?;
@@ -166,10 +166,10 @@ fn main() -> RunResult<()> {
             2 => {
                 let decoded = if spend.is_some() {
                     let mut input = Cursor::new(&bytes);
-                    let result = wire::read(&mut input, &magic, 512, &mut wire::Budget::default());
+                    let result = wire::read(&mut input, magic, 512, &mut wire::Budget::default());
                     if let Ok(Some(value)) = result {
                         let mut canonical = Vec::new();
-                        wire::write(&mut canonical, &magic, &value)?;
+                        wire::write(&mut canonical, magic, &value)?;
                         assert_eq!(canonical, bytes[..input.position() as usize]);
                         Some(value)
                     } else {

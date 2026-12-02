@@ -475,3 +475,100 @@ impl Ledger {
         locator
     }
 }
+
+#[cfg(test)]
+mod issuance_tests {
+    use super::*;
+    use crate::{
+        codec::{Input, encode_block, encode_tx},
+        wallet,
+    };
+    use ed25519_dalek::SigningKey;
+
+    #[test]
+    fn the_last_subsidy_and_fees_are_bounded_and_reversible() {
+        let net = Network::named("regtest").unwrap();
+        let key = SigningKey::from_bytes(&[3; 32]);
+        let owner = key.verifying_key().to_bytes();
+        let funding = Outpoint {
+            id: [4; 32],
+            index: 0,
+        };
+        let coin = Coin {
+            output: Output {
+                amount: 12_000,
+                owner,
+            },
+            height: 1,
+            coinbase: false,
+        };
+        let unsigned = encode_tx(
+            net.id,
+            0,
+            0,
+            0,
+            &[Input {
+                point: funding,
+                owner,
+                signature: [0; 64],
+            }],
+            &[Output {
+                amount: 10_000,
+                owner,
+            }],
+        )
+        .unwrap();
+        let payment = wallet::sign(&unsigned, net, &key).unwrap();
+
+        // Exercise the production body validator at the two boundary heights
+        // without synthesizing millions of ancestors for a unit test.
+        for (height, authorized) in [(12_640_736, 1), (12_640_737, 0)] {
+            let mut state = State {
+                coins: BTreeMap::from([(funding, coin)]),
+                ids: BTreeSet::new(),
+            };
+            let body = |reward| {
+                let coinbase = encode_tx(
+                    net.id,
+                    1,
+                    height,
+                    0,
+                    &[],
+                    &[Output {
+                        amount: reward,
+                        owner,
+                    }],
+                )
+                .unwrap();
+                let mut header = net.genesis();
+                header.height = height;
+                header.merkle = merkle(&[tx_id(&coinbase), tx_id(&payment)]);
+                encode_block(&header, &[&coinbase, &payment]).unwrap()
+            };
+            let fees = coin.output.amount - 10_000;
+            let invalid = body(authorized + fees + 1);
+            assert!(matches!(
+                validate_body(net, &Block::decode(&invalid).unwrap(), &state),
+                Err("reward")
+            ));
+            for taken in [authorized + fees, authorized + fees - 1] {
+                let valid = body(taken);
+                let delta = validate_body(net, &Block::decode(&valid).unwrap(), &state).unwrap();
+                state.apply(&delta, true);
+                let total = state
+                    .coins
+                    .values()
+                    .map(|coin| coin.output.amount)
+                    .sum::<u64>();
+                assert_eq!(total, 10_000 + taken);
+                assert!(total <= coin.output.amount + authorized);
+                state.apply(&delta, false);
+                assert_eq!(state.coins, BTreeMap::from([(funding, coin)]));
+                assert!(state.ids.is_empty());
+            }
+        }
+        assert_eq!(bounded_add(MAX_MONEY - 1, 1, "overflow"), Ok(MAX_MONEY));
+        assert_eq!(bounded_add(MAX_MONEY, 1, "overflow"), Err("overflow"));
+        assert_eq!(bounded_add(u64::MAX, 1, "overflow"), Err("overflow"));
+    }
+}

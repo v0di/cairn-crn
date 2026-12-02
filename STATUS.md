@@ -1,5 +1,11 @@
 # Rust cutover status
 
+## 37 million CRN candidate
+
+- Economic comparison and annual issuance series are recorded in [the monetary policy study](docs/ISSUANCE_37M.md). Mainnet and Testnet keep a 300-second target. The schedule begins at 50 CRN and all three networks have fresh genesis, signing and storage domains.
+- Keep prior release binaries and their encrypted wallets for access to old development chains. The candidate uses separate profiles. [Reset and rollback](docs/NETWORK_RESET_37M.md)
+- The preceding Windows core passed 51 tests. Candidate checks caught an old network-ID range in the CPU miner. The scanner now uses the same IDs as the consensus rules. The replay and migration gates are tracked in [validation](VALIDATION_REPORT.md).
+
 ## Wallet connection and network header
 
 - Wallet connection details are available to desktop and mobile users. The existing wallet transport, fingerprint checks, QR encoding and local administrative boundary carry forward.

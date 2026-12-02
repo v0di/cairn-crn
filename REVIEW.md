@@ -2,6 +2,16 @@
 
 This review records the inspected code paths, findings and scope for the Rust implementation.
 
+## Exact issuance change review
+
+Impact review traced old amount limits, subsidy arithmetic, genesis and network identity through the ledger, stores, P2P, RPC, mining, wallet and all client build trees. It also checked the build, installation, documentation and compatibility fixtures. The production monetary constants are defined in `src/consensus.rs`. Tests use an independent wide-integer budget model, previous-format genesis commitments and an actual previous-release binary.
+
+| Finding | Effect and correction |
+| --- | --- |
+| Stale `3..=5` whitelist in the local SHA-256 scanner | New mining jobs and genesis measurements initially stopped with `block-identity`. The scanner now accepts the shared network IDs, and tests cover the new valid targets and explicitly reject the old mining domains. The valid fuzz corpus and GPU fixture also use a candidate ID. |
+| Legacy desktop listener test referenced an undefined address | The legacy client test crate failed to compile. The test now parses the actual wallet listener socket and preserves its loopback and fallback-port assertions. |
+| RustSec `RUSTSEC-2026-0620` | The dependency inventory flagged `curve25519-dalek` 4.1.3. The advisory excludes stable builds of 4.x. The nightly ThreadSanitizer runner explicitly selects the serial backend. The Linux distribution prerequisite still rejects an advisory-bearing inventory. [RustSec advisory](https://rustsec.org/advisories/RUSTSEC-2026-0620.html) |
+
 | Areas | Review |
 | --- | --- |
 | `src/codec.rs`, `src/consensus.rs`, `src/ledger.rs`, `src/lib.rs` | Fixed-width and bounded parsing, outpoint ordering, monetary limits, signature preimages and strict point/scalar checks, difficulty rounding, work, maturity and branch rollback. The signer always derives its public key from the decrypted seed. |

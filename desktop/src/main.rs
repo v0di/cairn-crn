@@ -2059,7 +2059,7 @@ mod tests {
         }
         assert!(app.creation.is_none(), "{:?}", app.notice);
         assert_eq!(app.network, "testnet");
-        assert_eq!(app.profile.path(), directory.join("testnet-5m/node-v2"));
+        assert_eq!(app.profile.path(), directory.join("testnet-37m/node-v2"));
         assert_eq!(app.saved_wallets.as_slice(), std::slice::from_ref(&path));
         let testnet = Network::named("testnet")?;
         let key = wallet::unlock(&path, testnet, b"disposable-testnet-wallet")?;
@@ -2128,8 +2128,8 @@ mod tests {
             let ctx = egui::Context::default();
             theme::install_fonts(&ctx);
             let mut app = test_app();
-            let maximum = "20999999.9769";
-            app.balance = json!({"spendable": "2099999997690000", "confirmed": "2099999997690000"});
+            let maximum = "37000000.00";
+            app.balance = json!({"spendable": "3700000000000000", "confirmed": "3700000000000000"});
             app.address = wallet::address(Network::named("regtest").unwrap(), [42; 32]).unwrap();
             let _ = frame(&ctx, &mut app, width);
             let output = frame(&ctx, &mut app, width);

@@ -36,7 +36,7 @@ pub const HELP: &str = "+Cairn Rust node, miner and wallet
   scan HEADER HASHES | replay NETWORK DIRECTORY [INCUMBENT]
 
 Node, wallet and chain commands require --network mainnet|testnet|regtest.
-Default profile: var/rust2-mainnet-5m, var/rust2-testnet-5m, or var/rust2-regtest.
+Default profile: var/rust2-mainnet-37m, var/rust2-testnet-37m, or var/rust2-regtest-37m.
 Specify --dir DIRECTORY to override.
 Node start options: --bind IP --port PORT --rpc-port PORT --peer HOST:PORT
                     --connect-only --allow-local --prune-keep BLOCKS --max-disk-mib MIB
@@ -560,7 +560,7 @@ fn mine_command(
                 None
             };
             options.finish()?;
-            if count == 0 || count > 100 || (command == "local" && net.id != 3) {
+            if count == 0 || count > 100 || (command == "local" && !net.is_regtest()) {
                 return Err("mining-count-or-network".into());
             }
             let mut request = json!({"address":address});

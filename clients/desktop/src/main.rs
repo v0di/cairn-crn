@@ -1732,11 +1732,11 @@ mod tests {
     #[test]
     fn financial_display_preserves_grains_and_privacy() {
         let balance =
-            json!({"zero":"0","grain":"1","negative":"-123456789","maximum":"2099999997690000"});
+            json!({"zero":"0","grain":"1","negative":"-123456789","maximum":"3700000000000000"});
         assert_eq!(shown(&balance, "zero", false), "0");
         assert_eq!(shown(&balance, "grain", false), "0.00000001");
         assert_eq!(shown(&balance, "negative", false), "−1.23456789");
-        assert_eq!(shown(&balance, "maximum", false), "20999999.9769");
+        assert_eq!(shown(&balance, "maximum", false), "37000000");
         assert_eq!(shown(&balance, "negative", true), "••••••");
         assert_eq!(shown(&balance, "missing", false), "—");
     }

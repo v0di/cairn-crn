@@ -474,7 +474,7 @@ impl Engine {
         times.sort_unstable();
         let height = parent.height.checked_add(1).ok_or("height-limit")?;
         let net = self.store.net;
-        if time.is_some() && net.id != 3 {
+        if time.is_some() && !net.is_regtest() {
             return Err("timestamp-override-regtest-only".into());
         }
         let time = time

@@ -27,6 +27,7 @@ public final class WalletLogicTest {
         assertEquals("0.00",WalletPane.money("0"));
         assertEquals("−0.00000001",WalletPane.money("-1"));
         assertEquals("425,073.18649275",WalletPane.money("42507318649275"));
+        assertEquals("37,000,000.00",WalletPane.money("3700000000000000"));
     }
 
     @Test public void lockedAndEmptyWalletsAllowNavigationWithoutDisclosingWalletData() {
