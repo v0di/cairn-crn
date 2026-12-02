@@ -331,3 +331,7 @@ Desktop Network offers **Connect to a local node**, followed by **Connect to wal
 ## Wallet connection header and distribution, 2026-12-02
 
 The desktop header uses the network symbol for a local node and lightning for a wallet endpoint. Android uses lightning for wallet endpoints. Inline copy controls for endpoints and fingerprints accent the symbol on interaction and retain their accessible labels and targets.
+
+## Connection layout refinements, 2026-12-02
+
+The desktop and Android headers share a centered column for the status circle and connection-type icon. Android filters have gaps between controls. Selected saved nodes use a quieter summary tint and a neutral surface for expanded actions. The desktop connection details dialog is narrower and groups its QR and close actions together.

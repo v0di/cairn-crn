@@ -222,13 +222,13 @@ final class Controls {
         if(nodes!=null&&nodes.length()>0){
             ui.add(body,ui.sectionTitle("Saved nodes",20),14);
             var filters=ui.row();
-            ui.expand(filters,ui.button(NODE_NETWORKS.get(networkFilter),null,false,()->
-                owner.choice("Filter by network",NODE_NETWORKS,index->{networkFilter=index;owner.render();})));
+            ui.adjacent(filters,ui.button(NODE_NETWORKS.get(networkFilter),null,false,()->
+                owner.choice("Filter by network",NODE_NETWORKS,index->{networkFilter=index;owner.render();})),true);
             var type=ui.button(NODE_TYPES.get(typeFilter),null,false,()->
                 owner.choice("Filter by node type",NODE_TYPES,index->{typeFilter=index;owner.render();}));
             var status=ui.button(NODE_STATES.get(statusFilter),null,false,()->
                 owner.choice("Filter by status",NODE_STATES,index->{statusFilter=index;owner.render();}));
-            ui.expand(filters,type);ui.expand(filters,status);
+            ui.adjacent(filters,type,true);ui.adjacent(filters,status,true);
             ui.add(body,filters,8);
             if(networkFilter!=0||typeFilter!=0||statusFilter!=0){
                 button(ui,body,"Clear filters",null,false,()->{

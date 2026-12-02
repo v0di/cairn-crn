@@ -228,12 +228,18 @@ final class WalletPane {
 
     void setWalletEndpoint(boolean present){
         if(headerNetwork==null||!present||headerType!=null)return;
-        var type=ui.row();
-        type.addView(ui.icon(LIGHTNING,ui.p.quiet()),new LinearLayout.LayoutParams(ui.dp(12),ui.dp(12)));
-        var label=ui.label("Wallet endpoint",10,ui.p.quiet(),false);
+        headerType=headerIndicator(ui.icon(LIGHTNING,ui.p.quiet()),12,"Wallet endpoint",10,ui.p.quiet());
+        ui.add(headerNetwork,headerType,3);
+    }
+
+    private LinearLayout headerIndicator(View mark,int extent,String text,int textSize,int color){
+        var row=ui.row();
+        var slot=new FrameLayout(activity);
+        slot.addView(mark,new FrameLayout.LayoutParams(ui.dp(extent),ui.dp(extent),Gravity.CENTER));
+        row.addView(slot,new LinearLayout.LayoutParams(ui.dp(14),ui.dp(14)));
         var size=new LinearLayout.LayoutParams(-2,-2);size.setMarginStart(ui.dp(4));
-        type.addView(label,size);
-        ui.add(headerNetwork,type,3);headerType=type;
+        row.addView(ui.label(text,textSize,color,false),size);
+        return row;
     }
 
     static String bytes(long amount){
@@ -285,7 +291,10 @@ final class WalletPane {
             default->ui.p.quiet();
         };
         if(headerStatus!=null)headerNetwork.removeView(headerStatus);
-        headerStatus=ui.signal(state,color,11);
+        var dot=new View(activity);
+        dot.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        dot.setBackground(ui.surface(color,10,0));
+        headerStatus=headerIndicator(dot,7,state,11,ui.p.text());
         if(headerType!=null)headerNetwork.removeView(headerType);
         ui.add(headerNetwork,headerStatus,4);
         if(headerType!=null)ui.add(headerNetwork,headerType,3);

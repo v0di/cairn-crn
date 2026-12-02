@@ -339,52 +339,73 @@ impl Wallet {
     }
 
     fn phone_details_dialog(&mut self, ctx: &egui::Context, t: Theme) {
-        let response = style::dialog(ctx, t, "phone-connection-details", 430., |ui| {
-            ui.label(heading("Wallet connection details", 22., t.ink));
-            if let Some((_, network)) = &self.phone_target {
-                ui.label(RichText::new(network_name(network)).color(t.quiet));
-            }
-            if !self.phone_address.is_empty() {
-                ui.label(
-                    "Enter this address in Cairn Wallet → Network → Connect to wallet endpoint.",
-                );
-                for (label, value, hint, feedback) in [
-                    (
-                        "Wallet endpoint",
-                        &self.phone_address,
-                        "Copy node address",
-                        "Node address copied",
-                    ),
-                    (
-                        "Certificate fingerprint",
-                        &self.phone_fingerprint,
-                        "Copy certificate fingerprint",
-                        "Fingerprint copied",
-                    ),
-                ] {
-                    ui.label(label);
-                    if !value.is_empty() && style::copy_value(ui, t, value, hint) {
-                        self.notice = Some((Instant::now(), feedback.into(), false));
-                    }
-                }
-                if let Some(texture) = &self.phone_qr {
+        let response = style::dialog(ctx, t, "phone-connection-details", 345., |ui| {
+            style::control_row(ui, |ui| {
+                ui.label(heading("Wallet connection details", 20., t.ink));
+                if let Some((_, network)) = &self.phone_target {
                     ui.label(
-                        RichText::new("Scan in Cairn to fill the connection form.").color(t.quiet),
+                        RichText::new(network_name(network))
+                            .size(12.)
+                            .color(t.quiet),
                     );
-                    qr::show(ui, texture);
-                    if action(ui, t, "Hide connection QR", None, false, vec2(145., 36.)).clicked() {
-                        self.phone_qr = None;
+                }
+            });
+            let has_endpoint = !self.phone_address.is_empty();
+            if has_endpoint {
+                ui.add_space(4.);
+                ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                    for (label, value, hint, feedback) in [
+                        (
+                            "Wallet endpoint",
+                            &self.phone_address,
+                            "Copy node address",
+                            "Node address copied",
+                        ),
+                        (
+                            "Certificate fingerprint",
+                            &self.phone_fingerprint,
+                            "Copy certificate fingerprint",
+                            "Fingerprint copied",
+                        ),
+                    ] {
+                        ui.label(heading(label, 12., t.quiet));
+                        if !value.is_empty() && style::copy_value(ui, t, value, hint) {
+                            self.notice = Some((Instant::now(), feedback.into(), false));
+                        }
                     }
-                } else if action(
-                    ui,
-                    t,
-                    "Show connection QR",
-                    Some(Icon::Scan),
-                    false,
-                    vec2(145., 36.),
-                )
-                .clicked()
-                {
+                });
+                if let Some(texture) = &self.phone_qr {
+                    qr::show(ui, texture);
+                }
+            } else if self.busy == Some("phone-info") {
+                ui.spinner();
+            } else if !self.error.is_empty() {
+                ui.label(public_error(&self.error));
+            }
+            ui.add_space(4.);
+            let (toggle, close) = style::control_row(ui, |ui| {
+                let toggle = has_endpoint
+                    && action(
+                        ui,
+                        t,
+                        if self.phone_qr.is_some() {
+                            "Hide QR"
+                        } else {
+                            "Show QR"
+                        },
+                        Some(Icon::Scan),
+                        false,
+                        vec2(94., 34.),
+                    )
+                    .clicked();
+                let close = action(ui, t, "Close", None, false, vec2(70., 34.)).clicked();
+                (toggle, close)
+            })
+            .inner;
+            if toggle {
+                if self.phone_qr.is_some() {
+                    self.phone_qr = None;
+                } else {
                     let network = self
                         .phone_target
                         .as_ref()
@@ -413,12 +434,8 @@ impl Wallet {
                         Err(_) => self.fail("qr-encode"),
                     }
                 }
-            } else if self.busy == Some("phone-info") {
-                ui.spinner();
-            } else if !self.error.is_empty() {
-                ui.label(public_error(&self.error));
             }
-            action(ui, t, "Close", None, false, vec2(92., 36.)).clicked()
+            close
         });
         if response.inner || response.should_close() {
             self.close_phone_details();

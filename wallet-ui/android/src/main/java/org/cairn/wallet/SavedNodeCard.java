@@ -4,6 +4,7 @@ import android.text.TextUtils;
 import android.view.View;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+import androidx.core.graphics.ColorUtils;
 import androidx.core.view.ViewCompat;
 import java.util.function.Consumer;
 
@@ -13,8 +14,9 @@ final class SavedNodeCard {
     static LinearLayout create(Ink ui,String name,String endpoint,String state,boolean active,boolean expanded,
                                Consumer<Boolean> changed,Runnable test,Runnable select,Runnable edit,Runnable remove){
         var card=ui.card(0);
-        int fill=active?ui.p.selected():ui.p.paper();
-        card.setBackground(ui.surface(fill,Ink.CARD_RADIUS,ui.p.line()));
+        int fill=active?ColorUtils.blendARGB(ui.p.paper(),ui.p.selected(),0.48f):ui.p.paper();
+        card.setPadding(ui.dp(1),ui.dp(1),ui.dp(1),ui.dp(1));
+        card.setClipToOutline(true);
         var header=ui.row();
         header.setMinimumHeight(ui.dp(52));
         header.setPadding(ui.dp(13),ui.dp(8),ui.dp(13),ui.dp(8));

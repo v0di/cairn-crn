@@ -841,6 +841,8 @@ impl Wallet {
                     )
                 });
                 let left = bounds.left() + 4.;
+                let indicator = left + 6.;
+                let label_left = left + 16.;
                 let middle = bounds.center().y;
                 ui.painter().text(
                     pos2(left, middle - 14.),
@@ -850,9 +852,9 @@ impl Wallet {
                     theme.ink,
                 );
                 ui.painter()
-                    .circle_filled(pos2(left + 3.2, middle), 3.2, color);
+                    .circle_filled(pos2(indicator, middle), 3.2, color);
                 ui.painter().text(
-                    pos2(left + 12., middle),
+                    pos2(label_left, middle),
                     egui::Align2::LEFT_CENTER,
                     status,
                     FontId::proportional(11.),
@@ -862,13 +864,13 @@ impl Wallet {
                     let (label, glyph) = node_view::node_type(kind);
                     icon(
                         ui.painter(),
-                        pos2(left + 5., middle + 14.),
+                        pos2(indicator, middle + 14.),
                         12.,
                         glyph,
                         theme.quiet,
                     );
                     ui.painter().text(
-                        pos2(left + 14., middle + 14.),
+                        pos2(label_left, middle + 14.),
                         egui::Align2::LEFT_CENTER,
                         label,
                         FontId::proportional(10.5),
