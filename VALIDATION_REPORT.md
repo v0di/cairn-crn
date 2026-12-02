@@ -786,3 +786,12 @@ The binaries in `dist/Cairn-Wallet-0.8.8-Distribution` were built from the sourc
 | Source and Git history review | Scanned 372 distributable files and 1,335 blobs reachable from the fetched GitHub branches and tags. No operator-specific paths, wallet files, private keys, or known-format credentials were detected. Email-like matches were image filenames, package coordinates, or synthetic identifiers. The existing non-relay commit address was a placeholder. |
 
 The package contains a locally signed debug APK for Android and an unsigned release AAB. These checks covered the rebuilt Windows and Android clients. The nested archive and source scans checked for identifiable patterns and release files with sensitive extensions.
+
+## Connection layout refinements, 2026-12-02
+
+The source revision for `dist/Cairn-Wallet-0.8.8-Layout` is `9423ec265220f37e2a6252107d11bd2c4951e009`. The desktop and Android connection indicators share a center column. Android network filters use the existing 6 dp control gutter. The selected summary uses a lighter tint and its expanded actions use the regular surface. The desktop dialog requests 345 px of content width, down from 430 px. Its QR and close actions share a row.
+
+- Desktop formatting and strict Clippy passed. The release suite reported 28 passed with four opt-in checks skipped. Visual fixtures at 455, 1040, and 1080 px confirmed header alignment, readable fingerprints, and room for the open QR in both themes. Captures are in `cairn-layout-screenshots` in the execution workspace.
+- Android built the live APK, preview APK, and unsigned AAB offline. All 11 JVM tests and release lint passed. The verified APK installed in place on the connected phone under its existing signature. The installed checksum and app launch both passed. The physical-device check covered installation and startup.
+- The Windows wallet passed its disposable-profile launch and shutdown checks. The packaged node retained its ports and certificate fingerprint across isolated restarts on each chain. The desktop and Start menu shortcuts point to the new package. All 739 package entries passed checksum verification.
+- The publication tree and release package passed the scoped path and credential scans. All 454 APK entries and 461 AAB entries were checked after decompression.
