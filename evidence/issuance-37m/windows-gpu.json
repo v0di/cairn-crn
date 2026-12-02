@@ -1,0 +1,18 @@
+[
+  {
+    "device": "NVIDIA GeForce MX110",
+    "backend": "Dx12",
+    "startupAndScanPassed": true,
+    "hashes": 524288,
+    "elapsedMs": 2811,
+    "failure": null
+  },
+  {
+    "device": "Intel(R) UHD Graphics 620",
+    "backend": "Dx12",
+    "startupAndScanPassed": true,
+    "hashes": 524288,
+    "elapsedMs": 6370,
+    "failure": null
+  }
+]

@@ -1,0 +1,7 @@
+{
+  "guestPassed": true,
+  "testedArchiveSha256": "8496b52457c32584c2cd5ca753c78d5c8b6c761a5ade8fad51ba79e8c5667507",
+  "suites": null,
+  "diskFullTested": true,
+  "console": "var\\vm-e7aa3169\\serial.log"
+}

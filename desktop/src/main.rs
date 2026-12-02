@@ -2128,8 +2128,8 @@ mod tests {
             let ctx = egui::Context::default();
             theme::install_fonts(&ctx);
             let mut app = test_app();
-            let maximum = "37000000.00";
-            app.balance = json!({"spendable": "3700000000000000", "confirmed": "3700000000000000"});
+            let near_cap = "36999999.99999999";
+            app.balance = json!({"spendable": "3699999999999999", "confirmed": "3699999999999999"});
             app.address = wallet::address(Network::named("regtest").unwrap(), [42; 32]).unwrap();
             let _ = frame(&ctx, &mut app, width);
             let output = frame(&ctx, &mut app, width);
@@ -2154,7 +2154,7 @@ mod tests {
                 "Your wallet",
                 "Regtest",
                 "Spendable balance",
-                maximum,
+                near_cap,
                 "CRN",
             ] {
                 assert!(visible_text(name).is_some(), "{name} clipped at {width}");

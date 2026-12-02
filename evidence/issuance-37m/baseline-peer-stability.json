@@ -1,0 +1,36 @@
+{
+  "seconds": 121.79,
+  "mutuallyConfiguredPeers": 2,
+  "mixedBinaries": false,
+  "connectionSamples": 34,
+  "samplesWithoutBothPeers": 0,
+  "firstConnectMs": 3241.0,
+  "restartConnectMs": 2019.0,
+  "shutdownObserved": true,
+  "resources": [
+    {
+      "cpuMs": 218.75,
+      "privateBytes": 2580480,
+      "handles": 228
+    },
+    {
+      "cpuMs": 1015.625,
+      "privateBytes": 2465792,
+      "handles": 228
+    }
+  ],
+  "diskBytes": 147458.0,
+  "sessionLog": [
+    "{\"event\":\"peer-established\",\"outbound\":true,\"session\":0}",
+    "{\"durationMs\":86,\"event\":\"peer-session-ended\",\"outbound\":false,\"reason\":\"duplicate-peer\"}",
+    "{\"durationMs\":125672,\"event\":\"peer-session-ended\",\"outbound\":true,\"reason\":\"shutdown\"}",
+    "{\"event\":\"peer-established\",\"outbound\":true,\"session\":0}",
+    "{\"durationMs\":2611,\"event\":\"peer-session-ended\",\"outbound\":true,\"reason\":\"peer-closed\"}",
+    "{\"event\":\"peer-established\",\"outbound\":false,\"session\":0}",
+    "{\"durationMs\":191,\"event\":\"peer-session-ended\",\"outbound\":true,\"reason\":\"duplicate-peer\"}",
+    "{\"durationMs\":125478,\"event\":\"peer-session-ended\",\"outbound\":false,\"reason\":\"peer-closed\"}",
+    "{\"durationMs\":2031,\"event\":\"peer-dial-failed\",\"reason\":\"wallet-operation-failed\"}",
+    "{\"event\":\"peer-established\",\"outbound\":false,\"session\":1}",
+    "{\"durationMs\":2514,\"event\":\"peer-session-ended\",\"outbound\":false,\"reason\":\"shutdown\"}"
+  ]
+}

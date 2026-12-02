@@ -1,0 +1,17 @@
+[
+  {
+    "Network": "regtest",
+    "WalletPortReused": true,
+    "CertificateFingerprintPreserved": true
+  },
+  {
+    "Network": "testnet",
+    "WalletPortReused": true,
+    "CertificateFingerprintPreserved": true
+  },
+  {
+    "Network": "mainnet",
+    "WalletPortReused": true,
+    "CertificateFingerprintPreserved": true
+  }
+]

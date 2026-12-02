@@ -1,0 +1,29 @@
+[
+  {
+    "Network": "mainnet",
+    "NetworkId": 6,
+    "LegacyDatabaseRejected": true,
+    "LegacyWalletRejected": true,
+    "LegacyArchiveRejected": true,
+    "ReplacementReplayed": true,
+    "LegacyDataStillReadable": true
+  },
+  {
+    "Network": "testnet",
+    "NetworkId": 7,
+    "LegacyDatabaseRejected": true,
+    "LegacyWalletRejected": true,
+    "LegacyArchiveRejected": true,
+    "ReplacementReplayed": true,
+    "LegacyDataStillReadable": true
+  },
+  {
+    "Network": "regtest",
+    "NetworkId": 8,
+    "LegacyDatabaseRejected": true,
+    "LegacyWalletRejected": true,
+    "LegacyArchiveRejected": true,
+    "ReplacementReplayed": true,
+    "LegacyDataStillReadable": true
+  }
+]

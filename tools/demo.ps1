@@ -1,5 +1,5 @@
 param(
-    [string]$Exe = 'dist/Cairn-Wallet-0.7.0/Windows/cairn-rust.exe',
+    [string]$Exe = 'target/release/cairn-rust.exe',
     [ValidateRange(2,8)][int]$Nodes = 2,
     [ValidateRange(1,32)][int]$TransferRounds = 1
 )
