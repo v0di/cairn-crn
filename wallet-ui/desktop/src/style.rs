@@ -191,6 +191,14 @@ pub fn panel(ui: &mut Ui, theme: Theme, fill: Color32, padding: i8, body: impl F
         });
 }
 
+pub fn control_row<R>(ui: &mut Ui, body: impl FnOnce(&mut Ui) -> R) -> egui::InnerResponse<R> {
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing = vec2(8., 6.);
+        ui.horizontal_wrapped(body)
+    })
+    .inner
+}
+
 pub fn split<T>(
     ui: &mut Ui,
     state: &mut T,
@@ -280,6 +288,37 @@ pub fn card(ui: &mut Ui, theme: Theme, padding: i8, add: impl FnOnce(&mut Ui)) {
         });
 }
 
+#[cfg(test)]
+#[test]
+fn adjacent_controls_keep_a_subtle_gutter() {
+    let ctx = egui::Context::default();
+    fonts(&ctx);
+    let _ = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                vec2(500., 360.),
+            )),
+            ..Default::default()
+        },
+        |ui| {
+            let theme = Theme::new(false);
+            theme.apply(ui);
+            let (first, second) = control_row(ui, |ui| {
+                let all = action(ui, theme, "All", None, true, vec2(80., 33.));
+                let sent = action(ui, theme, "Sent", None, false, vec2(80., 33.));
+                (all.rect, sent.rect)
+            })
+            .inner;
+            let gap = second.left() - first.right();
+            assert!(
+                (7.9..=8.1).contains(&gap),
+                "unexpected adjacent-control gap {gap}"
+            );
+        },
+    );
+}
+
 #[derive(Clone, Copy)]
 pub enum Icon {
     Dashboard,
@@ -287,6 +326,10 @@ pub enum Icon {
     Wallet,
     Network,
     NetworkOff,
+    Lightning,
+    LightningOff,
+    Download,
+    Upload,
     Cpu,
     Gpu,
     Folder,
@@ -299,7 +342,10 @@ pub enum Icon {
     EyeOff,
     Lock,
     LockOpen,
+    Backup,
+    Trash,
     Copy,
+    Pencil,
     Plus,
 }
 
@@ -312,6 +358,10 @@ impl Icon {
             Self::Wallet => '\u{e68a}',
             Self::Network => '\u{edde}',
             Self::NetworkOff => '\u{eddc}', // network-slash
+            Self::Lightning => '\u{e2de}',
+            Self::LightningOff => '\u{e2e0}', // lightning-slash
+            Self::Download => '\u{e20a}',
+            Self::Upload => '\u{e4be}',
             Self::Cpu => '\u{e610}',
             Self::Gpu => '\u{e612}',      // graphics-card
             Self::Folder => '\u{e256}',   // folder-open
@@ -324,7 +374,10 @@ impl Icon {
             Self::EyeOff => '\u{e224}',   // eye-slash
             Self::Lock => '\u{e308}',     // lock-simple
             Self::LockOpen => '\u{e30a}', // lock-simple-open
+            Self::Backup => '\u{e010}',   // tray-arrow-down
+            Self::Trash => '\u{e4a6}',
             Self::Copy => '\u{e1ca}',
+            Self::Pencil => '\u{e3b4}',
 
             Self::Plus => '\u{e3d4}',
         }
@@ -345,6 +398,43 @@ pub fn icon(p: &egui::Painter, center: Pos2, extent: f32, glyph: Icon, color: Co
     let offset = galley.mesh_bounds.center().to_vec2();
     p.galley(center - offset, galley, color);
 }
+pub(super) fn copy_value(ui: &mut Ui, theme: Theme, value: &str, description: &str) -> bool {
+    ui.horizontal(|ui| {
+        let font = FontId::monospace(13.);
+        let text_size = ui
+            .painter()
+            .layout_no_wrap(value.to_owned(), font, theme.ink)
+            .size();
+        let width = text_size.x.min((ui.available_width() - 32.).max(26.));
+        let label = ui.add_sized(
+            vec2(width, 0.),
+            egui::Label::new(RichText::new(value).size(13.).monospace())
+                .selectable(true)
+                .wrap(),
+        );
+        let (slot, response) = ui.allocate_exact_size(vec2(24., 25.), egui::Sense::click());
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, description));
+        let color = if response.hovered() || response.has_focus() {
+            theme.teal
+        } else {
+            theme.quiet
+        };
+        let first_line = label.rect.top() + text_size.y / 2.;
+        let center = Pos2::new(
+            slot.center().x,
+            first_line.clamp(slot.top() + 6., slot.bottom() - 6.),
+        );
+        icon(ui.painter(), center, 13., Icon::Copy, color);
+        if response.on_hover_text(description).clicked() {
+            ui.ctx().copy_text(value.to_owned());
+            true
+        } else {
+            false
+        }
+    })
+    .inner
+}
+
 pub fn action(
     ui: &mut Ui,
     theme: Theme,
@@ -438,7 +528,7 @@ pub fn dialog<T>(
         } else {
             95
         }))
-        .area(egui::Modal::default_area(id).default_size(vec2(width + 48., height + 48.)))
+        .area(egui::Modal::default_area(id).default_size(vec2(width + 40., height + 40.)))
         .frame(
             egui::Frame::new()
                 .fill(theme.paper)
@@ -450,7 +540,7 @@ pub fn dialog<T>(
                     spread: 0,
                     color: Color32::from_black_alpha(76),
                 })
-                .inner_margin(23),
+                .inner_margin(19),
         )
         .show(ctx, |ui| {
             theme.apply(ui);
@@ -584,6 +674,8 @@ mod icon_tests {
             Icon::Wallet,
             Icon::Network,
             Icon::NetworkOff,
+            Icon::Lightning,
+            Icon::LightningOff,
             Icon::Cpu,
             Icon::Gpu,
             Icon::Folder,
@@ -596,8 +688,12 @@ mod icon_tests {
             Icon::EyeOff,
             Icon::Lock,
             Icon::LockOpen,
+            Icon::Backup,
+            Icon::Trash,
             Icon::Copy,
             Icon::Plus,
+            Icon::Download,
+            Icon::Upload,
         ];
         let ctx = egui::Context::default();
         fonts(&ctx);

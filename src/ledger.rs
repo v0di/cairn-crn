@@ -186,6 +186,7 @@ pub(crate) fn validate_transaction(
     tx: &Tx<'_>,
     height: u32,
     state: &dyn Snapshot,
+    spent: impl FnMut(Coin),
 ) -> Result<u64> {
     require(!state.contains_tx(&tx_id(tx.raw))?, "duplicate-tx")?;
     check_tx(
@@ -198,7 +199,7 @@ pub(crate) fn validate_transaction(
         tx,
         height,
         false,
-        |_| {},
+        spent,
     )
 }
 

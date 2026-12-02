@@ -3,6 +3,7 @@ package org.cairn.wallet;
 import android.app.Activity;
 import android.os.Bundle;
 import android.widget.EditText;
+import android.widget.LinearLayout;
 import java.util.List;
 
 /** Visual data is compiled only into the isolated preview application ID. */
@@ -27,9 +28,29 @@ public final class FixtureActivity extends Activity {
             @Override public void action(String operation){}
             @Override public void unlock(EditText entry){entry.setText("");}
             @Override public boolean walletOpen(){return !locked;}
+            @Override public void mount(WalletPane.Screen page,WalletPane pane,LinearLayout body){
+                if(page==WalletPane.Screen.ACTIVITY)
+                    ink.add(body,Controls.activityFilters(ink,0,index->{}),0);
+                if(page!=WalletPane.Screen.NETWORK)return;
+                pane.connection(false);
+                ink.add(body,ink.sectionTitle("Saved nodes",20),14);
+                for(int i=1;i<=12;i++){
+                    String name=i==1?"Harbor Test Node":"Branch Test Node "+i;
+                    String status=i==1?"connected":i==2?"unreachable":"untested";
+                    var card=SavedNodeCard.create(ink,name,"node"+i+".example.test:39491",status,i==1,false,
+                        expanded->{},()->{
+                            pane.notice("Testing connection…",WalletPane.NoticeTone.PROGRESS);
+                            body.postDelayed(()->pane.notice(
+                                "Connection test failed. The node did not respond. Check its address and wallet port, then try again.",
+                                WalletPane.NoticeTone.ERROR),650);
+                        },()->{},()->{},()->{});
+                    ink.add(body,card,6);
+                }
+            }
         },false,false,width);
         var page="review".equals(screen)?WalletPane.Screen.REVIEW:
-            "activity".equals(screen)?WalletPane.Screen.ACTIVITY:WalletPane.Screen.HOME;
+            "activity".equals(screen)?WalletPane.Screen.ACTIVITY:
+            "network".equals(screen)?WalletPane.Screen.NETWORK:WalletPane.Screen.HOME;
         setContentView(pane.build(page));
         if(locked||"password".equals(screen)){
             var prompt=new WalletDialog(this,ink,locked?(unlock?"Unlock wallet":"Wallet locked"):"Export encrypted backup",

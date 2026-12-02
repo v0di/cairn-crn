@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
 };
@@ -191,6 +191,34 @@ fn encode_delta(delta: &Delta) -> Vec<u8> {
         data.extend(history_value(row));
     }
     data
+}
+
+fn fees_from_undo(undo: &[u8], expected: Id) -> RunResult<BTreeMap<u16, (Id, u64)>> {
+    if undo.len() > 6 * MAX_BLOCK || hash(b"storage-undo", &[undo]) != expected {
+        return Err("corrupt-fee-history".into());
+    }
+    let mut positions = BTreeMap::<u16, (Id, i128)>::new();
+    for row in decode_delta(undo)?
+        .activity
+        .into_iter()
+        .filter(|row| row.position != 0)
+    {
+        let (id, net) = positions.entry(row.position).or_insert((row.id, 0));
+        if *id != row.id {
+            return Err("corrupt-fee-history".into());
+        }
+        *net += i128::from(row.debit) - i128::from(row.credit);
+    }
+    positions
+        .into_iter()
+        .map(|(position, (id, net))| {
+            let fee = u64::try_from(net)?;
+            if fee > crate::consensus::MAX_MONEY {
+                return Err("corrupt-fee-history".into());
+            }
+            Ok((position, (id, fee)))
+        })
+        .collect()
 }
 
 fn take<'a>(data: &mut &'a [u8], count: usize) -> crate::Result<&'a [u8]> {
@@ -854,6 +882,95 @@ impl Store {
         ancestors(&read.open_table(HEADERS)?, tip)
     }
 
+    pub(crate) fn recent_fee_floors(&self, tip: Id) -> RunResult<Vec<u64>> {
+        let read = self.db.begin_read()?;
+        if tip_id(&read.open_table(META)?)? != tip {
+            return Err("tip-changed-retry".into());
+        }
+        let headers = read.open_table(HEADERS)?;
+        let active = read.open_table(ACTIVE)?;
+        let bodies = read.open_table(BODIES)?;
+        let deltas = read.open_table(DELTAS)?;
+        let height = entry(&headers, &tip)?.ok_or("corrupt-tip")?.header.height;
+        let mut floors = Vec::new();
+        for row in active.range(height.saturating_sub(11)..=height)? {
+            let (_, id) = row?;
+            let id = id_from(id.value())?;
+            let Some(raw) = bodies.get(id.as_slice())? else {
+                continue;
+            };
+            let block = Block::decode(raw.value())?;
+            if raw.value().len() < MAX_BLOCK / 2 && block.txs.len() < 512 {
+                continue;
+            }
+            let record = entry(&headers, &id)?.ok_or("corrupt-active")?;
+            let undo = deltas.get(id.as_slice())?.ok_or("corrupt-undo-missing")?;
+            if hash(b"storage-body", &[raw.value()]) != record.body_hash {
+                return Err("corrupt-fee-history".into());
+            }
+            let totals = fees_from_undo(undo.value(), record.undo_hash)?;
+            let rows = block
+                .txs
+                .iter()
+                .enumerate()
+                .skip(1)
+                .map(|(position, tx)| {
+                    let (id, fee) = totals
+                        .get(&(position as u16))
+                        .ok_or("corrupt-fee-history")?;
+                    if *id != tx_id(tx.raw) {
+                        return Err("corrupt-fee-history".into());
+                    }
+                    Ok((*fee, tx.raw.len()))
+                })
+                .collect::<RunResult<Vec<_>>>()?;
+            if let Some(floor) = crate::fees::historical_floor(&crate::fees::samples(rows)) {
+                floors.push(floor);
+            }
+        }
+        Ok(floors)
+    }
+
+    pub fn block_fees(&self, id: Id) -> RunResult<Value> {
+        let read = self.db.begin_read()?;
+        let headers = read.open_table(HEADERS)?;
+        let record = entry(&headers, &id)?.ok_or("unknown-block")?;
+        let deltas = read.open_table(DELTAS)?;
+        let undo = deltas.get(id.as_slice())?.ok_or("corrupt-undo-missing")?;
+        let fees = fees_from_undo(undo.value(), record.undo_hash)?;
+        let bodies = read.open_table(BODIES)?;
+        let body = bodies.get(id.as_slice())?;
+        let decoded = if let Some(raw) = &body {
+            if hash(b"storage-body", &[raw.value()]) != record.body_hash {
+                return Err("corrupt-fee-history".into());
+            }
+            Some(Block::decode(raw.value())?)
+        } else {
+            None
+        };
+        let mut total = 0u64;
+        let mut rows = Vec::with_capacity(fees.len());
+        for (position, (transaction, fee)) in fees {
+            total = total.checked_add(fee).ok_or("fee-overflow")?;
+            let bytes = decoded
+                .as_ref()
+                .and_then(|block| block.txs.get(usize::from(position)))
+                .map(|tx| tx.raw.len());
+            rows.push(
+                json!({"txid":hex::encode(transaction),"fee":fee.to_string(),"bytes":bytes,
+                "feeRate":bytes.map(|size| crate::fees::effective_rate(fee, size).to_string())}),
+            );
+        }
+        let active = read.open_table(ACTIVE)?;
+        let selected = active
+            .get(record.header.height)?
+            .is_some_and(|row| row.value() == id);
+        Ok(
+            json!({"block":hex::encode(id),"height":record.header.height,"selected":selected,
+            "fees":total.to_string(),"transactions":rows,"unit":crate::fees::RATE_UNIT}),
+        )
+    }
+
     pub fn locator(&self, cursor: Option<Id>) -> RunResult<Vec<Id>> {
         let read = self.db.begin_read()?;
         let tip = tip_id(&read.open_table(META)?)?;
@@ -910,6 +1027,10 @@ impl Store {
     }
 
     pub fn validate_pending(&self, tx: &Tx<'_>) -> RunResult<u64> {
+        Ok(self.pending_accounting(tx)?.0)
+    }
+
+    pub(crate) fn pending_accounting(&self, tx: &Tx<'_>) -> RunResult<(u64, BTreeMap<Id, u64>)> {
         let read = self.db.begin_read()?;
         let tip = tip_id(&read.open_table(META)?)?;
         let height = entry(&read.open_table(HEADERS)?, &tip)?
@@ -918,7 +1039,8 @@ impl Store {
             .height;
         let coins = read.open_table(COINS)?;
         let ids = read.open_table(IDS)?;
-        Ok(validate_transaction(
+        let mut spending = BTreeMap::new();
+        let fee = validate_transaction(
             self.net,
             tx,
             height.checked_add(1).ok_or("height-limit")?,
@@ -926,7 +1048,9 @@ impl Store {
                 coins: &coins,
                 ids: &ids,
             },
-        )?)
+            |coin| *spending.entry(coin.output.owner).or_default() += coin.output.amount,
+        )?;
+        Ok((fee, spending))
     }
 
     pub fn confirmed(&self, tx: &Id) -> RunResult<Option<Id>> {
@@ -1055,9 +1179,14 @@ impl Store {
                 .checked_sub(row_height)
                 .and_then(|age| age.checked_add(1))
                 .ok_or("corrupt-history-height")?;
+            let status = if position == 0 && confirmations < self.net.maturity {
+                "immature"
+            } else {
+                "confirmed"
+            };
             messages.push(json!({
                 "txid": hex::encode(id), "height": row_height, "time": timestamp, "position": position, "confirmations": confirmations,
-                "coinbase": position == 0, "received": credit.to_string(), "spent": debit.to_string(),
+                "coinbase": position == 0, "status":status, "received": credit.to_string(), "spent": debit.to_string(),
                 "net": (i128::from(credit) - i128::from(debit)).to_string()
             }));
             last = Some(hex::encode(&key[32..]));

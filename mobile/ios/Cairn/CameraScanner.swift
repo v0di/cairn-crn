@@ -4,7 +4,6 @@ import UIKit
 
 enum ScanPurpose: String, Identifiable {
     case address
-    case pairing
     var id: String { rawValue }
 }
 

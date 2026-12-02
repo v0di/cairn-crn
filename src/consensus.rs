@@ -76,6 +76,10 @@ impl Network {
         }
     }
 
+    pub fn block_interval_seconds(self) -> u64 {
+        self.interval as u64
+    }
+
     pub fn address_prefix(self) -> &'static str {
         match self.id {
             4 => "crn5",

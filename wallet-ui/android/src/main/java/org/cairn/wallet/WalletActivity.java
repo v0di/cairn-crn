@@ -43,6 +43,14 @@ import org.json.JSONObject;
 
 public final class WalletActivity extends AppCompatActivity implements WalletPane.Input {
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
+    private final ExecutorService walletWatcher=Executors.newSingleThreadExecutor();
+    // The observer's Rust session is used only on walletWatcher.
+    private RustBridge watchBridge;
+    private long watchBridgeVersion=-1;
+    private boolean watchPending,walletEventDirty;
+    private long walletEventVersion=-1;
+    private String walletRevision;
+    private final Runnable watchWalletJob=this::watchWallet;
     private final Handler cycle=new Handler(Looper.getMainLooper());
     private final Controls controls=new Controls(this);
     private RustBridge core;
@@ -56,6 +64,11 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
     private ActivityResultLauncher<String> saveWallet, cameraAccess, localNetworkAccess;
     private byte[] pendingBackup;
     private String feedback="";
+    private WalletPane.NoticeTone feedbackTone=WalletPane.NoticeTone.SUCCESS;
+    private final Runnable clearFeedbackJob=this::clearFeedback;
+    private boolean testingNode;
+    private String renderedNetwork="";
+    private WalletPane.Screen renderedPage;
     private long refreshedAt;
     private long fileContext=-1;
     private ImagePick imagePick;
@@ -64,18 +77,39 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
 
     private long localNetworkScope;
 
-    private record ImagePick(long scope,boolean pairing,boolean needsUnlock) {}
+    private record ImagePick(long scope,boolean needsUnlock) {}
 
     JSONObject profile=new JSONObject(),node=new JSONObject(),view=new JSONObject(),review=new JSONObject();
-    JSONObject outcome=new JSONObject(),inspected=new JSONObject(),selected=new JSONObject();
+    JSONObject outcome=new JSONObject(),selected=new JSONObject();
     WalletPane.Screen screen=HOME;
     private WalletPane.Screen unlockBackground=HOME;
     private WalletPane.Screen setupReturn=HOME;
-    String network="testnet",problem="",setupMode="",walletName="",imported="",nodeName="",invitation="";
+    private String setupNetwork="";
+    private String setupNode="";
+    String network="testnet",problem="",setupMode="",walletName="",imported="",nodeName="",nodeAddress="",nodeFingerprint="";
+    String scannedNodeNetwork="";
+    boolean nodeTrustReview;
     String recipient="",amount="",scanned="",query="";
-    boolean busy,hidden,loadingProfile,storageFailed,pairingScan;
+    String feePriority="standard",feeRate="";
+    private JSONObject feePreview=new JSONObject();
+    private String feePreviewKey="";
+    private boolean feePreviewBusy;
+    private android.widget.TextView feeCaption;
+    private static final List<String> FEE_OPTIONS=List.of("economy","standard","priority","custom");
+    private final ArrayList<LinearLayout> feeButtons=new ArrayList<>();
+    private WalletDialog feePicker;
+    private final Runnable feePreviewJob=this::fetchFees;
+    boolean sendMaximum;
+    boolean busy,hidden,loadingProfile,storageFailed;
     int historyMode;
-    private int activityScroll;
+    private WalletPane.ActivityPosition activityScroll=new WalletPane.ActivityPosition(0,0);
+    private JSONObject parsedHistory;
+    private List<WalletPane.Entry> parsedActivity=List.of();
+    private boolean pagedHistory,loadingOlder,olderFailed;
+    private long nextStatus;
+    private final Runnable activitySearchJob=this::applyActivitySearch;
+    private String appliedQuery="";
+
 
     @Override protected void onCreate(Bundle state){
         String appearance=theme();
@@ -88,7 +122,10 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
         saveWallet=registerForActivityResult(new ActivityResultContracts.CreateDocument("application/octet-stream"),this::writeBackup);
         imageFile=registerForActivityResult(new ActivityResultContracts.OpenDocument(),this::readImage);
         cameraAccess=registerForActivityResult(new ActivityResultContracts.RequestPermission(),granted->{
-            if(screen==SCANNER){if(!granted)problem="Allow camera access in Settings, open a QR image, or paste the code.";render();}
+            if(screen==SCANNER||screen==SCAN_NODE){
+                if(!granted)problem=screen==SCAN_NODE?"Allow camera access in Settings or enter the node address manually.":"Allow camera access in Settings, open a QR image, or paste the address.";
+                render();
+            }
         });
         localNetworkAccess=registerForActivityResult(new ActivityResultContracts.RequestPermission(),granted->{
             Runnable retry=localNetworkRetry;
@@ -97,6 +134,7 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
             if(granted){
                 if(retry!=null){if(foreground)retry.run();else localNetworkResume=retry;}
             }
+            else if(screen==NETWORK)showFeedback(message("android-local-permission"),WalletPane.NoticeTone.ERROR);
             else{problem=message("android-local-permission");render();}
         });
         getOnBackPressedDispatcher().addCallback(this,new OnBackPressedCallback(true){
@@ -117,14 +155,20 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
         if(resume!=null&&!stale(localNetworkScope))resume.run();
         requestStatus(false);
         cycle.removeCallbacks(refreshTimer);cycle.postDelayed(refreshTimer,7000);
+        scheduleWalletWatch(0);
+        cycle.removeCallbacks(walletScanTimer);cycle.postDelayed(walletScanTimer,350);
     }
 
     private final Runnable refreshTimer=new Runnable(){
-        @Override public void run(){if(!foreground)return;if(screen==HOME||screen==ACTIVITY||screen==NETWORK)requestStatus(false);cycle.postDelayed(this,7000);}
+        @Override public void run(){if(!foreground)return;if(screen==RESULT)refreshPayment();else requestStatus(false);cycle.postDelayed(this,7000);}
     };
 
     @Override protected void onStop(){
-        super.onStop();foreground=false;cycle.removeCallbacks(refreshTimer);closeDialog();stopCamera();
+        super.onStop();foreground=false;cycle.removeCallbacks(refreshTimer);cycle.removeCallbacks(walletScanTimer);
+        cycle.removeCallbacks(watchWalletJob);
+        cycle.removeCallbacks(activitySearchJob);cycle.removeCallbacks(feePreviewJob);
+        clearFeedback();closeDialog();stopCamera();
+        if(screen==LOCKED){screen=unlockBackground;render();}
         if(profile.optBoolean("hasWallet")&&(nativeUnlocked || !isLocked()))lock();
     }
 
@@ -133,6 +177,7 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
         if(pendingBackup!=null)Arrays.fill(pendingBackup,(byte)0);
         super.onDestroy();
         worker.execute(()->{if(core!=null)core.close();});worker.shutdown();
+        walletWatcher.execute(this::closeWatchBridge);walletWatcher.shutdown();
     }
 
     static JSONObject command(String operation,Object... fields){
@@ -152,32 +197,66 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
         return bytes;
     }
 
-    void openNetwork(String next){openNetwork(next,false);}
+    void openNetwork(String next){openNetwork(next,"");}
 
-    private void openNetwork(String next,boolean paired) {
+    private void openNetwork(String next,String selectedNode) {
+        String previousNetwork=network;
         WalletPane.Screen destination=switch(screen){
             case ACTIVITY,WALLETS,NETWORK,SETTINGS->screen;
-            case PAIR_NODE->NETWORK;
+            case CONNECT_NODE,SCAN_NODE->NETWORK;
             default->HOME;
         };
         long scope=++version;
-        closeDialog();stopCamera();wipePrivate();
-        profile=new JSONObject();node=new JSONObject();network=next;screen=destination;
-        nativeUnlocked=false;storageFailed=false;loadingProfile=true;busy=true;problem="";
+        closeDialog();stopCamera();
+        storageFailed=false;loadingProfile=true;requestingRefresh=false;busy=true;problem="";
         render();
         worker.execute(()->{
+            RustBridge candidate=null;
             try{
-                if(core!=null)core.close();
-                core=new RustBridge(getNoBackupFilesDir().getAbsolutePath(),next);
-                JSONObject loaded=core.request(command("workspace"),new byte[0]);
+                candidate=new RustBridge(getNoBackupFilesDir().getAbsolutePath(),next);
+                JSONObject current=candidate.request(command("workspace"),new byte[0]);
+                if(!selectedNode.isEmpty()){
+                    boolean exists=false;
+                    var saved=current.optJSONArray("nodes");
+                    if(saved!=null)for(int i=0;i<saved.length();i++){
+                        var row=saved.optJSONObject(i);
+                        if(row!=null&&selectedNode.equals(row.optString("id"))){exists=true;break;}
+                    }
+                    if(!exists)throw new IllegalStateException("node-selection");
+                }
+                boolean needsWallet=requiresNetworkWallet(previousNetwork,next,current.optBoolean("hasWallet"));
+                JSONObject loaded=selectedNode.isEmpty()||needsWallet?current:
+                    candidate.request(command("use-node","id",selectedNode),new byte[0]);
+                RustBridge ready=candidate;
+                runOnUiThread(()->{
+                    if(stale(scope)){ready.close();return;}
+                    if(requiresNetworkWallet(network,next,loaded.optBoolean("hasWallet"))){
+                        ready.close();busy=false;loadingProfile=false;
+                        offerNetworkWallet(next);
+                        setupNode=selectedNode;
+                        render();
+                        return;
+                    }
+                    worker.execute(()->{
+                        if(core!=null)core.close();
+                        core=ready;
+                    });
+                    network=next;node=new JSONObject();
+                    getPreferences(MODE_PRIVATE).edit().putString("network",next).apply();
+                    busy=false;loadingProfile=false;adopt(loaded,destination);
+                    if(!selectedNode.isEmpty())confirm("Wallet endpoint selected");
+                });
+            }catch(Exception error){
+                if(candidate!=null)candidate.close();
                 runOnUiThread(()->{
                     if(stale(scope))return;
-                    busy=false;loadingProfile=false;adopt(loaded,destination);
-                    if(paired)confirm("Node paired");
+                    loadingProfile=false;storageFailed=profile.length()==0;
+                    failure(error);
                 });
-            }catch(Exception error){runOnUiThread(()->{if(!stale(scope)){loadingProfile=false;storageFailed=true;failure(error);}});}
+            }
         });
     }
+
 
     private boolean stale(long scope){return scope!=version||isFinishing()||isDestroyed();}
 
@@ -195,6 +274,8 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
                 JSONObject value;
                 if(current){
                     if(core==null)throw new IllegalStateException("workspace-unavailable");
+                    if("select-wallet".equals(action.optString("op")))
+                        core.request(command("lock"),new byte[0]);
                     value=core.request(action,password);
                 }else{
                     try(var candidate=new RustBridge(getNoBackupFilesDir().getAbsolutePath(),target)){
@@ -252,14 +333,73 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
     }
 
     private void renderStatus(){
-        boolean keepPosition=pane!=null&&(screen==HOME||screen==NETWORK||screen==ACTIVITY);
+        boolean keepPosition=pane!=null&&screen==HOME;
         int position=keepPosition?pane.scrollPosition():0;
         render();
         if(keepPosition)pane.restoreScrollPosition(position);
     }
 
-    void requestStatus(boolean reconnect){
-        if(busy||requestingRefresh||loadingProfile||storageFailed||!foreground)return;
+    private void scheduleWalletWatch(long delay){
+        cycle.removeCallbacks(watchWalletJob);
+        if(foreground&&!isDestroyed())cycle.postDelayed(watchWalletJob,delay);
+    }
+
+    private void closeWatchBridge(){
+        if(watchBridge!=null){watchBridge.close();watchBridge=null;}
+        watchBridgeVersion=-1;
+    }
+
+    private void watchWallet(){
+        if(watchPending||!foreground||isDestroyed())return;
+        if(!walletOpen()||(screen!=HOME&&screen!=ACTIVITY)||!node.optString("state").equals("connected")){
+            scheduleWalletWatch(1000);
+            return;
+        }
+        long scope=version;
+        if(walletEventVersion!=scope){
+            walletEventVersion=scope;walletRevision=null;walletEventDirty=false;
+        }
+        String known=walletRevision,target=network;
+        watchPending=true;
+        walletWatcher.execute(()->{
+            String revision=null,problem=null;
+            try{
+                if(watchBridge==null||watchBridgeVersion!=scope){
+                    closeWatchBridge();
+                    watchBridge=new RustBridge(getNoBackupFilesDir().getAbsolutePath(),target);
+                    watchBridgeVersion=scope;
+                }
+                var request=command("wallet-change","known",known==null?JSONObject.NULL:known);
+                revision=watchBridge.request(request,new byte[0]).getString("revision");
+            }catch(Exception error){
+                problem=error.getMessage();
+                closeWatchBridge();
+            }
+            String next=revision,reason=problem;
+            runOnUiThread(()->{
+                watchPending=false;
+                if(!foreground||isDestroyed())return;
+                if(stale(scope)){scheduleWalletWatch(0);return;}
+                if(next==null){
+                    walletRevision=null;
+                    scheduleWalletWatch("phone-method".equals(reason)||"rpc-method".equals(reason)?60000:3000);
+                    return;
+                }
+                if(!next.equals(walletRevision)){
+                    walletRevision=next;
+                    walletEventDirty=true;
+                    requestStatus(false,true);
+                }
+                scheduleWalletWatch(200);
+            });
+        });
+    }
+
+    void requestStatus(boolean reconnect){requestStatus(reconnect,false);}
+
+    private void requestStatus(boolean reconnect,boolean eventOnly){
+        if(busy||requestingRefresh||loadingOlder||loadingProfile||storageFailed||!foreground)return;
+        if(!reconnect&&profile.isNull("endpoint"))return;
         if(needsLocalNetworkPermission()&&localEndpoint(profile.optString("endpoint"))){
             if(reconnect)allowLocalNetwork(()->requestStatus(true));
             else if(!node.optString("problem").equals("android-local-permission")){
@@ -269,42 +409,122 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
             return;
         }
         long scope=version;
-        boolean walletOpen=!isLocked()&&profile.optBoolean("hasWallet");
+        boolean walletOpen=walletOpen()&&(screen==HOME||screen==ACTIVITY)
+            &&(reconnect||!refreshed||walletEventVersion!=scope||walletRevision==null||walletEventDirty);
+        if(eventOnly&&!walletOpen)return;
+        if(walletOpen)walletEventDirty=false;
+        if(!eventOnly)nextStatus=android.os.SystemClock.elapsedRealtime()+4000;
         requestingRefresh=true;
         worker.execute(()->{
             try{
-                JSONObject status=core.request(command(reconnect?"reconnect":"node-status"),new byte[0]);
+                JSONObject status=eventOnly?null:core.request(command(reconnect?"reconnect":"node-status"),new byte[0]);
                 JSONObject latestData=null;
-                if(walletOpen&&status.optString("state").equals("connected")){
+                if(walletOpen&&(status==null||status.optString("state").equals("connected"))){
                     try{latestData=core.request(command("wallet-view","history",true),new byte[0]);}
                     catch(Exception ignored){/* The authenticated node status is still available. */}
                 }
                 JSONObject data=latestData;
                 runOnUiThread(()->{
                     if(stale(scope))return;
+                    if(eventOnly){
+                        requestingRefresh=false;
+                        if(data!=null){
+                            applyWalletView(data);
+                            if(!busy&&screen==HOME)renderStatus();
+                            else if(!busy&&screen==ACTIVITY&&pane!=null)pane.updateHistory(activityEntries(true));
+                        }else{
+                            walletRevision=null;
+                            scheduleWalletWatch(3000);
+                        }
+                        if(walletEventDirty)requestStatus(false,true);
+                        return;
+                    }
                     if(status.optString("state").equals("disconnected")){
                         if(!status.has("chain")&&node.has("chain"))put(status,"chain",node.opt("chain"));
                         if(status.optLong("lastContact")==0&&node.optLong("lastContact")!=0)
                             put(status,"lastContact",node.optLong("lastContact"));
                     }
-                    String state=reportedNodeState(node.optString("state"),status.optString("state"),status.optString("problem"),reconnect);
+                    String oldState=node.optString("state");
+                    String state=reportedNodeState(oldState,status.optString("state"),status.optString("problem"),reconnect);
+                    boolean changed=!oldState.equals(state)||!node.optString("chain").equals(status.optString("chain"));
                     put(status,"state",state);
                     requestingRefresh=false;node=status;
-                    if(data!=null){
-                        JSONObject latest=data.optJSONObject("history"),prior=view.optJSONObject("history");
-                        if(!showingSnapshot&&latest!=null&&prior!=null&&latest.optString("tip").equals(prior.optString("tip"))&&
-                            latest.optJSONArray("entries")!=null&&prior.optJSONArray("entries")!=null&&prior.optJSONArray("entries").length()>latest.optJSONArray("entries").length())put(data,"history",prior);
-                        view=data;refreshed=true;showingSnapshot=false;refreshedAt=System.currentTimeMillis();
+                    if(data!=null)applyWalletView(data);
+                    if(pane!=null){
+                        pane.updateConnection(connectionLabel(state));
+                        pane.updateTransfers(node);
                     }
-                    if(!busy&&(screen==HOME||screen==NETWORK||screen==ACTIVITY&&!(getCurrentFocus() instanceof EditText)))renderStatus();
+                    if(walletOpen&&data==null)walletRevision=null;
+                    if(!busy&&(screen==NETWORK||screen==HOME&&(data!=null||changed)))renderStatus();
+                    else if(!busy&&screen==ACTIVITY&&pane!=null&&data!=null)pane.updateHistory(activityEntries(true));
+                    if(walletEventDirty)requestStatus(false,true);
                 });
             }catch(Exception error){runOnUiThread(()->{
                 if(stale(scope))return;
-                requestingRefresh=false;put(node,"state","disconnected");
-                if(!busy&&(screen==HOME||screen==ACTIVITY||screen==NETWORK))renderStatus();
+                requestingRefresh=false;
+                if(eventOnly){walletRevision=null;scheduleWalletWatch(3000);return;}
+                boolean changed=!node.optString("state").equals("disconnected");
+                put(node,"state","disconnected");
+                if(pane!=null){
+                    pane.updateConnection(connectionLabel("disconnected"));
+                    pane.updateTransfers(node);
+                }
+                if(changed&&!busy&&(screen==HOME||screen==NETWORK))renderStatus();
+                else if(!busy&&screen==ACTIVITY&&pane!=null)pane.updateHistory(activityEntries(true));
             });}
         });
     }
+
+    private void applyWalletView(JSONObject data){
+        applyActivityRefresh(data);
+        view=data;refreshed=true;showingSnapshot=false;refreshedAt=System.currentTimeMillis();
+    }
+
+    @Override public boolean pendingSupported(){
+        var history=view.optJSONObject("history");
+        return history==null||history.optBoolean("pendingSupported",true);
+    }
+
+    private void applyActivityRefresh(JSONObject data){
+        var latest=data.optJSONObject("history");
+        var prior=view.optJSONObject("history");
+        if(latest==null||prior==null||showingSnapshot||
+            !latest.optString("tip").equals(prior.optString("tip"))){
+            pagedHistory=false;olderFailed=false;
+            return;
+        }
+        if(pagedHistory){
+            var head=latest.optJSONArray("entries");
+            var old=prior.optJSONArray("entries");
+            if(head==null||old==null)return;
+            var rows=new org.json.JSONArray();
+            boolean samePending=true;
+            for(int i=0;i<head.length();i++){
+                var row=head.optJSONObject(i);
+                if(row!=null&&row.optLong("confirmations")==0){
+                    var previous=old.optJSONObject(rows.length());
+                    samePending&=previous!=null&&previous.toString().equals(row.toString());
+                    rows.put(row);
+                }
+            }
+            var nextOld=old.optJSONObject(rows.length());
+            if(samePending&&(nextOld==null||nextOld.optLong("confirmations")>0)&&
+                latest.optBoolean("pendingSupported",true)==prior.optBoolean("pendingSupported",true)){
+                put(data,"history",prior);
+                return;
+            }
+            for(int i=0;i<old.length();i++){
+                var row=old.optJSONObject(i);
+                if(row!=null&&row.optLong("confirmations")>0)rows.put(row);
+            }
+            var combined=command("history","tip",prior.opt("tip"),"cursor",prior.opt("cursor"),
+                "entries",rows,"pendingSupported",latest.optBoolean("pendingSupported",true));
+            combined.remove("op");
+            latest=combined;
+        }
+        put(data,"history",latest.toString().equals(prior.toString())?prior:latest);
+    }
+
 
     @Override public boolean hasWallet(){return profile.optBoolean("hasWallet");}
     @Override public boolean walletOpen(){return hasWallet()&&!isLocked();}
@@ -326,15 +546,24 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
 
     private void clearSetup(){
         setupMode="";imported="";walletName="";fileContext=-1;
+        setupNetwork="";
+        setupNode="";
     }
 
     private void wipePrivate(){
         historyMode=0;
+        appliedQuery="";cycle.removeCallbacks(activitySearchJob);
+
         view=new JSONObject();review=new JSONObject();outcome=new JSONObject();selected=new JSONObject();
-        inspected=new JSONObject();invitation="";scanned="";recipient="";amount="";query="";
+        clearNodeForm();scanned="";recipient="";amount="";query="";
+        feePriority="standard";feeRate="";sendMaximum=false;
+        feePreview=new JSONObject();feePreviewKey="";feeCaption=null;
+        cycle.removeCallbacks(feePreviewJob);
         imagePick=null;recipientAfterUnlock="";localNetworkRetry=null;localNetworkResume=null;
-        activityScroll=0;
-        clearSetup();feedback="";refreshed=false;showingSnapshot=false;requestingRefresh=false;
+        activityScroll=new WalletPane.ActivityPosition(0,0);
+        parsedHistory=null;parsedActivity=List.of();
+        pagedHistory=false;loadingOlder=false;olderFailed=false;nextStatus=0;
+        clearSetup();clearFeedback();refreshed=false;showingSnapshot=false;requestingRefresh=false;
     }
 
     void lockFromMenu(){
@@ -346,10 +575,10 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
         if(!profile.optBoolean("hasWallet"))return;
         closeDialog();stopCamera();++version;
         profile.remove("address");profile.remove("uncertain");put(profile,"locked",true);
-        wipePrivate();busy=false;nativeUnlocked=false;problem="";
+        wipePrivate();busy=false;loadingProfile=false;nativeUnlocked=false;problem="";
         screen=switch(screen){
             case HOME,ACTIVITY,WALLETS,NETWORK,SETTINGS,LOCKED->screen;
-            case SCANNER->pairingScan?NETWORK:LOCKED;
+            case SCANNER->LOCKED;
             default->HOME;
         };
         render();
@@ -360,6 +589,7 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
         if(busy)return;
         problem="";
         next=walletDestination(next,hasWallet(),isLocked());
+        if(screen==NETWORK&&next!=NETWORK&&feedbackTone==WalletPane.NoticeTone.PROGRESS)clearFeedback();
         if(next==LOCKED){
             if(screen!=LOCKED)unlockBackground=switch(screen){
                 case HOME,ACTIVITY,WALLETS,NETWORK,SETTINGS->screen;
@@ -371,12 +601,16 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
             return;
         }
         if(screen==SETUP&&next!=SETUP)clearSetup();
+        if(screen==ACTIVITY&&next!=ACTIVITY){
+            cycle.removeCallbacks(activitySearchJob);
+            appliedQuery=query;
+        }
         if((next==HOME||next==ACTIVITY||next==WALLETS||next==NETWORK||next==SETTINGS)&&next!=screen){
-            invitation="";inspected=new JSONObject();
+            clearNodeForm();
             if(screen==REVIEW||screen==AUTHORIZE){
                 final var destination=next;
                 review=new JSONObject();
-                call(ignored->{screen=destination;if(screen==HOME||screen==NETWORK)requestStatus(false);},"cancel");
+                call(ignored->{screen=destination;if(screen==HOME||screen==NETWORK||screen==ACTIVITY)requestStatus(false);},"cancel");
                 return;
             }
         }
@@ -390,42 +624,88 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
                 review=new JSONObject();call(ignored->{screen=SEND;},"cancel");return;
             }
         }
-        if(screen==ACTIVITY&&next!=ACTIVITY&&pane!=null)activityScroll=pane.scrollPosition();
+        if(next==ACTIVITY&&next==screen)return;
+        if(screen==ACTIVITY&&pane!=null)activityScroll=pane.activityPosition();
         screen=next;render();
-        if(next==ACTIVITY&&pane!=null)pane.restoreScrollPosition(activityScroll);
-        if(next==NETWORK||next==HOME)requestStatus(false);
+        if(next==ACTIVITY&&pane!=null)pane.restoreActivity(activityScroll);
+        if(next==NETWORK||(next==HOME||next==ACTIVITY)&&
+            (android.os.SystemClock.elapsedRealtime()>=nextStatus||walletOpen()&&!historyAvailable()))requestStatus(false);
+    }
+
+    static WalletPane.Screen backDestination(WalletPane.Screen from,
+                                                  WalletPane.Screen setupOrigin,WalletPane.Screen unlockOrigin){
+        return switch(from){
+            case REVIEW->SEND;
+            case AUTHORIZE->REVIEW;
+            case TRANSACTION->ACTIVITY;
+            case SCANNER->SEND;
+            case SCAN_NODE->CONNECT_NODE;
+            case CONNECT_NODE->NETWORK;
+            case SETUP->setupOrigin;
+            case LOCKED->unlockOrigin;
+            default->HOME;
+        };
     }
 
     private void back(){
-        switch(screen){
-            case REVIEW->navigate(SEND);case AUTHORIZE->navigate(REVIEW);case TRANSACTION->navigate(ACTIVITY);
-            case SCANNER->navigate(pairingScan?NETWORK:SEND);case PAIR_NODE->navigate(NETWORK);
-            case SETUP->cancelSetup();default->navigate(HOME);
+        if(busy)return;
+        if(screen==SETUP&&!setupMode.isEmpty()&&!setupNetwork.isEmpty()){
+            setupMode="";walletName="";imported="";fileContext=-1;problem="";render();
+            return;
         }
+        navigate(backDestination(screen,setupReturn,unlockBackground));
+    }
+
+    String setupNetworkTitle(){return networkTitle(setupNetwork.isEmpty()?network:setupNetwork);}
+    boolean awaitingNetworkWallet(){return !setupNetwork.isEmpty()&&setupMode.isEmpty();}
+
+    static boolean requiresNetworkWallet(String current,String target,boolean hasWallet){
+        return !current.equals(target)&&!hasWallet;
+    }
+
+    private void offerNetworkWallet(String target){
+        if(screen!=SETUP)setupReturn=screen;
+        clearSetup();
+        setupNetwork=target;screen=SETUP;
+    }
+
+    private void requestNetwork(String target){
+        workOnNetwork(target,command("workspace"),new byte[0],candidate->{
+            if(requiresNetworkWallet(network,target,candidate.optBoolean("hasWallet"))){
+                offerNetworkWallet(target);
+            }else openNetwork(target);
+        });
     }
 
     void setup(String operation){
         if(busy||storageFailed)return;
         if(screen!=SETUP)setupReturn=screen;
-        clearSetup();
+        if(screen!=SETUP)clearSetup();
         setupMode=operation;screen=SETUP;problem="";render();
     }
 
-    void cancelSetup(){navigate(setupReturn);}
+
     void finishSetup(EditText password){
         if(busy)return;
         if(walletName.trim().isEmpty()){problem="Enter a wallet name.";render();return;}
         if(setupMode.equals("restore-wallet")&&imported.isEmpty()){problem="Choose an encrypted wallet file.";render();return;}
         String op=setupMode;
         JSONObject request=op.equals("restore-wallet")?command(op,"name",walletName.trim(),"envelope",imported):command(op,"name",walletName.trim());
-        work(request,takeSecret(password),next->{adopt(next,HOME);confirm(op.equals("restore-wallet")?"Wallet restored":"Wallet created");});
+        String target=setupNetwork;
+        if(target.isEmpty()){
+            work(request,takeSecret(password),next->{adopt(next,HOME);confirm(op.equals("restore-wallet")?"Wallet restored":"Wallet created");});
+        }else{
+            String selected=setupNode;
+            workOnNetwork(target,request,takeSecret(password),next->openNetwork(target,selected));
+        }
     }
 
     void chooseBackup(){
         if(nativeUnlocked){
-            String savedName=walletName;
+            String savedName=walletName,target=setupNetwork,selected=setupNode;
             lock();
-            setupMode="restore-wallet";walletName=savedName;screen=SETUP;render();
+            setupMode="restore-wallet";walletName=savedName;setupNetwork=target;setupNode=selected;
+            screen=SETUP;render();
         }
         fileContext=version;chooseWallet.launch(new String[]{"application/octet-stream","*/*"});
     }
@@ -461,6 +741,8 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
             return;
         }
         ++version;wipePrivate();profile.remove("address");put(profile,"locked",true);
+        // Selection serializes a native lock followed by the switch.
+        nativeUnlocked=false;
         call(next->adopt(next,HOME),"select-wallet","id",id);
     }
 
@@ -477,7 +759,14 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
             String name=field.getText().toString().trim();
             if(name.isEmpty()){field.setError("Enter a name.");return;}
             closeDialog();
-            if(!stale(scope))call(next->{profile=next;confirm("Name saved");},wallet?"rename-wallet":"rename-node","id",row.optString("id"),"name",name);
+            if(!stale(scope)){
+                String target=wallet?network:row.optString("network",network);
+                var request=command(wallet?"rename-wallet":"rename-node","id",row.optString("id"),"name",name);
+                workOnNetwork(target,request,new byte[0],next->{
+                    if(target.equals(network)){profile=next;confirm("Name saved");}
+                    else refreshNodeCatalog("Name saved");
+                });
+            }
         };
         field.setOnEditorActionListener((view,id,event)->{if(id!=EditorInfo.IME_ACTION_DONE)return false;save.run();return true;});
         prompt.action("Save",true,save);
@@ -485,12 +774,136 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
         showDialog(prompt,field);
     }
 
-    void removeWallet(JSONObject row){
-        askPassword("Remove "+row.optString("name"),"The encrypted wallet file stays on this device. Keep its backup and password.",password->
-            work(command("remove-wallet","id",row.optString("id")),password,next->{adopt(next,WALLETS);confirm("Wallet removed from list");}));
+    private boolean scanningWallets;
+    private final Runnable walletScanTimer=new Runnable(){
+        @Override public void run(){
+            if(!foreground)return;
+            refreshWalletCatalog();
+            cycle.postDelayed(this,3000);
+        }
+    };
+
+    private void refreshWalletCatalog(){
+        if(busy||scanningWallets||storageFailed||profile.optString("network").isEmpty())return;
+        scanningWallets=true;
+        long scope=version;
+        worker.execute(()->{
+            JSONObject next=null;
+            try{if(core!=null)next=core.request(command("workspace"),new byte[0]);}
+            catch(Exception ignored){/* Keep the current profile until the next scan. */}
+            JSONObject result=next;
+            runOnUiThread(()->{
+                scanningWallets=false;
+                if(result!=null&&!stale(scope)&&foreground&&!busy)applyWalletCatalog(result);
+            });
+        });
     }
 
-    private void askPassword(String title,String description,Consumer<byte[]> authorized){
+    private void applyWalletCatalog(JSONObject next){
+        boolean changed=!profile.optString("walletId").equals(next.optString("walletId"))
+            || (nativeUnlocked&&next.optBoolean("locked",true));
+        boolean listingChanged=!profile.optString("wallets").equals(next.optString("wallets"))
+            || !profile.optString("walletDirectoryIssue").equals(next.optString("walletDirectoryIssue"))
+            || !profile.optString("walletDirectory").equals(next.optString("walletDirectory"));
+        if(changed){
+            ++version;
+            closeDialog();
+            adopt(next,screen);
+        }else{
+            profile=next;
+            if(listingChanged&&pickerOpen){closeDialog();walletPicker();}
+            else if(listingChanged&&(screen==WALLETS||screen==SETTINGS))render();
+        }
+    }
+
+    private String directoryNetwork="";
+    private JSONObject directoryProfile=new JSONObject();
+
+    String directoryTarget(){
+        return directoryNetwork.isEmpty()?network:directoryNetwork;
+    }
+
+    JSONObject directoryInfo(){
+        String target=directoryTarget();
+        if(target.equals(network))return profile;
+        return target.equals(directoryProfile.optString("network"))?directoryProfile:new JSONObject();
+    }
+
+    void chooseDirectoryNetwork(){
+        choice("Directory network",List.of("Mainnet","Testnet","Regtest"),index->{
+            directoryNetwork=new String[]{"mainnet","testnet","regtest"}[index];
+            if(directoryNetwork.equals(network))render();
+            else workOnNetwork(directoryNetwork,command("workspace"),new byte[0],this::applyDirectoryReply);
+        });
+    }
+
+    private void applyDirectoryReply(JSONObject next){
+        if(network.equals(next.optString("network"))){
+            applyWalletCatalog(next);
+        }else{
+            directoryProfile=command("directory","network",next.optString("network"),
+                "walletDirectory",next.optString("walletDirectory"),
+                "walletDirectoryIssue",next.optString("walletDirectoryIssue"));
+        }
+    }
+
+    private void saveDirectory(String target,JSONObject request){
+        workOnNetwork(target,request,new byte[0],next->{
+            applyDirectoryReply(next);
+            confirm("Wallet directory saved");
+        });
+    }
+
+    void chooseWalletDirectory(){
+        if(busy)return;
+        String target=directoryTarget();
+        var prompt=new WalletDialog(this,ink,"Wallet directory","Choose a folder Cairn can read and write. Android restricts access to other apps’ folders.");
+        var field=ink.field("Folder path","Absolute Android folder path",InputType.TYPE_CLASS_TEXT);
+        field.setSingleLine(true);
+        field.setText(directoryInfo().optString("walletDirectory",""));
+        ink.add(prompt.content,field,8);
+        prompt.action("Save directory",true,()->{
+            String path=field.getText().toString().trim();
+            if(path.isEmpty()||!path.startsWith("/")){field.setError("Enter an absolute folder path.");return;}
+            closeDialog();
+            saveDirectory(target,command("wallet-directory","path",path));
+        });
+        prompt.action("Use default",false,()->{
+            closeDialog();
+            saveDirectory(target,command("default-wallet-directory"));
+        });
+        prompt.action("Use app folder on shared storage",false,()->{
+            closeDialog();
+            long scope=version;
+            worker.execute(()->{
+                String path=null;
+                try{
+                    var directory=getExternalFilesDir("wallets");
+                    if(directory!=null)path=directory.getAbsolutePath();
+                }catch(SecurityException ignored){/* This storage may not be available. */}
+                String selectedPath=path;
+                runOnUiThread(()->{
+                    if(stale(scope)||!foreground||busy)return;
+                    if(selectedPath==null)showFeedback(message("wallet-directory-unreadable"),WalletPane.NoticeTone.ERROR);
+                    else saveDirectory(target,command("wallet-directory","path",selectedPath));
+                });
+            });
+        });
+        prompt.action("Cancel",false,this::closeDialog);
+        showDialog(prompt,null);
+    }
+
+    void removeWallet(JSONObject row){
+        askPassword("Delete "+row.optString("name")+"?",
+            row.optString("address")+"\n\nThis permanently deletes the wallet file. Without a valid backup you may permanently lose access to its funds. Create a backup first.",true,password->
+            work(command("remove-wallet","id",row.optString("id"),"address",row.optString("address"),"fileRef",row.optString("fileRef")),password,next->{
+                if(!profile.optString("walletId").equals(next.optString("walletId"))||next.optBoolean("locked"))adopt(next,WALLETS);
+                else profile=next;
+                confirm("Wallet file deleted");
+            }));
+    }
+
+    private void askPassword(String title,String description,boolean destructive,Consumer<byte[]> authorized){
         if(busy)return;
         var prompt=new WalletDialog(this,ink,title,description);
         var input=ink.password(prompt.content,"Wallet password",true);
@@ -505,8 +918,8 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
             closeDialog();
             authorized.accept(secret);
         };
-        input.setOnEditorActionListener((view,id,event)->{if(id!=EditorInfo.IME_ACTION_GO)return false;submit.run();return true;});
-        prompt.action("Continue",true,submit);
+        input.setOnEditorActionListener((view,id,event)->{if(id!=EditorInfo.IME_ACTION_GO)return false;if(!destructive)submit.run();return true;});
+        prompt.action(destructive?"Delete wallet file":"Continue",!destructive,submit);
         prompt.action("Cancel",false,this::closeDialog);
         showDialog(prompt,input);
     }
@@ -545,7 +958,9 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
         prompt.window.setOnDismissListener(ignored->{
             if(field!=null)field.getText().clear();
             if(dialog==prompt){
+                pickerOpen=false;
                 dialog=null;
+                if(prompt==feePicker){feePicker=null;feeButtons.clear();}
                 prompt.clearBackdrop();
                 if(prompt.unlockStatus!=null&&screen==LOCKED){
                     screen=unlockBackground;
@@ -558,14 +973,16 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
 
     private void closeDialog(){
         if(dialog==null)return;
+        pickerOpen=false;
         WalletDialog current=dialog;
         dialog=null;
+        if(current==feePicker){feePicker=null;feeButtons.clear();}
         current.clearBackdrop();
         current.window.dismiss();
         if(current.unlockStatus!=null&&screen==LOCKED)screen=unlockBackground;
     }
 
-    private void choice(String title,List<String> names,IntConsumer selected){
+    void choice(String title,List<String> names,IntConsumer selected){
         if(busy)return;
         var prompt=new WalletDialog(this,ink,title,"");
         long scope=version;
@@ -580,9 +997,9 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
         showDialog(prompt,null);
     }
 
-    void backup(){
-        askPassword("Export encrypted backup","You will need this password to restore the backup.",password->
-            work(command("backup"),password,next->{
+    void backup(JSONObject row){
+        askPassword("Export encrypted backup","You will need this password to restore the backup.",false,password->
+            work(command("backup","id",row.optString("id")),password,next->{
                 if(pendingBackup!=null)Arrays.fill(pendingBackup,(byte)0);
                 pendingBackup=android.util.Base64.decode(next.optString("envelope"),android.util.Base64.DEFAULT);
                 saveWallet.launch("cairn-backup.wallet");
@@ -612,53 +1029,97 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
             allowLocalNetwork(()->nodeAction(operation,row));
             return;
         }
-        call(next->{
-            if(operation.equals("test-node"))confirm("Saved node verified");
-            else{adoptNode(next);}
-        },operation,"id",row.optString("id"));
+        String id=row.optString("id"),target=row.optString("network",network);
+        if(operation.equals("test-node"))testNode(id,target);
+        else if(target.equals(network))call(this::adoptNode,operation,"id",id);
+        else if(operation.equals("use-node")){
+            if(!busy)openNetwork(target,id);
+        }else workOnNetwork(target,command(operation,"id",id),new byte[0],next->refreshNodeCatalog("Node removed"));
     }
 
-    private void reviewNode(String code){
-        if(busy)return;
-        inspected=new JSONObject();nodeName="";
-        if(code.length()>2400){
-            invitation="";screen=PAIR_NODE;problem=message("phone-invitation-size");render();return;
-        }
-        invitation=code.trim();
-        screen=PAIR_NODE;
-        call(next->{inspected=next;},"preview-invitation","invitation",invitation);
+    private void refreshNodeCatalog(String feedback){
+        call(next->{profile=next;confirm(feedback);},"workspace");
     }
 
-    void pastePairing(){
-        if(busy)return;
-        var clip=getSystemService(ClipboardManager.class).getPrimaryClip();
-        if(clip==null||clip.getItemCount()==0||clip.getItemAt(0).getText()==null){
-            problem="Copy a pairing invitation from Cairn, then tap Paste invitation.";render();return;
-        }
-        reviewNode(clip.getItemAt(0).getText().toString());
-    }
-
-    void pairNode(){
-        if(busy||invitation.isEmpty()||!inspected.has("fingerprint"))return;
-        if(needsLocalNetworkPermission()&&localEndpoint(inspected.optString("address"))){
-            allowLocalNetwork(this::pairNode);
-            return;
-        }
-        String name=nodeName.trim().isEmpty()?"Paired node":nodeName.trim();
-        String target=inspected.optString("network");
-        var request=command("pair-node","name",name,"invitation",invitation);
-        workOnNetwork(target,request,new byte[0],next->{
-            if(target.equals(network)){
-                adoptNode(next);confirm("Node paired");
-            }else{
-                getPreferences(MODE_PRIVATE).edit().putString("network",target).apply();
-                openNetwork(target,true);
+    private void testNode(String id,String target){
+        if(screen!=NETWORK||busy||testingNode)return;
+        testingNode=true;
+        long scope=version;
+        showFeedback("Testing connection…",WalletPane.NoticeTone.PROGRESS);
+        boolean current=target.equals(network);
+        worker.execute(()->{
+            try{
+                var request=command("test-node","id",id);
+                if(current){
+                    if(core==null)throw new IllegalStateException("workspace-unavailable");
+                    core.request(request,new byte[0]);
+                }else try(var candidate=new RustBridge(getNoBackupFilesDir().getAbsolutePath(),target)){
+                    candidate.request(request,new byte[0]);
+                }
+                runOnUiThread(()->finishNodeTest(scope,id,target,null));
+            }catch(Exception error){
+                runOnUiThread(()->finishNodeTest(scope,id,target,error));
             }
         });
     }
 
+    private void finishNodeTest(long scope,String id,String target,Exception error){
+        testingNode=false;
+        if(stale(scope)||screen!=NETWORK)return;
+        controls.nodeTested(target,id,error==null);
+        renderStatus();
+        if(error==null)confirm("Node connection verified");
+        else showFeedback("Connection test failed. "+message(error.getMessage()),WalletPane.NoticeTone.ERROR);
+    }
+
+    void showNodeForm(){
+        if(busy)return;
+        clearNodeForm();
+        navigate(CONNECT_NODE);
+    }
+
+    private void clearNodeForm(){
+        nodeName="";nodeAddress="";nodeFingerprint="";scannedNodeNetwork="";nodeTrustReview=false;
+    }
+
+    void clearNodeScan(){clearNodeForm();problem="";render();}
+
+    void connectNode(){
+        if(busy||screen!=CONNECT_NODE)return;
+        if(!scannedNodeNetwork.isEmpty()&&!scannedNodeNetwork.equals(network))return;
+        String address=nodeAddress.trim();
+        if(address.isEmpty()){problem="Enter a node hostname or IP and port.";render();return;}
+        if(needsLocalNetworkPermission()&&localEndpoint(address)){
+            allowLocalNetwork(this::connectNode);
+            return;
+        }
+        String name=nodeName.trim().isEmpty()?"Wallet endpoint":nodeName.trim();
+        String fingerprint=nodeFingerprint.trim();
+        if(nodeTrustReview){
+            var prompt=new WalletDialog(this,ink,"Update trust for this node?",
+                "Confirm these details with the node operator before replacing the saved trust.");
+            ink.add(prompt.content,ink.identifier(address),6);
+            ink.add(prompt.content,ink.identifier(fingerprint.isEmpty()?"Public certificate trust":fingerprint),6);
+            long scope=version;
+            prompt.action("Verify and connect",true,()->{
+                closeDialog();
+                if(!stale(scope)&&screen==CONNECT_NODE)submitNode("replace-node-trust",name,address,fingerprint);
+            });
+            prompt.action("Cancel",false,this::closeDialog);
+            showDialog(prompt,null);
+        }else submitNode("connect-node",name,address,fingerprint);
+    }
+
+    private void submitNode(String operation,String name,String address,String fingerprint){
+        nodeTrustReview=false;
+        call(next->{clearNodeForm();adoptNode(next);confirm("Node connected");},
+            operation,"name",name,"address",address,"fingerprint",fingerprint);
+    }
+
     private void adoptNode(JSONObject next){
-        ++version;wipePrivate();profile=next;node=new JSONObject();screen=NETWORK;
+        ++version;wipePrivate();profile=next;node=next.optJSONObject("verifiedNode");
+        if(node==null)node=new JSONObject();
+        profile.remove("verifiedNode");screen=NETWORK;
         requestStatus(false);
     }
 
@@ -687,13 +1148,18 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
         return !lower.contains(".")||lower.endsWith(".local")||lower.endsWith(".lan");
     }
 
-    void startScan(boolean nodeMode){
+    void startScan(){
         if(busy)return;
-        if(!nodeMode&&!walletOpen()){navigate(hasWallet()?LOCKED:HOME);return;}
-        pairingScan=nodeMode;scanned="";navigate(SCANNER);
+        if(!walletOpen()){navigate(hasWallet()?LOCKED:HOME);return;}
+        scanned="";navigate(SCANNER);
         if(checkSelfPermission(Manifest.permission.CAMERA)!=PackageManager.PERMISSION_GRANTED)askCamera();
     }
-    @Override public boolean pairingScanner(){return pairingScan;}
+
+    void startNodeScan(){
+        if(busy||screen!=CONNECT_NODE)return;
+        navigate(SCAN_NODE);
+        if(checkSelfPermission(Manifest.permission.CAMERA)!=PackageManager.PERMISSION_GRANTED)askCamera();
+    }
 
     void openAppSettings(){
         startActivity(new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
@@ -703,11 +1169,9 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
     void askCamera(){cameraAccess.launch(Manifest.permission.CAMERA);}
     void chooseImage(){
         if(busy||screen!=SCANNER)return;
-        boolean pairing=pairingScan;
         boolean open=profile.optBoolean("hasWallet")&&!isLocked();
         if(open)lock();
-        if(pairing&&open){pairingScan=true;screen=SCANNER;render();}
-        imagePick=new ImagePick(version,pairing,open&&!pairing);
+        imagePick=new ImagePick(version,open);
         imageFile.launch(new String[]{"image/png","image/jpeg"});
     }
     private void readImage(Uri uri){
@@ -725,7 +1189,7 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
                     if(pick.needsUnlock()&&screen==LOCKED){
                         recipientAfterUnlock=found;
                         confirm("Address read. Unlock to continue.");
-                    }else if(screen==SCANNER&&pairingScan==pick.pairing())acceptCode(found);
+                    }else if(screen==SCANNER)acceptCode(found);
                 });
             }catch(Exception error){runOnUiThread(()->{if(!stale(pick.scope()))failure(error);});}
         });
@@ -736,27 +1200,166 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
         }
         camera=new QrReader();
         QrReader capture=camera;
-        capture.bind(this,this,preview,this::acceptCode,()->{if(capture.canTorch())torch.setVisibility(View.VISIBLE);},
+        capture.bind(this,this,preview,value->{if(capture==camera&&foreground)acceptCode(value);},
+            ()->{if(capture==camera&&capture.canTorch())torch.setVisibility(View.VISIBLE);},
             ()->{preview.setContentDescription("Camera is unavailable. Open a QR image or paste the code.");});
     }
     private void stopCamera(){if(camera!=null){camera.close();camera=null;}}
     void torch(){if(camera!=null)camera.toggleTorch();}
     void acceptCode(String value){
         if(busy||value.isBlank())return;
-        if(pairingScan)reviewNode(value);
-        else call(next->{recipient=next.optString("address");review=new JSONObject();screen=SEND;},"validate-address","address",value);
+        if(screen==SCAN_NODE){
+            call(details->{
+                nodeAddress=details.optString("address");
+                nodeFingerprint=details.optString("fingerprint");
+                scannedNodeNetwork=details.optString("network");
+                nodeTrustReview=false;
+                screen=CONNECT_NODE;
+            },"inspect-connection-code","code",value);
+        }else if(screen==SCANNER){
+            call(next->{recipient=next.optString("address");review=new JSONObject();screen=SEND;},"validate-address","address",value);
+        }
     }
+
+    private JSONObject feeDraft(){
+        return command("fee-preview","address",recipient.trim(),"amount",sendMaximum?"max":amount.trim(),"feeRate",feeRate.trim());
+    }
+
+    void bindFeeCaption(android.widget.TextView label){
+        feeCaption=label;
+        editFeeDraft();
+    }
+
+    void editFeeDraft(){
+        if(screen!=SEND||isLocked()||profile.isNull("endpoint"))return;
+        if(!feeDraft().toString().equals(feePreviewKey)){
+            feePreview=new JSONObject();feePreviewKey="";
+            cycle.removeCallbacks(feePreviewJob);
+            cycle.postDelayed(feePreviewJob,320);
+        }
+        showFeeCaption();
+    }
+
+    private void fetchFees(){
+        if(screen!=SEND||busy||!foreground||isLocked()||profile.isNull("endpoint"))return;
+        if(feePreviewBusy){cycle.postDelayed(feePreviewJob,320);return;}
+        JSONObject draft=feeDraft();
+        String key=draft.toString();
+        long scope=version;
+        feePreviewBusy=true;
+        worker.execute(()->{
+            JSONObject reply;
+            try{reply=core.request(draft,new byte[0]);}
+            catch(Exception error){reply=new JSONObject();put(reply,"error",true);}
+            JSONObject estimate=reply;
+            runOnUiThread(()->{
+                feePreviewBusy=false;
+                if(stale(scope)||screen!=SEND)return;
+                if(key.equals(feeDraft().toString())){
+                    feePreview=estimate;feePreviewKey=key;
+                    showFeeCaption();
+                }
+            });
+        });
+    }
+
+    private JSONObject feeOption(String name){
+        var options=feePreview.optJSONObject("options");
+        return options==null?null:options.optJSONObject(name);
+    }
+
+    private String feeAmount(JSONObject option){
+        return hidden?"•••••":WalletPane.money(option.optString("fee"))+" CRN";
+    }
+
+    private void showFeeCaption(){
+        if(feeCaption==null)return;
+        JSONObject option=feeOption(feePriority);
+        String label;
+        if(option!=null&&!option.isNull("fee")){
+            label=(option.optBoolean("example")?"Example fee (one input, two outputs) · ":"Estimated network fee · ")+feeAmount(option);
+        }else if(option!=null){
+            label="Estimate unavailable for this amount and fee rate.";
+        }else if(feePreview.optBoolean("error")){
+            label="Could not load a fee estimate.";
+        }else if(feePriority.equals("custom")&&feePreview.has("options")){
+            label="Enter a valid custom rate.";
+        }else{
+            label="Estimating network fees…";
+        }
+        if(option!=null&&!option.isNull("warning"))label+="\n"+option.optString("warning");
+        feeCaption.setText(label);
+        if(dialog==feePicker&&feePicker!=null){
+            for(int i=0;i<feeButtons.size();i++){
+                LinearLayout button=feeButtons.get(i);
+                String title=feeTitle(FEE_OPTIONS.get(i));
+                ((android.widget.TextView)button.getChildAt(0)).setText(title);
+                button.setContentDescription(title);
+            }
+        }
+    }
+
+    private String feeTitle(String priority){
+        var option=feeOption(priority);
+        String title=Character.toUpperCase(priority.charAt(0))+priority.substring(1);
+        return option==null||option.isNull("fee")?title:title+" · "+feeAmount(option);
+    }
+
+    void chooseFee(){
+        if(busy)return;
+        closeDialog();
+        var prompt=new WalletDialog(this,ink,"Choose network fee","Estimates update as you edit the payment. The final fee appears on review.");
+        feePicker=prompt;
+        for(String priority:FEE_OPTIONS){
+            var button=ink.button(feeTitle(priority),null,feePriority.equals(priority),()->{
+                feePriority=priority;
+                closeDialog();
+                render();
+            });
+            feeButtons.add(button);
+            ink.add(prompt.content,button,8);
+        }
+        prompt.action("Close",false,this::closeDialog);
+        showDialog(prompt,null);
+    }
+    @Override public JSONObject feeReview(){return review;}
 
     void prepare(){
         call(next->{
             JSONObject funding=next.optJSONObject("funding");
             if(funding!=null){problem=funding.isNull("singlePayment")?"The available outputs cannot cover the amount and fee.":"One transaction cannot use that many outputs. Try a smaller amount.";}
             else{review=next;screen=REVIEW;}
-        },"prepare","address",recipient.trim(),"amount",amount.trim());
+        },"prepare","address",recipient.trim(),"amount",sendMaximum?"max":amount.trim(),
+            "feePriority",feePriority,"feeRate",feeRate.trim());
     }
     void submitPayment(EditText password){
         if(busy||review.isNull("approval"))return;
-        work(command("send","approval",review.optString("approval")),takeSecret(password),next->{outcome=next;review=new JSONObject();screen=RESULT;requestStatus(false);});
+        work(command("send","approval",review.optString("approval")),takeSecret(password),next->{outcome=next;review=new JSONObject();screen=RESULT;refreshPayment();});
+    }
+    private boolean checkingPayment;
+    private void refreshPayment(){
+        String id=outcome.optString("txid");
+        if(id.isEmpty()||checkingPayment||busy||!foreground||isLocked())return;
+        long scope=version;
+        checkingPayment=true;
+        worker.execute(()->{
+            JSONObject next=null;
+            try{if(core!=null)next=core.request(command("payment-status","txid",id),new byte[0]);}
+            catch(Exception ignored){/* Retry while the result is visible. */}
+            JSONObject status=next;
+            runOnUiThread(()->{
+                checkingPayment=false;
+                if(stale(scope)||screen!=RESULT||!id.equals(outcome.optString("txid"))||status==null)return;
+                String state=status.optString("state");
+                long count=status.optLong("confirmations",0);
+                if(state.equals(outcome.optString("state"))&&count==outcome.optLong("confirmations",0))return;
+                put(outcome,"state",state);put(outcome,"confirmations",count);
+                if(state.equals("mempool")||state.startsWith("confirmed")||state.equals("replaced")){
+                    put(outcome,"uncertain",false);profile.remove("uncertain");
+                }
+                render();
+            });
+        });
     }
     void paymentStatus(boolean retry){
         String id=outcome.optString("txid");
@@ -767,11 +1370,106 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
         },retry?"rebroadcast":"payment-status","txid",id);
     }
 
-    void older(){
-        JSONObject history=view.optJSONObject("history");
-        if(history==null||history.isNull("cursor"))return;
-        call(next->put(view,"history",next),"history","cursor",history.optString("cursor"),"tip",history.optString("tip"));
+    @Override public boolean historyAvailable(){return view.optJSONObject("history")!=null;}
+    @Override public boolean moreHistory(){
+        var history=view.optJSONObject("history");
+        return history!=null&&!showingSnapshot&&node.optString("state").equals("connected")&&
+            !history.optString("cursor").isEmpty()&&!history.isNull("cursor");
     }
+    @Override public boolean loadingHistory(){return loadingOlder;}
+    @Override public boolean retryHistory(){return olderFailed;}
+    @Override public boolean historyFiltered(){return historyMode!=0||!appliedQuery.isBlank();}
+
+    private boolean pageShowsActivity(){return walletOpen()&&(screen==HOME||screen==ACTIVITY);}
+
+    private List<WalletPane.Entry> activityEntries(boolean filtered){
+        var history=view.optJSONObject("history");
+        if(history!=parsedHistory){
+            parsedHistory=history;
+            parsedActivity=WalletPane.parseActivity(history);
+        }
+        if(!filtered||!historyFiltered())return parsedActivity;
+        String search=appliedQuery.trim().toLowerCase(Locale.ROOT);
+        var matched=new ArrayList<WalletPane.Entry>();
+        for(var entry:parsedActivity){
+            if((historyMode==0||(historyMode==2)==entry.received())&&
+                (search.isEmpty()||entry.txid().contains(search)))matched.add(entry);
+        }
+        return matched;
+    }
+
+    void changeActivityQuery(String next){
+        query=next;
+        cycle.removeCallbacks(activitySearchJob);
+        cycle.postDelayed(activitySearchJob,160);
+    }
+
+    private void applyActivitySearch(){
+        appliedQuery=query;
+        if(screen==ACTIVITY&&pane!=null)pane.filterHistory(activityEntries(true));
+    }
+
+    void updateActivityFilter(){
+        cycle.removeCallbacks(activitySearchJob);
+        appliedQuery=query;
+        activityScroll=new WalletPane.ActivityPosition(0,0);
+        render();
+        if(pane!=null)pane.restoreActivity(activityScroll);
+    }
+
+    @Override public void loadHistory(){
+        if(screen!=ACTIVITY||!walletOpen()||busy||loadingOlder||!moreHistory())return;
+        var history=view.optJSONObject("history");
+        String cursor=history.optString("cursor"),tip=history.optString("tip");
+        long scope=version;
+        loadingOlder=true;olderFailed=false;
+        if(pane!=null)pane.updateHistory(activityEntries(true));
+        worker.execute(()->{
+            try{
+                var next=core.request(command("history","cursor",cursor,"tip",tip),new byte[0]);
+                runOnUiThread(()->{
+                    if(stale(scope))return;
+                    loadingOlder=false;
+                    var current=view.optJSONObject("history");
+                    if(current!=null&&ActivityPagination.samePosition(tip,cursor,current.optString("tip"),current.optString("cursor"))){
+                        if(ActivityPagination.advances(tip,cursor,next.optString("tip"),next.optString("cursor"))&&
+                            next.optJSONArray("entries")!=null){
+                            var rows=current.optJSONArray("entries");
+                            var page=next.optJSONArray("entries");
+                            if(rows!=null){
+                                var known=new java.util.HashSet<String>();
+                                for(int i=0;i<rows.length();i++){
+                                    var row=rows.optJSONObject(i);
+                                    if(row!=null)known.add(row.optString("txid"));
+                                }
+                                var added=new org.json.JSONArray();
+                                for(int i=0;i<page.length();i++){
+                                    var row=page.optJSONObject(i);
+                                    if(row!=null&&row.optLong("confirmations")>0&&known.add(row.optString("txid"))){
+                                        rows.put(row);added.put(row);
+                                    }
+                                }
+                                put(current,"cursor",next.opt("cursor"));pagedHistory=true;
+                                if(parsedHistory==current){
+                                    var expanded=new ArrayList<>(parsedActivity);
+                                    expanded.addAll(WalletPane.parseActivityRows(added));
+                                    parsedActivity=List.copyOf(expanded);
+                                }
+                            }
+                        }else olderFailed=true;
+                    }
+                    if(screen==ACTIVITY&&pane!=null)pane.updateHistory(activityEntries(true));
+                });
+            }catch(Exception error){runOnUiThread(()->{
+                if(stale(scope))return;
+                loadingOlder=false;olderFailed=true;
+                if(screen==ACTIVITY&&pane!=null)pane.updateHistory(activityEntries(true));
+                if("tip-changed-retry".equals(error.getMessage()))requestStatus(false);
+            });}
+        });
+    }
+
+
     private void showTransaction(String id){
         var history=view.optJSONObject("history");
         var rows=history==null?null:history.optJSONArray("entries");
@@ -787,14 +1485,28 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
     }
 
     void confirm(String message){
+        showFeedback(message,WalletPane.NoticeTone.SUCCESS);
+    }
+
+    private void showFeedback(String message,WalletPane.NoticeTone tone){
         if(isFinishing()||isDestroyed())return;
+        cycle.removeCallbacks(clearFeedbackJob);
         feedback=message;
-        if(pane!=null)pane.notice(message);
-        cycle.postDelayed(()->{if(feedback.equals(message)){feedback="";if(pane!=null)pane.clearNotice();}},2600);
+        feedbackTone=tone;
+        if(pane!=null)pane.notice(message,tone);
+        if(tone!=WalletPane.NoticeTone.PROGRESS)
+            cycle.postDelayed(clearFeedbackJob,tone==WalletPane.NoticeTone.ERROR?8000:3000);
+    }
+
+    private void clearFeedback(){
+        cycle.removeCallbacks(clearFeedbackJob);
+        feedback="";
+        if(pane!=null)pane.clearNotice();
     }
 
     private void failure(Exception error){
         busy=false;nativeUnlocked=profile.optBoolean("hasWallet")&&!isLocked();
+        if(screen==CONNECT_NODE)nodeTrustReview="node-trust-confirmation".equals(error.getMessage());
         problem=message(error.getMessage());
         if(dialog!=null&&dialog.unlockStatus!=null){
             dialog.unlockStatus.setText(problem);
@@ -803,29 +1515,44 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
             return;
         }
         render();
+        showFeedback(problem,WalletPane.NoticeTone.ERROR);
     }
 
     static String message(String reason){
         return switch(reason==null?"":reason){
             case "password-length-12-to-1024"->"Use a password between 12 and 1,024 bytes.";
             case "wallet-authentication-failed"->"That password didn’t unlock this wallet.";
-            case "wallet-file-missing"->"Choose the wallet’s encrypted file or restore a backup.";
+            case "wallet-file-missing"->"Put the encrypted wallet in your wallet directory or restore a backup.";
+            case "wallet-directory-path"->"Choose an absolute wallet directory.";
+            case "wallet-directory-unreadable"->"Cairn couldn’t read the wallet directory. Check access or choose another folder.";
+            case "wallet-directory-unwritable"->"Cairn couldn’t write to the wallet directory. Check permissions or choose another folder.";
+            case "wallet-already-listed"->"A wallet with this address is already in your wallet directory.";
+            case "wallet-directory-limit"->"The wallet directory is too large. Choose a folder with fewer files.";
+            case "wallet-file-changed"->"The wallet file changed. Reopen Choose wallet and confirm the current entry.";
+            case "wallet-delete-duplicate"->"More than one copy of this wallet is in the folder. Move backups to another folder before deleting.";
+            case "wallet-delete-filesystem"->"Cairn couldn’t delete the wallet file. Check folder permissions and close apps using it.";
+            case "wallet-delete-recovery-required"->"A deletion was interrupted. Inspect the .cairn-delete- folder in your wallet directory before retrying.";
             case "wallet-size"->"Choose an encrypted Cairn wallet file smaller than 4 KiB.";
             case "wallet-backup-write"->"The backup couldn’t be saved. Choose a writable destination and try again.";
             case "phone-route-unreachable"->"Your phone has no network route to this address. Check that it can reach the computer on your network.";
-            case "phone-port-refused"->"The address refused the wallet connection. Start phone access on the node and scan a fresh QR.";
-            case "phone-resolve"->"The node address couldn’t be found. Check its hostname or use a fresh QR.";
+            case "phone-port-refused"->"The address refused the wallet connection. Check that the node is running and the wallet port is open.";
+            case "phone-resolve"->"The node address couldn’t be found. Check its hostname or enter its IP address.";
             case "phone-connect","phone-connect-timeout","phone-timeout","rpc-connect","rpc-timeout"->"The node did not respond. Check its address and wallet port, then try again.";
-            case "phone-invitation-invalid"->"This invitation was replaced or already used. Open a fresh pairing QR on the desktop.";
-            case "phone-invitation-version","phone-invitation-size"->"Use a fresh Cairn node pairing QR from the desktop app.";
-            case "phone-invitation-unsupported-network"->"This invitation uses a retired or unsupported network. Open the current desktop app and create a fresh invitation.";
             case "rpc-profile-not-running"->"Start the node, then select Reconnect.";
             case "android-local-permission"->"Allow local network access to connect to your Wi-Fi node. You can also grant it in Android Settings.";
-            case "phone-invitation-expired-or-clock"->"The invitation expired. Request a fresh code from the node.";
-            case "phone-authentication","phone-session-expired","phone-session-expired-or-network"->"Pair again with a fresh invitation from this node.";
-            case "phone-invitation-network","phone-network","address-network","node-network","rpc-network-version"->"Choose the network that matches this address or node.";
+            case "phone-connection-upgrade"->"Add the node again by entering its address.";
+            case "phone-identity"->"Node identity could not be verified. Check the hostname or enter the fingerprint supplied by the node operator.";
+            case "phone-fingerprint"->"Enter the 64-character certificate fingerprint from the node operator.";
+            case "node-trust-confirmation"->"The saved trust for this address differs. Verify the change with the node operator.";
+            case "node-trust-selection"->"The saved node changed. Review its connection details again.";
+            case "node-connection-record"->"Enter the node’s current connection details.";
+            case "connection-code-type","connection-code-size","connection-code-format","connection-code-details"->"This QR is not a supported Cairn node connection code.";
+            case "phone-protocol"->"This address does not serve the current Cairn wallet protocol.";
+            case "phone-network","address-network","node-network","rpc-network-version"->"Choose the network that matches this address or node.";
             case "amount-precision","amount-range"->"Enter a positive amount with no more than eight decimal places.";
             case "payment-review-expired","payment-review-changed"->"Return to your payment and review it again.";
+            case "fee-rate-format","fee-rate-range"->"Enter a whole fee rate from 0 to 100,000,000 grains per kB.";
+            case "fee-rate-below-policy"->"This fee is below the connected node’s relay minimum.";
             case "qr-empty","qr-image","qr-payload","qr-size"->"Choose a readable QR image under 2,048 pixels on both sides.";
             default->"Cairn couldn’t finish this action. Check the wallet and network, then retry.";
         };
@@ -854,6 +1581,15 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
         return minutes==0?"Just now":minutes+" min ago";
     }
 
+    private static String connectionLabel(String state){
+        return switch(state){
+            case "connected"->"Connected";
+            case "disconnected"->"Connection lost";
+            case "retrying"->"Reconnecting";
+            default->"Node not configured";
+        };
+    }
+
     void render(){
         if(isFinishing()||isDestroyed())return;
         stopCamera();
@@ -861,14 +1597,12 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
         if(!theme().equals("system"))dark=theme().equals("dark");
         JSONObject funds=view.optJSONObject("balance");
         String state=node.optString("state");
-        String connection=switch(state){case "connected"->"Connected";case "disconnected"->"Connection lost";case "retrying"->"Reconnecting";default->"Node not configured";};
+        String connection=connectionLabel(state);
         String label="No active node";
         var nodes=profile.optJSONArray("nodes");
         if(nodes!=null)for(int i=0;i<nodes.length();i++){var candidate=nodes.optJSONObject(i);if(candidate!=null&&candidate.optBoolean("active"))label=candidate.optString("name");}
         JSONObject chain=node.optJSONObject("chain");
-        var entries=new ArrayList<>(WalletPane.parseActivity(view.optJSONObject("history")));
-        if(screen==ACTIVITY)entries.removeIf(entry->(historyMode!=0&&(historyMode==2)!=entry.received())||
-            !query.isBlank()&&!entry.txid().toLowerCase(Locale.ROOT).contains(query.trim().toLowerCase(Locale.ROOT)));
+        var entries=pageShowsActivity()?activityEntries(screen==ACTIVITY):List.<WalletPane.Entry>of();
         var account=new WalletPane.Account(profile.optString("name","CAIRN Wallet"),networkTitle(),label,
             chain==null?"—":"Height "+String.format(Locale.US,"%,d",chain.optLong("height")),
             elapsed(node.optLong("lastContact")*1000),connection,number(funds,"spendable"),number(funds,"confirmed"),number(funds,"unconfirmed"),number(funds,"immature"),number(funds,"reserved"),
@@ -876,10 +1610,21 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
                 (state.equals("connected")&&!showingSnapshot?"Updated ":"Cached balance · ")+elapsed(refreshedAt),
             entries,review.optString("amount"),review.optString("fee"),review.optString("total"),review.optString("address"),problem);
         if(ink==null||ink.dark!=dark)ink=new Ink(this,dark);
+        feeCaption=null;
+        var page=screen==LOCKED?unlockBackground:screen;
+        var historyPosition=pane!=null&&page==ACTIVITY&&renderedPage==ACTIVITY?pane.activityPosition():null;
+        int scrollPosition=pane!=null&&page==renderedPage&&network.equals(renderedNetwork)
+            ?pane.scrollPosition():0;
         pane=new WalletPane(this,ink,account,this,hidden,busy,0);
-        setContentView(pane.build(screen==LOCKED?unlockBackground:screen));
+        setContentView(pane.build(page));
+        pane.setWalletEndpoint(!profile.isNull("endpoint"));
+        pane.updateTransfers(node);
+        renderedPage=page;
+        renderedNetwork=network;
+        pane.restoreScrollPosition(scrollPosition);
+        if(historyPosition!=null)pane.restoreActivity(historyPosition);
         if(dialog!=null&&dialog.privacyBackdrop)dialog.protectBackdrop();
-        if(!feedback.isEmpty())pane.notice(feedback);
+        if(!feedback.isEmpty())pane.notice(feedback,feedbackTone);
     }
 
     @Override public void mount(WalletPane.Screen page,WalletPane pane,LinearLayout body){controls.mount(page,pane,body);}
@@ -891,29 +1636,31 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
             case "copy-recipient"->copy(review.optString("address"),"Address copied");
             case "network-picker"->choice("Choose network",List.of("Mainnet","Testnet","Regtest"),index->{
                     String next=new String[]{"mainnet","testnet","regtest"}[index];
-                    if(!busy&&!network.equals(next)){getPreferences(MODE_PRIVATE).edit().putString("network",next).apply();openNetwork(next);}
+                    if(!busy&&!network.equals(next))requestNetwork(next);
                 });
             case "wallet-picker"->walletPicker();
-            case "back"->back();
-            case "SCANNER"->startScan(false);
+            case "transfer-activity"->{
+                var prompt=new WalletDialog(this,ink,"Transfer activity",WalletPane.transferDetails(node));
+                prompt.action("Close",false,this::closeDialog);
+                showDialog(prompt,null);
+            }
+            case "SCANNER"->startScan();
             default->{try{navigate(WalletPane.Screen.valueOf(operation));}catch(IllegalArgumentException ignored){}}
         }
     }
 
+    private boolean pickerOpen;
+
+    void dismissWalletPicker(){if(pickerOpen)closeDialog();}
+
     private void walletPicker(){
-        var names=new ArrayList<String>();
-        var ids=new ArrayList<String>();
-        var rows=profile.optJSONArray("wallets");
-        if(rows!=null)for(int i=0;i<rows.length();i++){
-            JSONObject row=rows.optJSONObject(i);
-            if(row!=null){names.add(row.optString("name")+(row.optBoolean("active")?" · Current wallet":""));ids.add(row.optString("id"));}
-        }
-        names.add("Manage wallets");names.add("Create wallet");names.add("Restore wallet");if(!isLocked())names.add("Lock wallet");
-        choice("Choose wallet",names,index->{
-            if(index<ids.size())selectWallet(ids.get(index));
-            else switch(index-ids.size()){
-                case 0->navigate(WALLETS);case 1->setup("create-wallet");case 2->setup("restore-wallet");case 3->lockFromMenu();default->{}
-            }
-        });
+        if(busy)return;
+        var prompt=new WalletDialog(this,ink,"Choose wallet","");
+        controls.walletRows(ink,prompt.content,true);
+        prompt.action("Create wallet",false,()->{closeDialog();setup("create-wallet");});
+        prompt.action("Restore wallet",false,()->{closeDialog();setup("restore-wallet");});
+        prompt.action("Close",false,this::closeDialog);
+        showDialog(prompt,null);
+        pickerOpen=true;
     }
 }

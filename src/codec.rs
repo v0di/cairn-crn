@@ -4,6 +4,11 @@ pub const HEADER_BYTES: usize = 122;
 pub const MAX_BLOCK: usize = 1_048_576;
 pub const MAX_TX: usize = 32_768;
 pub const MAX_TX_INPUTS: u16 = 128;
+
+pub const fn transaction_size(inputs: usize, outputs: usize) -> usize {
+    // Callers supply the codec's bounded input and output counts.
+    23 + 132 * inputs + 40 * outputs
+}
 pub type Id = [u8; 32];
 
 struct Reader<'a> {
@@ -203,7 +208,7 @@ pub fn encode_tx(
         kind <= 1 && inputs.len() <= usize::from(MAX_TX_INPUTS) && outputs.len() <= 128,
         "tx-size-kind",
     )?;
-    let mut raw = Vec::with_capacity(23 + 132 * inputs.len() + 40 * outputs.len());
+    let mut raw = Vec::with_capacity(transaction_size(inputs.len(), outputs.len()));
     raw.extend(1u16.to_be_bytes());
     raw.extend(network.to_be_bytes());
     raw.push(kind);

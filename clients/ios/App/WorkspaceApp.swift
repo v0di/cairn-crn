@@ -9,14 +9,22 @@ private enum WorkspaceError: LocalizedError {
         guard case let .code(key) = self else { return nil }
         switch key {
         case "wallet-authentication-failed": return "That password did not unlock this wallet."
-        case "wallet-format-network-kdf", "phone-invitation-network", "address-network", "node-network":
-            return "Select the network that matches the wallet, invitation, or address."
+        case "wallet-format-network-kdf", "phone-network", "address-network", "node-network":
+            return "Select the network that matches the wallet, node, or address."
         case "wallet-file-missing": return "The selected wallet file could not be found."
         case "wallet-size", "wallet-backup-format": return "Choose an encrypted Cairn wallet backup."
         case "phone-connect": return "Could not reach the node. Check its endpoint and retry."
-        case "phone-invitation-expired-or-clock": return "Generate a fresh invitation at the node."
+        case "phone-identity": return "Node identity could not be verified. Check the address or the operator’s fingerprint."
+        case "node-trust-confirmation": return "The saved trust for this address differs. Verify the change with the node operator."
+        case "node-trust-selection": return "The saved node changed. Review its connection details again."
+        case "connection-code-type", "connection-code-format", "connection-code-size", "connection-code-details":
+            return "This QR is not a supported Cairn node connection code."
+        case "phone-fingerprint": return "Enter the 64-character fingerprint from the operator."
+        case "phone-protocol": return "This address does not serve the current Cairn wallet protocol."
         case "name-length-or-character": return "Enter a name from 1 to 48 characters."
         case "payment-review-expired", "payment-review-changed": return "Review the payment again before authorizing."
+        case "fee-rate-format", "fee-rate-range": return "Enter a whole fee rate from 0 to 100,000,000 grains per kB."
+        case "fee-rate-below-policy": return "This fee is below the connected node’s relay minimum."
         case "check-previous-payment": return "Check the previous payment status before preparing another payment."
         case "workspace-unavailable": return "The wallet workspace could not be opened."
         default: return "Cairn could not finish the operation. Check the wallet, network, and node settings."
@@ -159,6 +167,14 @@ private final class WalletWorkspace: ObservableObject {
         }
     }
 
+    func previewFees(address: String, amount: String, rate: String) async -> [String: Any]? {
+        guard opened, !loading, endpoint != nil, let access else { return nil }
+        let stamp = revision
+        let result = try? await send(access, op: "fee-preview", fields: ["address": address, "amount": amount, "feeRate": rate], secret: Data())
+        guard revision == stamp, !Task.isCancelled else { return nil }
+        return result?["options"] as? [String: Any]
+    }
+
     func snapshotNow() async {
         guard opened, !loading, !refreshing, endpoint != nil, let access else { return }
         let stamp = revision
@@ -168,13 +184,33 @@ private final class WalletWorkspace: ObservableObject {
             let next = try await send(access, op: "wallet-view", fields: ["history": true], secret: Data())
             guard revision == stamp, opened, !Task.isCancelled else { return }
             snapshot = next
-            if let nextHistory = next["history"] as? [String: Any],
-               (nextHistory["tip"] as? String) != (history["tip"] as? String) || history.isEmpty { history = nextHistory }
+            if let nextHistory = next["history"] as? [String: Any] {
+                let latest = nextHistory["entries"] as? [[String: Any]] ?? []
+                let older = history["entries"] as? [[String: Any]] ?? []
+                if (nextHistory["tip"] as? String) == (history["tip"] as? String),
+                   older.filter({ ($0["confirmations"] as? Int ?? 0) > 0 }).count >
+                   latest.filter({ ($0["confirmations"] as? Int ?? 0) > 0 }).count {
+                    history["entries"] = latest.filter { ($0["confirmations"] as? Int ?? 0) == 0 }
+                        + older.filter { ($0["confirmations"] as? Int ?? 0) > 0 }
+                } else {
+                    history = nextHistory
+                }
+            }
             node["state"] = "connected"
             current = .now
         } catch {
             if revision == stamp && opened { node["state"] = "disconnected" }
         }
+    }
+
+    func paymentStatus(_ id: String) async -> [String: Any]? {
+        guard opened, !loading, !refreshing, let access else { return nil }
+        let stamp = revision
+        refreshing = true
+        defer { refreshing = false }
+        let response = try? await send(access, op: "payment-status", fields: ["txid": id], secret: Data())
+        guard revision == stamp, opened, !Task.isCancelled else { return nil }
+        return response
     }
 
     func unlock(_ password: Data, reduced: Bool) async {
@@ -387,12 +423,16 @@ private struct WorkspaceScreen: View {
     @State private var password = ""
     @State private var recipient = ""
     @State private var amount = ""
+    @State private var feePriority = "standard"
+    @State private var feeRate = ""
+    @State private var feeOptions: [String: Any]?
     @State private var review: [String: Any]?
     @State private var outcome: [String: Any]?
     @State private var detail: [String: Any]?
-    @State private var invitation = ""
-    @State private var exactInvitation = ""
-    @State private var preview: [String: Any]?
+    @State private var nodeAddress = ""
+    @State private var nodeFingerprint = ""
+    @State private var scannedNodeNetwork = ""
+    @State private var verifiedTrustChange = false
     @State private var nodeTitle = ""
     @State private var filter = "All"
     @State private var search = ""
@@ -437,6 +477,7 @@ private struct WorkspaceScreen: View {
             if scenePhase == .active {
                 while !Task.isCancelled {
                     if path.isEmpty && (tab == .home || tab == .activity) { await model.snapshotNow() }
+                    if path.last == .send { await refreshPayment() }
                     try? await Task.sleep(for: .seconds(5))
                 }
             }
@@ -883,25 +924,38 @@ private struct WorkspaceScreen: View {
                     }
                 }
             }
-            card("Pair a node") {
-                action("Scan invitation", primary: true) { scan(.node) }
-                field("Node name", text: $nodeTitle)
-                field("Paste pairing invitation", text: $invitation)
-                action("Inspect invitation", perform: inspectInvitation)
-                if let preview, exactInvitation == invitation.trimmingCharacters(in: .whitespacesAndNewlines) {
-                    identifier("Endpoint", preview["address"] as? String ?? "")
-                    Text((preview["network"] as? String ?? "").capitalized).font(.footnote)
-                    identifier("Identity fingerprint", preview["fingerprint"] as? String ?? "")
-                    action("Confirm pairing", primary: true) {
-                        Task {
-                            if let paired = await model.call("pair-node", fields:["name":nodeTitle,"invitation":exactInvitation]) {
-                                model.adopt(paired); invitation = ""; preview = nil; exactInvitation = ""; clearDraft()
-                                inform("Node paired")
-                            }
-                        }
-                    }
+            card("Connect to wallet endpoint") {
+                Text(network.capitalized)
+                field("Hostname or IP:port", text: $nodeAddress)
+                    .onChange(of: nodeAddress) { _, _ in verifiedTrustChange = false; model.error = "" }
+                field("Node name (optional)", text: $nodeTitle)
+                field("Certificate fingerprint", text: $nodeFingerprint)
+                    .onChange(of: nodeFingerprint) { _, _ in verifiedTrustChange = false; model.error = "" }
+                Text("Use the fingerprint from the node operator. Leave it blank for a publicly trusted certificate.")
+                    .font(.footnote).foregroundStyle(colors.quiet)
+                action("Scan connection QR") { scan(.node) }
+                let wrongNetwork = !scannedNodeNetwork.isEmpty && scannedNodeNetwork != network
+                let needsReview = model.error == WorkspaceError.code("node-trust-confirmation").localizedDescription
+                if !scannedNodeNetwork.isEmpty { Text("Scanned network · " + scannedNodeNetwork.capitalized) }
+                if wrongNetwork {
+                    Text("Switch networks before using this node.").foregroundStyle(colors.warning)
+                    action("Clear scan") { nodeAddress = ""; nodeFingerprint = ""; scannedNodeNetwork = "" }
                 }
-                issue
+                if needsReview { Toggle("I verified the new trust with the node operator", isOn: $verifiedTrustChange) }
+                action(needsReview ? "Update trust and connect" : "Connect", primary: true) {
+                    Task {
+                        let name = nodeTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if let added = await model.call(needsReview ? "replace-node-trust" : "connect-node", fields:[
+                            "name":name.isEmpty ? "External node" : name,"address":nodeAddress,"fingerprint":nodeFingerprint
+                        ]) {
+                            model.adopt(added); nodeAddress = ""; nodeFingerprint = ""; scannedNodeNetwork = ""; clearDraft()
+                            inform("Node connected")
+                        }
+                        verifiedTrustChange = false
+                    }
+                }.disabled(wrongNetwork || (needsReview && !verifiedTrustChange) || model.loading)
+            }
+            issue
             }
         }
     }
@@ -912,7 +966,7 @@ private struct WorkspaceScreen: View {
     }
 
     private var scanner: some View {
-        card(scannerMode == .node ? "Node invitation" : "Payment address") {
+        card(scannerMode == .node ? "Node connection QR" : "Payment address") {
             if scannerAccess && !cameraError {
                 ZStack {
                     WorkspaceCamera(accept: scanned, fail: { cameraError = true }, torch: $torch)
@@ -937,25 +991,25 @@ private struct WorkspaceScreen: View {
     private func scanned(_ value: String) {
         guard path.last == .scan, !value.isEmpty, value.utf8.count <= 2400 else { return }
         if scannerMode == .node {
-            invitation = value; _ = path.popLast(); inspectInvitation()
-        } else {
             Task {
-                if let data = await model.call("validate-address", fields:["address":value]) {
-                    recipient = data["address"] as? String ?? ""
-                    review = nil; outcome = nil; entry = ""
+                if let details = await model.call("inspect-connection-code", fields:["code":value]),
+                    path.last == .scan && scannerMode == .node {
+                    nodeAddress = details["address"] as? String ?? ""
+                    nodeFingerprint = details["fingerprint"] as? String ?? ""
+                    scannedNodeNetwork = details["network"] as? String ?? ""
+                    entry = ""
                     _ = path.popLast()
-                    if path.last != .send { path.append(.send) }
-                    _ = await model.call("cancel")
                 }
             }
+            return
         }
-    }
-
-    private func inspectInvitation() {
-        let exact = invitation.trimmingCharacters(in: .whitespacesAndNewlines)
         Task {
-            if let tested = await model.call("inspect-invitation", fields:["invitation":exact]) {
-                exactInvitation = exact; preview = tested
+            if let data = await model.call("validate-address", fields:["address":value]) {
+                recipient = data["address"] as? String ?? ""
+                review = nil; outcome = nil; entry = ""
+                _ = path.popLast()
+                if path.last != .send { path.append(.send) }
+                _ = await model.call("cancel")
             }
         }
     }
@@ -964,22 +1018,20 @@ private struct WorkspaceScreen: View {
         card {
             Text(model.name + " · " + network.capitalized).font(.footnote).foregroundStyle(colors.quiet)
             if let outcome = outcome ?? (model.wallet["uncertain"] as? String).map({ ["txid":$0,"uncertain":true] as [String: Any] }) {
-                Text(outcome["uncertain"] as? Bool == true ? "Outcome unknown" : "Payment submitted").font(.title2.bold())
+                let state = outcome["state"] as? String ?? ""
+                let title = outcome["uncertain"] as? Bool == true ? "Outcome unknown"
+                    : state.hasPrefix("confirmed") ? "Payment confirmed"
+                    : state == "replaced" ? "Payment replaced" : "Awaiting confirmation"
+                Text(title).font(.title2.bold())
                 let id = outcome["txid"] as? String ?? ""
                 identifier("Transaction ID", id)
-                action("Check status", primary: true) {
-                    Task {
-                        if let state = await model.call("payment-status", fields:["txid":id]) {
-                            let actual = state["state"] as? String ?? "unknown"
-                            inform(actual == "mempool" ? "Awaiting confirmation" : actual.hasPrefix("confirmed") ? "Payment confirmed" : "Node has no record of this payment")
-                            if actual == "mempool" || actual.hasPrefix("confirmed") {
-                                self.outcome = ["txid":id,"uncertain":false]
-                                model.acknowledgePayment(id)
-                            }
-                        }
-                    }
+                if let count = outcome["confirmations"] as? Int, count > 0 {
+                    Text(count == 1 ? "1 confirmation" : "\(count) confirmations")
                 }
-                if outcome["uncertain"] as? Bool == true {
+                if state == "unknown" {
+                    Text("The current node has no record of this payment yet.").foregroundStyle(colors.warning)
+                }
+                if outcome["uncertain"] as? Bool == true && state == "unknown" {
                     action("Retry same transaction") {
                         Task {
                             if let result = await model.call("rebroadcast", fields:["txid":id]), result["txid"] as? String == id {
@@ -989,11 +1041,33 @@ private struct WorkspaceScreen: View {
                             }
                         }
                     }
-                } else { action("New payment") { clearDraft() } }
+                } else if outcome["uncertain"] as? Bool != true { action("New payment") { clearDraft() } }
             } else if let review {
                 Text("Review and authorize").font(.title2.bold())
                 HStack { Text("Amount"); Spacer(); number(review, "amount") }
                 HStack { Text("Network fee"); Spacer(); number(review, "fee") }
+                if let selection = review["feeSelection"] as? [String: Any] {
+                    if let priority = selection["priority"] as? String {
+                        HStack { Text("Fee option"); Spacer(); Text(priority.capitalized) }
+                    }
+                    if let rate = review["feeRate"] as? String {
+                        HStack { Text("Effective fee rate"); Spacer(); Text("\(rate) grains/kB") }
+                    }
+                    if let blocks = selection["targetBlocks"] as? Int {
+                        let provisional = selection["provisional"] as? Bool ?? true
+                        let minutes = ((selection["targetSeconds"] as? Int ?? 0) + 59) / 60
+                        HStack {
+                            Text("Confirmation target")
+                            Spacer()
+                            Text(provisional ? "\(blocks) block(s) · provisional" : "\(blocks) block(s) · about \(minutes) min")
+                        }
+                    } else {
+                        HStack { Text("Confirmation target"); Spacer(); Text("Unavailable") }
+                    }
+                    if let warning = selection["warning"] as? String {
+                        Text(warning).foregroundStyle(colors.warning)
+                    }
+                }
                 HStack { Text("Total debit"); Spacer(); number(review, "total") }
                 identifier("Recipient", review["address"] as? String ?? "")
                 CredentialField(password: $password, colors: colors) { authorizeSend(review) }
@@ -1004,6 +1078,29 @@ private struct WorkspaceScreen: View {
                 field("Recipient address", text: $recipient)
                 action("Scan address") { scan(.payment) }
                 field("Amount in CRN", text: $amount, decimal: true)
+                action("Use maximum") { amount = "max" }
+                Picker("Network fee", selection: $feePriority) {
+                    ForEach(["economy", "standard", "priority", "custom"], id: \.self) { priority in
+                        Text(feeOptionTitle(priority)).tag(priority)
+                    }
+                }
+                .task(id: [model.address, model.endpoint ?? "", recipient, amount, feeRate]) {
+                    feeOptions = nil
+                    try? await Task.sleep(for: .milliseconds(320))
+                    guard !Task.isCancelled else { return }
+                    let options = await model.previewFees(
+                        address: recipient.trimmingCharacters(in: .whitespacesAndNewlines),
+                        amount: amount.trimmingCharacters(in: .whitespacesAndNewlines),
+                        rate: feeRate.trimmingCharacters(in: .whitespacesAndNewlines)
+                    )
+                    if !Task.isCancelled { feeOptions = options ?? [:] }
+                }
+                if feePriority == "custom" {
+                    field("Fee rate (grains/kB)", text: $feeRate, decimal: false)
+                }
+                if model.endpoint != nil {
+                    Text(feeSummary).font(.footnote).foregroundStyle(colors.quiet)
+                }
                 if model.endpoint == nil {
                     Text("Connect a node before reviewing a payment.").foregroundStyle(colors.warning)
                     action("Open network", perform: openNetwork)
@@ -1011,7 +1108,9 @@ private struct WorkspaceScreen: View {
                     action("Review payment", primary: true) {
                         Task {
                             if let prepared = await model.call("prepare", fields:["address":recipient.trimmingCharacters(in:.whitespacesAndNewlines),
-                                                                  "amount":amount.trimmingCharacters(in:.whitespacesAndNewlines)]) {
+                                                                  "amount":amount.trimmingCharacters(in:.whitespacesAndNewlines),
+                                                                  "feePriority":feePriority,
+                                                                  "feeRate":feeRate.trimmingCharacters(in:.whitespacesAndNewlines)]) {
                                 if let funds = prepared["funding"] as? [String:Any] {
                                     model.error = funds["singlePayment"] is String
                                         ? "This payment needs more inputs than one transaction permits."
@@ -1025,6 +1124,42 @@ private struct WorkspaceScreen: View {
             if model.loading { ProgressView() }
             issue
         }
+    }
+
+    private func feeText(_ option: [String: Any]) -> String? {
+        guard let raw = option["fee"] as? String,
+              let fee = Decimal(string: raw, locale: Locale(identifier: "en_US_POSIX")) else { return nil }
+        return hidden ? "••••••" : NSDecimalNumber(decimal: fee / 100_000_000).stringValue + "\u{00a0}CRN"
+    }
+
+    private func feeOptionTitle(_ priority: String) -> String {
+        let title = priority.capitalized
+        guard let option = feeOptions?[priority] as? [String: Any], let fee = feeText(option) else { return title }
+        return title + " · " + fee
+    }
+
+    private var feeSummary: String {
+        guard let feeOptions else { return "Estimating network fees…" }
+        guard !feeOptions.isEmpty else { return "Could not load a fee estimate." }
+        guard let option = feeOptions[feePriority] as? [String: Any] else { return "Enter a valid custom rate." }
+        guard let fee = feeText(option) else { return "Estimate unavailable for this amount and fee rate." }
+        let label = option["example"] as? Bool == true ? "Example fee (one input, two outputs)" : "Estimated network fee"
+        return label + " · " + fee
+    }
+
+    private func refreshPayment() async {
+        guard let id = outcome?["txid"] as? String ?? model.wallet["uncertain"] as? String,
+              let update = await model.paymentStatus(id), path.last == .send,
+              (outcome?["txid"] as? String ?? model.wallet["uncertain"] as? String) == id,
+              let state = update["state"] as? String else { return }
+        var next = outcome ?? ["txid": id, "uncertain": true]
+        next["state"] = state
+        next["confirmations"] = update["confirmations"]
+        if state == "mempool" || state.hasPrefix("confirmed") || state == "replaced" {
+            next["uncertain"] = false
+            model.acknowledgePayment(id)
+        }
+        outcome = next
     }
 
     private func authorizeSend(_ review: [String: Any]) {
@@ -1065,6 +1200,9 @@ private struct WorkspaceScreen: View {
         VStack(alignment: .leading, spacing: 8) {
             Text(recent ? "Recent activity" : "Activity").font(recent ? .title2.bold() : .largeTitle.weight(.semibold))
             if !recent {
+                if model.history["pendingSupported"] as? Bool == false {
+                    Text("Connect to a current node to see incoming pending transfers.").foregroundStyle(colors.warning)
+                }
                 Picker("Direction", selection: $filter) {
                     ForEach(["All","Sent","Received"], id:\.self) { Text($0) }
                 }.pickerStyle(.segmented)
@@ -1083,6 +1221,11 @@ private struct WorkspaceScreen: View {
                 Button { detail = row; path.append(.detail) } label: {
                     card {
                         HStack(alignment: .firstTextBaseline) {
+                            let reward = row["coinbase"] as? Bool == true
+                            let sent = (row["net"] as? String ?? "").hasPrefix("-")
+                            Image(systemName: reward ? "cube.fill" : sent ? "arrow.up.right" : "arrow.down.left")
+                                .foregroundStyle(reward ? colors.warning : sent ? colors.problem : colors.accent)
+                                .accessibilityHidden(true)
                             Text(direction(row)).font(.headline)
                             Spacer(minLength: 6)
                             number(row,"net")
@@ -1195,8 +1338,15 @@ private struct WorkspaceScreen: View {
     }
 
     private func txStatus(_ row: [String:Any]) -> String {
+        switch row["status"] as? String {
+        case "immature": return "Immature"
+        case "replaced": return "Replaced"
+        case "conflicting": return "Conflicting"
+        case "unknown": return "Unknown"
+        default: break
+        }
         let amount = row["confirmations"] as? Int ?? 0
-        return amount > 0 ? "\(amount) confirmations" : "Awaiting confirmation"
+        return amount == 1 ? "1 confirmation" : amount > 0 ? "\(amount) confirmations" : "Pending"
     }
 
     private func takePassword() -> Data {
@@ -1204,7 +1354,8 @@ private struct WorkspaceScreen: View {
     }
 
     private func clearDraft() {
-        password = ""; recipient = ""; amount = ""; entry = ""; review = nil; outcome = nil; detail = nil
+        password = ""; recipient = ""; amount = ""; feePriority = "standard"; feeRate = ""; feeOptions = nil
+        entry = ""; review = nil; outcome = nil; detail = nil
     }
 
     private func inform(_ text: String) {

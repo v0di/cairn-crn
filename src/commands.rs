@@ -15,8 +15,9 @@ use cairn_rust::{
     RunResult,
     codec::{HEADER_BYTES, Header, MAX_BLOCK, MAX_TX, Tx},
     consensus::{MAX_HASHES, Network, block_id, scan, tx_id},
+    fees::{self, FeeRate},
     hex_array,
-    node::{self, Engine, PeerOptions},
+    node::{self, Engine, PeerOptions, PoolPolicy},
     now,
     rpc::{self, Admin, Endpoint},
     store::{DEFAULT_DISK, MAX_GRAPH, Store, private_directory, write_new},
@@ -25,9 +26,9 @@ use cairn_rust::{
 };
 
 pub const HELP: &str = "+Cairn Rust node, miner and wallet
-  node init|start|status|peers|shutdown
+  node init|start|status|peers|fee-estimates|block-fees|shutdown
   wallet create|address|validate|backup|restore|balance|history|rescan|intents|rebroadcast
-  phone invite|devices|revoke
+  wallet-endpoint info     Show the wallet address and certificate fingerprint
   tx construct|inspect|sign|broadcast|transfer|status
   mine work|local|template|submit|status
   chain verify|integrity|import|export|reindex
@@ -40,12 +41,22 @@ Specify --dir DIRECTORY to override.
 Node start options: --bind IP --port PORT --rpc-port PORT --peer HOST:PORT
                     --connect-only --allow-local --prune-keep BLOCKS --max-disk-mib MIB
                     --wallet-bind IP:PORT --wallet-advertise HOST:PORT
+                    --wallet-tls-cert PEM --wallet-tls-key PEM
 Wallet options: --wallet FILE --file FILE --out FILE --password-stdin
-Transfers require --address ADDRESS --amount GRAINS --fee GRAINS --yes.
+Transfers require --address ADDRESS --amount GRAINS|max --yes. Choose --fee GRAINS,
+--fee-rate GRAINS_PER_KB, or --priority economy|standard|priority (default standard).
+Local policy: --min-relay-rate GRAINS_PER_KB --mempool-mib MIB --mempool-count N
+              --mempool-expiry-seconds SECONDS --replace-by-fee
 Mining: --address ADDRESS [--count N]. Local mining is confined to Regtest.
 Example: cairn-rust node start --network regtest --dir var/demo --allow-local";
 
-const SWITCHES: &[&str] = &["allow-local", "connect-only", "password-stdin", "yes"];
+const SWITCHES: &[&str] = &[
+    "allow-local",
+    "connect-only",
+    "password-stdin",
+    "yes",
+    "replace-by-fee",
+];
 
 struct Options(BTreeMap<String, Vec<String>>);
 
@@ -141,11 +152,34 @@ fn node_start(options: &mut Options, net: Network, directory: &Path) -> RunResul
     let allow_local = options.flag("allow-local");
     let connect_only = options.flag("connect-only");
     let (keep, disk) = store_options(options)?;
+    let defaults = PoolPolicy::default();
+    let policy = PoolPolicy {
+        max_bytes: options
+            .number("mempool-mib", defaults.max_bytes / (1024 * 1024))?
+            .checked_mul(1024 * 1024)
+            .ok_or("mempool-policy-range")?,
+        max_transactions: options.number("mempool-count", defaults.max_transactions)?,
+        minimum_rate: FeeRate::new(options.number("min-relay-rate", 0u64)?)?,
+        lifetime: std::time::Duration::from_secs(
+            options.number("mempool-expiry-seconds", defaults.lifetime.as_secs())?,
+        ),
+        replace_by_fee: options.flag("replace-by-fee"),
+    };
     let configured = options.0.remove("peer").unwrap_or_default();
     let phone = match (options.one("wallet-bind"), options.one("wallet-advertise")) {
         (None, None) => None,
         (Some(bind), Some(endpoint)) => Some((bind.parse()?, endpoint)),
         _ => return Err("phone-bind-and-advertise-required".into()),
+    };
+    let pem = match (
+        options.one("wallet-tls-cert"),
+        options.one("wallet-tls-key"),
+    ) {
+        (None, None) => None,
+        (Some(cert), Some(key)) if phone.is_some() => {
+            Some((PathBuf::from(cert), PathBuf::from(key)))
+        }
+        _ => return Err("phone-tls-options".into()),
     };
     options.finish()?;
     if configured.len() > 32 || (connect_only && configured.is_empty()) {
@@ -171,15 +205,24 @@ fn node_start(options: &mut Options, net: Network, directory: &Path) -> RunResul
     let port = listener.local_addr()?.port();
     let admin = Admin::bind(directory, net, port_rpc)?;
     let rpc_port = admin.address().port();
-    let mut engine = Engine::new(store);
+    let mut engine = Engine::new(store).with_pool_policy(policy)?;
     let gateway = phone
-        .map(|(bind, endpoint)| cairn_rust::phone::Gateway::bind(bind, &endpoint, net))
+        .map(|(bind, endpoint)| {
+            cairn_rust::phone::Gateway::bind(
+                bind,
+                &endpoint,
+                net,
+                directory,
+                pem.as_ref()
+                    .map(|(cert, key)| (cert.as_path(), key.as_path())),
+            )
+        })
         .transpose()?;
     let gateway_port = gateway
         .as_ref()
         .map(|gateway| gateway.address().map(|a| a.port()))
         .transpose()?;
-    engine.pairing = gateway.as_ref().map(cairn_rust::phone::Gateway::pairing);
+    engine.phone_info = gateway.as_ref().map(cairn_rust::phone::Gateway::info);
     let engine = Arc::new(engine);
     let gateway = gateway
         .map(|gateway| {
@@ -314,25 +357,9 @@ fn phone_command(
 ) -> RunResult<Value> {
     let endpoint = Endpoint::for_profile(directory, net)?;
     match command {
-        "invite" => {
-            let file = options.path("out")?;
+        "info" => {
             options.finish()?;
-            if file.try_exists()? {
-                return Err("invitation-output-exists".into());
-            }
-            let reply = endpoint.call("phone-invite", json!({}))?;
-            write_new(&file, wire::text(&reply, "invitation")?.as_bytes())?;
-            Ok(json!({"saved":true}))
-        }
-        "devices" => {
-            options.finish()?;
-            endpoint.call("phone-devices", json!({}))
-        }
-        "revoke" => {
-            let id = options.require("id")?;
-            hex_array::<8>(&id)?;
-            options.finish()?;
-            endpoint.call("phone-revoke", json!({"id":id}))
+            endpoint.call("phone-info", json!({}))
         }
         _ => Err("phone-command".into()),
     }
@@ -391,8 +418,23 @@ fn tx_command(
         "construct" | "transfer" => {
             let file = options.path("wallet")?;
             let to = options.require("address")?;
-            let amount = options.require("amount")?.parse::<u64>()?;
-            let fee = options.require("fee")?.parse::<u64>()?;
+            let requested = options.require("amount")?;
+            let amount = if requested == "max" {
+                None
+            } else {
+                Some(requested.parse::<u64>()?)
+            };
+            let fee = options
+                .one("fee")
+                .map(|value| value.parse::<u64>())
+                .transpose()?;
+            let rate = options.one("fee-rate");
+            let priority = options.one("priority");
+            if (fee.is_some() && (rate.is_some() || priority.is_some()))
+                || (rate.is_some() && priority.is_some())
+            {
+                return Err("fee-options-conflict".into());
+            }
             let output = if command == "construct" {
                 Some(options.path("out")?)
             } else {
@@ -417,22 +459,67 @@ fn tx_command(
                     unresolved.push(id);
                 }
             }
-            let (raw, actual) =
-                endpoint.prepare(public, &to, amount, fee, &intents.reserved(&unresolved)?)?;
+            let reserved = intents.reserved(&unresolved)?;
+            let selection = if fee.is_none() {
+                Some(fees::Selection::from_quotes(
+                    &endpoint.fee_estimates()?,
+                    if rate.is_some() {
+                        "custom"
+                    } else {
+                        priority.as_deref().unwrap_or("standard")
+                    },
+                    rate.as_deref().unwrap_or_default(),
+                    net.block_interval_seconds(),
+                )?)
+            } else {
+                None
+            };
+            let (raw, actual, amount) = match (&selection, amount) {
+                (Some(choice), None) => {
+                    endpoint.prepare_max(public, &to, choice.rate, &reserved)?
+                }
+                (Some(choice), Some(amount)) => {
+                    let (raw, actual) =
+                        endpoint.prepare_rate(public, &to, amount, choice.rate, &reserved)?;
+                    (raw, actual, amount)
+                }
+                (None, Some(amount)) => {
+                    let (raw, actual) = endpoint.prepare(
+                        public,
+                        &to,
+                        amount,
+                        fee.ok_or("fee-options")?,
+                        &reserved,
+                    )?;
+                    (raw, actual, amount)
+                }
+                (None, None) => return Err("max-requires-fee-rate".into()),
+            };
+            if let Some(choice) = &selection
+                && actual < choice.minimum.payment_fee(raw.len())?
+            {
+                return Err("fee-rate-below-policy".into());
+            }
+            let mut result = json!({"network":net.name(),"address":to,"amount":amount.to_string(),
+                "fee":actual.to_string(),"bytes":raw.len(),"feeRate":fees::effective_rate(actual, raw.len()).to_string(),
+                "feeSelection":selection.map(|choice| choice.details)});
             if let Some(output) = output {
                 write_new(&output, &raw)?;
-                return Ok(
-                    json!({"network":net.name(),"address":to,"amount":amount.to_string(),"fee":actual.to_string()}),
-                );
+                return Ok(result);
             }
             let key = wallet::unlock(&file, net, &password(stdin)?)?;
             let signed = wallet::sign(&raw, net, &key)?;
             drop(key);
+            if Tx::decode(&signed)?.unsigned() != raw {
+                return Err("payment-review-changed".into());
+            }
             let id = intents.record(&signed)?;
             match endpoint.call("submit-tx", json!({"raw":hex::encode(&signed)})) {
-                Ok(_) => Ok(
-                    json!({"network":net.name(),"address":to,"amount":amount.to_string(),"fee":actual.to_string(),"txid":hex::encode(id)}),
-                ),
+                Ok(response) if response["txid"] == hex::encode(id) => {
+                    result["txid"] = json!(hex::encode(id));
+                    Ok(result)
+                }
+                Ok(_) => Err(format!("broadcast-uncertain:{}", hex::encode(id)).into()),
                 Err(error) => {
                     Err(format!("broadcast-uncertain:{}:{error}", hex::encode(id)).into())
                 }
@@ -637,9 +724,15 @@ pub fn run(args: &[String]) -> RunResult<Value> {
             let store = Store::open(&directory, net, keep, disk)?;
             store.status()
         }
-        ("node", "status" | "peers") => {
+        ("node", "status" | "peers" | "fee-estimates") => {
             options.finish()?;
             Endpoint::for_profile(&directory, net)?.call(command, json!({}))
+        }
+        ("node", "block-fees") => {
+            let block = hex_array::<32>(&options.require("block")?)?;
+            options.finish()?;
+            Endpoint::for_profile(&directory, net)?
+                .call(command, json!({"block":hex::encode(block)}))
         }
         ("node", "shutdown") => {
             options.finish()?;
@@ -647,7 +740,9 @@ pub fn run(args: &[String]) -> RunResult<Value> {
             Ok(json!({"stopped":true}))
         }
         ("wallet", command) => wallet_command(command, &mut options, net, &directory),
-        ("phone", command) => phone_command(command, &mut options, net, &directory),
+        ("wallet-endpoint" | "phone", command) => {
+            phone_command(command, &mut options, net, &directory)
+        }
         ("tx", command) => tx_command(command, &mut options, net, &directory),
         ("mine", command) => mine_command(command, &mut options, net, &directory),
         ("chain", command) => chain_command(command, &mut options, net, &directory),

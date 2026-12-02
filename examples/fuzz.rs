@@ -6,7 +6,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use cairn_rust::{
     RunResult,
     codec::{Block, HEADER_BYTES, Header, Input, Outpoint, Output, Tx, encode_block, encode_tx},
@@ -119,16 +118,13 @@ fn main() -> RunResult<()> {
     let mut framed = Vec::new();
     let magic = *b"CRN3";
     wire::write(&mut framed, &magic, &wire::decode(frames[0])?)?;
-    let fixture = rcgen::generate_simple_self_signed(vec!["localhost".into()])?;
-    let invitation = format!("cairn-wallet:1:{}",URL_SAFE_NO_PAD.encode(serde_json::to_vec(&json!({
-        "address":"localhost:39600", "certificate":URL_SAFE_NO_PAD.encode(fixture.cert.der().as_ref()),
-        "code":"00".repeat(16), "expires":cairn_rust::now()+300, "network":"regtest"
-    }))?));
-    phone::inspect(&invitation, net)?;
+    let endpoint = "localhost:39600";
+    phone::validate_address(endpoint, &"00".repeat(32))?;
+    let connection = phone::ConnectionDetails::new(endpoint, net, &"9a".repeat(32))?.encode()?;
     let start = Instant::now();
     let budget = Duration::from_secs(seconds);
     let mut seed = 0x8473_75a2_3491_1786u64;
-    let mut counters = [0u64; 4];
+    let mut counters = [0u64; 5];
     while start.elapsed() < budget {
         let which = next(&mut seed) as usize % counters.len();
         let corpus = match which {
@@ -136,7 +132,8 @@ fn main() -> RunResult<()> {
             1 => block.as_slice(),
             2 if spend.is_some() => framed.as_slice(),
             2 => frames[next(&mut seed) as usize % frames.len()],
-            _ => invitation.as_bytes(),
+            3 => endpoint.as_bytes(),
+            _ => connection.as_bytes(),
         };
         let mut bytes = corpus.to_vec();
         let edits = next(&mut seed) % 5;
@@ -185,9 +182,16 @@ fn main() -> RunResult<()> {
                     let _ = wire::hashes(ids, 32);
                 }
             }
-            _ => {
+            3 => {
                 if let Ok(text) = std::str::from_utf8(&bytes) {
-                    let _ = phone::inspect(text, net);
+                    let _ = phone::validate_address(text, &"00".repeat(32));
+                }
+            }
+            _ => {
+                if let Ok(text) = std::str::from_utf8(&bytes)
+                    && let Ok(details) = phone::ConnectionDetails::decode(text)
+                {
+                    assert_eq!(details.encode()?, text);
                 }
             }
         }
@@ -196,7 +200,8 @@ fn main() -> RunResult<()> {
     println!(
         "{}",
         json!({"actualMs":start.elapsed().as_millis(),"transactionInputs":counters[0],
-        "blockInputs":counters[1],"wireInputs":counters[2],"invitationInputs":counters[3],
+        "blockInputs":counters[1],"wireInputs":counters[2],"endpointInputs":counters[3],
+        "connectionCodeInputs":counters[4],
         "statefulSpendAndFraming":spend.is_some(),"campaign":"seeded parser and validation mutation"})
     );
     Ok(())

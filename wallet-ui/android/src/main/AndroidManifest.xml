@@ -8,7 +8,7 @@
         android:fullBackupContent="false" android:label="@string/wallet_title"
         android:icon="@mipmap/cairn_launcher" android:roundIcon="@mipmap/cairn_launcher"
         android:theme="@style/CairnWallet" android:usesCleartextTraffic="false">
-        <activity android:name=".WalletActivity" android:configChanges="uiMode" android:exported="true" android:windowSoftInputMode="adjustResize">
+        <activity android:name=".WalletActivity" android:configChanges="uiMode|orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden" android:exported="true" android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>

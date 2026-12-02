@@ -103,6 +103,29 @@ fn testnet_workspace_detects_a_late_start_shutdown_and_restart() -> RunResult<()
 }
 
 #[test]
+fn catalog_treats_both_storage_modes_as_local_without_rewriting_profiles() -> RunResult<()> {
+    let root = Directory::new()?;
+    let net = Network::named("regtest")?;
+    let full = root.0.join("archive");
+    let pruned = root.0.join("pruned");
+    drop(Store::open(&full, net, None, DEFAULT_DISK)?);
+    drop(Store::open(&pruned, net, Some(12), DEFAULT_DISK)?);
+    let original = fs::read(pruned.join("chain.redb"))?;
+    let mut wallet = Workspace::open(&root.0, "regtest", true)?;
+    wallet.save_local("Archive", &full)?;
+    wallet.save_local("Pruned", &pruned)?;
+    let catalog = wallet.node_catalog();
+    assert_eq!(catalog["nodes"][0]["nodeType"], "local");
+    assert_eq!(catalog["nodes"][1]["nodeType"], "local");
+    assert_eq!(fs::read(pruned.join("chain.redb"))?, original);
+    fs::write(pruned.join("chain.redb"), &original[..128])?;
+    assert!(Store::profile_network(&pruned).is_err());
+    assert_eq!(wallet.node_catalog()["nodes"][1]["nodeType"], "local");
+    assert_eq!(fs::read(pruned.join("chain.redb"))?, &original[..128]);
+    Ok(())
+}
+
+#[test]
 fn selecting_an_offline_saved_node_keeps_the_working_connection() -> RunResult<()> {
     let root = Directory::new()?;
     let net = Network::named("testnet")?;
@@ -203,14 +226,20 @@ fn existing_encrypted_wallet_stays_intact_and_requires_its_own_password() -> Run
             .is_err()
     );
     let backup = ui.execute(json!({"op":"backup"}), password)?;
-    let recovered = ui.execute(
-        json!({"op":"restore-wallet","name":"Recovery test","envelope":backup["envelope"]}),
-        password,
-    )?;
+    let restore =
+        json!({"op":"restore-wallet","name":"Recovery test","envelope":backup["envelope"]});
+    assert_eq!(
+        ui.execute(restore.clone(), password)
+            .unwrap_err()
+            .to_string(),
+        "wallet-already-listed"
+    );
+    let mut fresh = Workspace::open(&root.0.join("fresh"), "regtest", false)?;
+    let recovered = fresh.execute(restore, password)?;
     assert_eq!(recovered["name"], "Recovery test");
     assert_eq!(recovered["locked"], true);
     assert_eq!(
-        ui.execute(json!({"op":"unlock"}), password)?["address"],
+        fresh.execute(json!({"op":"unlock"}), password)?["address"],
         address
     );
     assert_eq!(fs::read(&old_file)?, original);
@@ -222,48 +251,179 @@ fn existing_encrypted_wallet_stays_intact_and_requires_its_own_password() -> Run
 }
 
 #[test]
-fn local_metadata_conflicts_reject_stale_changes_and_keep_external_files() -> RunResult<()> {
+fn discovery_rename_backup_delete_and_restore_preserve_the_wallet_identity() -> RunResult<()> {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
     let root = Directory::new()?;
-    let external = root.0.join("explicit.wallet");
+    let selected = root.0.join("chosen");
+    fs::create_dir(&selected)?;
+    let external = selected.join("Original.wallet");
+    let unrelated = selected.join("Unrelated.wallet");
+    let backup = root.0.join("Unrelated-to-the-catalog.wallet");
     let password = b"Independent wallet case";
-    let expected = wallet::create(&external, Network::named("regtest")?, password)?;
+    let net = Network::named("regtest")?;
+    let expected = wallet::create(&external, net, password)?;
+    let other = wallet::create(&unrelated, net, b"Another password for another wallet")?;
     let original = fs::read(&external)?;
-    let mut one = Workspace::open(&root.0, "regtest", true)?;
+    let other_bytes = fs::read(&unrelated)?;
+    fs::write(selected.join("broken.wallet"), b"invalid wallet file")?;
+    wallet::create(
+        &selected.join("other-network.wallet"),
+        Network::named("testnet")?,
+        password,
+    )?;
+
+    let mut ui = Workspace::open(&root.0, "regtest", true)?;
     let mut stale = Workspace::open(&root.0, "regtest", true)?;
-    let registration = one.open_file("Existing", &external, password)?;
-    let id = registration["walletId"].as_str().unwrap();
-    assert_eq!(
-        one.execute(json!({"op":"unlock"}), password)?["address"],
-        expected
-    );
+    let catalog = ui.set_wallet_directory(&selected)?;
+    assert_eq!(catalog["wallets"].as_array().unwrap().len(), 2);
+    let row = catalog["wallets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["address"] == expected)
+        .unwrap();
+    let id = &row["id"];
+    let delete = json!({"op":"remove-wallet","id":id,"address":expected,"fileRef":row["fileRef"]});
+    assert!(catalog["locked"] == true && catalog["address"].is_null());
     assert_eq!(
         stale
-            .open_file("Old window", &external, password)
+            .set_wallet_directory(&selected)
             .unwrap_err()
             .to_string(),
         "workspace-reopen"
     );
+
+    let named = ui.execute(json!({"op":"rename-wallet","id":id,"name":"Savings"}), &[])?;
+    assert_eq!(named["wallets"][0]["name"], "Savings");
+    assert_eq!(fs::read(&external)?, original);
+    let mut ui = Workspace::open(&root.0, "regtest", true)?;
+    assert_eq!(
+        ui.execute(json!({"op":"workspace"}), &[])?["wallets"][0]["name"],
+        "Savings"
+    );
+    ui.execute(json!({"op":"select-wallet","id":id}), &[])?;
+    assert_eq!(
+        ui.execute(json!({"op":"unlock"}), password)?["address"],
+        expected
+    );
+
+    let response = ui.execute(json!({"op":"backup","id":id}), password)?;
+    fs::write(
+        &backup,
+        STANDARD.decode(response["envelope"].as_str().unwrap())?,
+    )?;
+    assert_eq!(fs::read(&backup)?, original);
+    let restore =
+        json!({"op":"restore-wallet","name":"Recovered savings","envelope":response["envelope"]});
+    assert_eq!(
+        ui.execute(restore.clone(), password)
+            .unwrap_err()
+            .to_string(),
+        "wallet-already-listed"
+    );
     assert!(
-        one.execute(
-            json!({"op":"remove-wallet","id":id}),
-            b"Wrong removal password"
-        )
-        .is_err()
-    );
-    assert_eq!(
-        one.execute(json!({"op":"remove-wallet","id":id}), password)?["hasWallet"],
-        false
-    );
-    assert_eq!(
-        Workspace::open(&root.0, "regtest", true)?.execute(json!({"op":"workspace"}), &[])?["hasWallet"],
-        false
+        ui.execute(delete.clone(), b"Wrong removal password")
+            .is_err()
     );
     assert_eq!(fs::read(&external)?, original);
+
+    let duplicate = selected.join("Duplicate.wallet");
+    fs::copy(&external, &duplicate)?;
+    let duplicate_row = {
+        std::thread::sleep(std::time::Duration::from_millis(2050));
+        let catalog = ui.execute(json!({"op":"workspace"}), &[])?;
+        assert_eq!(catalog["wallets"].as_array().unwrap().len(), 2);
+        catalog["wallets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["address"] == expected)
+            .unwrap()
+            .clone()
+    };
+    let duplicate_delete =
+        json!({"op":"remove-wallet","id":id,"address":expected,"fileRef":duplicate_row["fileRef"]});
+    assert_eq!(
+        ui.execute(duplicate_delete, password)
+            .unwrap_err()
+            .to_string(),
+        "wallet-delete-duplicate"
+    );
+    fs::remove_file(duplicate)?;
+
+    let moved = selected.join("Moved.wallet");
+    fs::rename(&external, &moved)?;
+    assert_eq!(
+        ui.execute(delete.clone(), password)
+            .unwrap_err()
+            .to_string(),
+        "wallet-file-changed"
+    );
+    assert_eq!(fs::read(&moved)?, original);
+    fs::rename(&moved, &external)?;
+
+    let guard = fs::OpenOptions::new()
+        .write(true)
+        .open(selected.join(".cairn-wallet-workspace.lock"))?;
+    guard.try_lock()?;
+    assert_eq!(
+        ui.execute(delete.clone(), password)
+            .unwrap_err()
+            .to_string(),
+        "workspace-busy"
+    );
+    drop(guard);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // Allow the password check to open the wallet but deny renaming or deleting it.
+        let share_read_write = 1 | 2;
+        let held = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(share_read_write)
+            .open(&external)?;
+        assert_eq!(
+            ui.execute(delete.clone(), password)
+                .unwrap_err()
+                .to_string(),
+            "wallet-delete-filesystem"
+        );
+        assert_eq!(fs::read(&external)?, original);
+        drop(held);
+    }
+    let remaining = ui.execute(delete, password)?;
+    assert!(!external.exists());
+    assert_eq!(remaining["wallets"].as_array().unwrap().len(), 1);
+    assert_eq!(remaining["wallets"][0]["address"], other);
+    assert_eq!(fs::read(&unrelated)?, other_bytes);
+    assert_eq!(fs::read(&backup)?, original);
+    assert_eq!(
+        ui.execute(restore, password)?["wallets"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(
+        ui.execute(json!({"op":"unlock"}), password)?["address"],
+        expected
+    );
+
+    fs::remove_file(&unrelated)?;
+    std::thread::sleep(std::time::Duration::from_millis(2050));
+    assert_eq!(
+        ui.execute(json!({"op":"workspace"}), &[])?["wallets"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    let reset = ui.execute(json!({"op":"default-wallet-directory"}), &[])?;
+    assert_eq!(reset["hasWallet"], false);
     assert_eq!(appearance(&root.0), "system");
     save_appearance(&root.0, "dark")?;
     assert_eq!(appearance(&root.0), "dark");
     assert!(save_appearance(&root.0, "unknown").is_err());
-    assert_eq!(appearance(&root.0), "dark");
     Ok(())
 }
 

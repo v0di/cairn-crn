@@ -1,9 +1,9 @@
 //! Scoped phone wallet transport. Its credentials cannot authorize local administration.
 use std::{
-    collections::BTreeMap,
     io::{self, Read, Write},
     net::{IpAddr, SocketAddr, TcpListener, TcpStream, ToSocketAddrs},
-    sync::{Arc, Mutex},
+    path::Path,
+    sync::Arc,
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
@@ -11,34 +11,87 @@ use std::{
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use rcgen::{CertificateParams, KeyPair};
 use rustls::{
-    ClientConfig, ClientConnection, RootCertStore, ServerConfig, ServerConnection, StreamOwned,
-    client::Resumption,
-    pki_types::{CertificateDer, PrivatePkcs8KeyDer, ServerName},
+    CertificateError, ClientConfig, ClientConnection, DigitallySignedStruct, RootCertStore,
+    ServerConfig, ServerConnection, SignatureScheme, StreamOwned,
+    client::{
+        Resumption,
+        danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
+    },
+    crypto::{WebPkiSupportedAlgorithms, verify_tls13_signature},
+    pki_types::pem::PemObject,
+    pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName, UnixTime},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
-use zeroize::{Zeroize, Zeroizing};
+use zeroize::Zeroizing;
 
 use crate::{
     RunResult,
-    codec::{Id, MAX_TX},
-    consensus::{Network, hash},
+    codec::MAX_TX,
+    consensus::Network,
     hex_array,
     node::Engine,
     rpc,
-    wallet::random,
     wire::{self, Budget},
 };
 
 const MAGIC: &[u8; 4] = b"CRNW";
-const PREFIX: &str = "cairn-wallet:1:";
-const INVITE_SECONDS: u64 = 300;
-const SESSION_SECONDS: u64 = 7 * 86_400;
-const MAX_INVITE: usize = 2300;
+const ALPN: &[u8] = b"cairn-wallet/2";
+const VERSION: u64 = 2;
+const IDENTITY_LIMIT: usize = 8192;
 const MAX_CONNECTIONS: usize = 8;
 const CALL_SECONDS: u64 = 8;
 const MAX_REQUEST: usize = 2 * MAX_TX + 1024;
+const CONNECTION_CODE_PREFIX: &str = "cairn-node:1:";
+const CONNECTION_CODE_MAX: usize = 600;
+
+/// Public wallet connection details. Parsing a code has no network or storage side effects.
+#[derive(Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConnectionDetails {
+    pub address: String,
+    pub network: String,
+    pub fingerprint: String,
+}
+
+impl ConnectionDetails {
+    pub fn new(address: &str, network: Network, fingerprint: &str) -> RunResult<Self> {
+        Ok(Self {
+            address: Host::parse(address, false)?.display(),
+            network: network.name().into(),
+            fingerprint: parse_pin(fingerprint)?.map(hex::encode).unwrap_or_default(),
+        })
+    }
+
+    pub fn encode(&self) -> RunResult<String> {
+        let details = Self::new(
+            &self.address,
+            Network::named(&self.network)?,
+            &self.fingerprint,
+        )?;
+        let code = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&details)?);
+        Ok(format!("{CONNECTION_CODE_PREFIX}{code}"))
+    }
+
+    pub fn decode(code: &str) -> RunResult<Self> {
+        if code.len() > CONNECTION_CODE_MAX {
+            return Err("connection-code-size".into());
+        }
+        let body = code
+            .strip_prefix(CONNECTION_CODE_PREFIX)
+            .ok_or("connection-code-type")?;
+        let bytes = URL_SAFE_NO_PAD
+            .decode(body)
+            .map_err(|_| "connection-code-format")?;
+        let details: Self = serde_json::from_slice(&bytes).map_err(|_| "connection-code-format")?;
+        if details.encode().map_err(|_| "connection-code-details")? != code {
+            return Err("connection-code-format".into());
+        }
+        Ok(details)
+    }
+}
 
 #[derive(Clone)]
 struct Host {
@@ -49,10 +102,12 @@ struct Host {
 
 impl Host {
     fn parse(text: &str, pending_port: bool) -> RunResult<Self> {
+        let text = text.trim();
         if text.len() > 262 || !text.is_ascii() {
             return Err("phone-endpoint".into());
         }
-        let (host, tail) = text.rsplit_once(':').ok_or("phone-endpoint-port")?;
+        let normalized = text.to_ascii_lowercase();
+        let (host, tail) = normalized.rsplit_once(':').ok_or("phone-endpoint-port")?;
         let port: u16 = tail.parse()?;
         if tail != port.to_string() || (port == 0 && !pending_port) {
             return Err("phone-endpoint-port".into());
@@ -130,228 +185,113 @@ impl Host {
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct Invitation {
-    address: String,
+struct Identity {
+    version: u64,
     certificate: String,
-    code: String,
-    expires: u64,
-    network: String,
+    key: Zeroizing<String>,
 }
 
-impl Drop for Invitation {
-    fn drop(&mut self) {
-        self.code.zeroize();
-    }
+fn fingerprint(certificate: &[u8]) -> [u8; 32] {
+    Sha256::digest(certificate).into()
 }
 
-pub struct InvitePreview {
-    pub address: String,
-    pub network: String,
-    pub expires: u64,
-    pub fingerprint: String,
-}
-
-fn decode_invitation(encoded: &str, net: Network) -> RunResult<(Invitation, Host, Vec<u8>)> {
-    let encoded = encoded
-        .strip_prefix(PREFIX)
-        .ok_or("phone-invitation-version")?;
-    if encoded.len() > MAX_INVITE {
-        return Err("phone-invitation-size".into());
-    }
-    let raw = Zeroizing::new(URL_SAFE_NO_PAD.decode(encoded)?);
-    let invitation: Invitation = serde_json::from_slice(&raw)?;
-    if invitation.network != net.storage_name() {
-        return Err("phone-invitation-network".into());
-    }
-    let now = crate::now();
-    if invitation.expires <= now || invitation.expires.saturating_sub(now) > INVITE_SECONDS + 30 {
-        return Err("phone-invitation-expired-or-clock".into());
-    }
-    hex_array::<16>(&invitation.code)?;
-    let endpoint = Host::parse(&invitation.address, false)?;
-    let certificate = URL_SAFE_NO_PAD.decode(invitation.certificate.as_bytes())?;
-    if certificate.is_empty() || certificate.len() > 1024 {
-        return Err("phone-certificate-size".into());
-    }
-    Ok((invitation, endpoint, certificate))
-}
-
-/// Discover the network for a review screen without making a network request.
-pub fn inspect_any(encoded: &str) -> RunResult<InvitePreview> {
-    for name in ["mainnet", "testnet", "regtest"] {
-        match inspect(encoded, Network::named(name)?) {
-            Err(error) if error.to_string() == "phone-invitation-network" => {}
-            result => return result,
+fn self_signed(
+    profile: &Path,
+    host: &Host,
+) -> RunResult<(Vec<CertificateDer<'static>>, PrivateKeyDer<'static>)> {
+    let path = profile.join("wallet-listener-tls.json");
+    let raw = match rpc::bounded(&path, IDENTITY_LIMIT) {
+        Ok(bytes) => Zeroizing::new(bytes),
+        Err(error)
+            if error
+                .downcast_ref::<io::Error>()
+                .is_some_and(|e| e.kind() == io::ErrorKind::NotFound) =>
+        {
+            let key = KeyPair::generate()?;
+            let cert = CertificateParams::new(vec![host.host.clone()])?.self_signed(&key)?;
+            let bytes = Zeroizing::new(serde_json::to_vec(&Identity {
+                version: 1,
+                certificate: URL_SAFE_NO_PAD.encode(cert.der()),
+                key: Zeroizing::new(URL_SAFE_NO_PAD.encode(Zeroizing::new(key.serialize_der()))),
+            })?);
+            crate::store::write_new(&path, &bytes)?;
+            bytes
         }
+        Err(error) => return Err(error),
+    };
+    let identity: Identity = serde_json::from_slice(&raw)?;
+    if identity.version != 1 {
+        return Err("phone-identity-version".into());
     }
-    Err("phone-invitation-unsupported-network".into())
+    Ok((
+        vec![CertificateDer::from(
+            URL_SAFE_NO_PAD.decode(identity.certificate)?,
+        )],
+        PrivatePkcs8KeyDer::from(URL_SAFE_NO_PAD.decode(identity.key.as_bytes())?).into(),
+    ))
 }
 
-pub fn inspect(encoded: &str, net: Network) -> RunResult<InvitePreview> {
-    let (invite, host, certificate) = decode_invitation(encoded, net)?;
-    Ok(InvitePreview {
-        address: host.display(),
-        network: net.name().to_owned(),
-        expires: invite.expires,
-        fingerprint: hex::encode(hash(b"phone-cert", &[&certificate])),
-    })
-}
-
-struct Pending {
-    digest: Id,
-    expires: Instant,
-}
-
-struct Session {
-    id: [u8; 8],
-    deadline: Instant,
-    expires: u64,
-}
-
-#[derive(Default)]
-struct Credentials {
-    pending: Option<Pending>,
-    sessions: BTreeMap<Id, Session>,
-}
-
-pub struct Pairing {
-    host: Host,
-    cert: CertificateDer<'static>,
-    net: Network,
-    credentials: Mutex<Credentials>,
-}
-
-impl Pairing {
-    pub fn issue(&self) -> RunResult<String> {
-        let code = Zeroizing::new(random::<16>()?);
-        let mut credentials = self.credentials.lock().map_err(|_| "phone-state")?;
-        credentials.pending = Some(Pending {
-            digest: hash(b"phone-invite", &[code.as_slice()]),
-            expires: Instant::now() + Duration::from_secs(INVITE_SECONDS),
-        });
-        let raw = Zeroizing::new(serde_json::to_vec(&Invitation {
-            address: self.host.display(),
-            certificate: URL_SAFE_NO_PAD.encode(self.cert.as_ref()),
-            code: hex::encode(*code),
-            expires: crate::now().saturating_add(INVITE_SECONDS),
-            network: self.net.storage_name().to_owned(),
-        })?);
-        Ok(format!(
-            "{PREFIX}{}",
-            URL_SAFE_NO_PAD.encode(raw.as_slice())
-        ))
+fn pem_identity(
+    certificate: &Path,
+    key: &Path,
+) -> RunResult<(Vec<CertificateDer<'static>>, PrivateKeyDer<'static>)> {
+    let bytes = rpc::bounded(certificate, 32 * 1024)?;
+    let chain = CertificateDer::pem_slice_iter(&bytes).collect::<Result<Vec<_>, _>>()?;
+    if chain.is_empty() || chain.len() > 8 {
+        return Err("phone-certificate-chain".into());
     }
-
-    pub fn devices(&self) -> RunResult<Value> {
-        let mut credentials = self.credentials.lock().map_err(|_| "phone-state")?;
-        credentials
-            .sessions
-            .retain(|_, item| item.deadline > Instant::now());
-        let devices = credentials
-            .sessions
-            .values()
-            .map(|item| {
-                json!({
-                    "id":hex::encode(item.id),"expires":item.expires
-                })
-            })
-            .collect::<Vec<_>>();
-        Ok(json!({"devices":devices}))
-    }
-
-    pub fn revoke(&self, id: [u8; 8]) -> RunResult<bool> {
-        let mut credentials = self.credentials.lock().map_err(|_| "phone-state")?;
-        let before = credentials.sessions.len();
-        credentials.sessions.retain(|_, item| item.id != id);
-        Ok(credentials.sessions.len() != before)
-    }
-
-    fn enroll(&self, provided: [u8; 16]) -> RunResult<Value> {
-        let digest = hash(b"phone-invite", &[&provided]);
-        let mut credentials = self.credentials.lock().map_err(|_| "phone-state")?;
-        if credentials.pending.as_ref().is_none_or(|item| {
-            item.expires <= Instant::now() || !bool::from(digest.ct_eq(&item.digest))
-        }) {
-            return Err("phone-invitation-invalid".into());
-        }
-        credentials
-            .sessions
-            .retain(|_, item| item.deadline > Instant::now());
-        if credentials.sessions.len() >= 32 {
-            return Err("phone-device-capacity".into());
-        }
-        let mut id = random::<8>()?;
-        while credentials.sessions.values().any(|item| item.id == id) {
-            id = random()?;
-        }
-        let token = Zeroizing::new(random::<32>()?);
-        let deadline = Instant::now() + Duration::from_secs(SESSION_SECONDS);
-        let expires = crate::now().saturating_add(SESSION_SECONDS);
-        credentials.sessions.insert(
-            hash(b"phone-token", &[token.as_slice()]),
-            Session {
-                id,
-                deadline,
-                expires,
-            },
-        );
-        credentials.pending = None;
-        Ok(json!({"token":hex::encode(*token),"expires":expires,"id":hex::encode(id)}))
-    }
-
-    fn authorized(&self, provided: &[u8; 32]) -> RunResult<bool> {
-        let credentials = self.credentials.lock().map_err(|_| "phone-state")?;
-        let digest = hash(b"phone-token", &[provided]);
-        // Bounded linear scan avoids a secret-dependent early lookup exit.
-        let mut matched = subtle::Choice::from(0);
-        let now = Instant::now();
-        for (expected, session) in &credentials.sessions {
-            matched |=
-                expected.ct_eq(&digest) & subtle::Choice::from(u8::from(session.deadline > now));
-        }
-        Ok(bool::from(matched))
-    }
+    let secret = Zeroizing::new(rpc::bounded(key, 8192)?);
+    let key = PrivateKeyDer::from_pem_slice(&secret)?;
+    Ok((chain, key))
 }
 
 pub struct Gateway {
     listener: TcpListener,
     config: Arc<ServerConfig>,
-    pairing: Arc<Pairing>,
+    net: Network,
+    info: Value,
 }
 
 impl Gateway {
-    pub fn bind(bind: SocketAddr, advertise: &str, net: Network) -> RunResult<Self> {
+    pub fn bind(
+        bind: SocketAddr,
+        advertise: &str,
+        net: Network,
+        profile: &Path,
+        pem: Option<(&Path, &Path)>,
+    ) -> RunResult<Self> {
         let mut host = Host::parse(advertise, true)?;
         let listener = TcpListener::bind(bind)?;
         if host.port == 0 {
             host.port = listener.local_addr()?.port();
         }
         listener.set_nonblocking(true)?;
-        let key = KeyPair::generate()?;
-        let cert = CertificateParams::new(vec![host.host.clone()])?.self_signed(&key)?;
-        let cert = cert.der().clone();
+        let (chain, key) = match pem {
+            Some((certificate, key)) => pem_identity(certificate, key)?,
+            None => self_signed(profile, &host)?,
+        };
+        let digest = fingerprint(chain[0].as_ref());
         let mut tls = ServerConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
             .with_no_client_auth()
-            .with_single_cert(
-                vec![cert.clone()],
-                PrivatePkcs8KeyDer::from(key.serialize_der()).into(),
-            )?;
+            .with_single_cert(chain, key)?;
+        tls.alpn_protocols = vec![ALPN.to_vec()];
         tls.send_tls13_tickets = 0;
+        let info = json!({
+            "address":host.display(),"network":net.name(),
+            "fingerprint":hex::encode(digest),"configuredCertificate":pem.is_some()
+        });
         Ok(Self {
             listener,
             config: Arc::new(tls),
-            pairing: Arc::new(Pairing {
-                host,
-                cert,
-                net,
-                credentials: Mutex::default(),
-            }),
+            net,
+            info,
         })
     }
 
-    pub fn pairing(&self) -> Arc<Pairing> {
-        self.pairing.clone()
+    pub fn info(&self) -> Value {
+        self.info.clone()
     }
+
     pub fn address(&self) -> RunResult<SocketAddr> {
         Ok(self.listener.local_addr()?)
     }
@@ -368,15 +308,14 @@ impl Gateway {
                 && workers.len() < MAX_CONNECTIONS
                 && workers.iter().filter(|item| item.0 == peer.ip()).count() < 3
             {
-                let (config, pairing, engine) =
-                    (self.config.clone(), self.pairing.clone(), engine.clone());
+                let (config, net, engine) = (self.config.clone(), self.net, engine.clone());
                 workers.push((
                     peer.ip(),
                     thread::Builder::new()
                         .name("cairn-phone".into())
                         .stack_size(512 * 1024)
                         .spawn(move || {
-                            let _ = serve_one(stream, config, &pairing, &engine);
+                            let _ = serve_one(stream, config, net, &engine);
                         })?,
                 ));
             }
@@ -438,29 +377,24 @@ fn read_call(stream: &mut impl Read, limit: usize) -> RunResult<Value> {
 fn serve_one(
     tcp: TcpStream,
     config: Arc<ServerConfig>,
-    pairing: &Pairing,
+    net: Network,
     engine: &Engine,
 ) -> RunResult<()> {
     wire::configure(&tcp)?;
     let socket = DeadlineSocket::new(tcp);
     let mut stream = StreamOwned::new(ServerConnection::new(config)?, socket);
     let request = read_call(&mut stream, MAX_REQUEST)?;
-    let result = cross_device_request(engine, pairing, &request);
+    if stream.conn.alpn_protocol() != Some(ALPN) {
+        return Err("phone-protocol".into());
+    }
+    let result = cross_device_request(engine, net, &request);
     let response = match result {
         Ok(data) => json!({"result":data}),
         Err(error) => {
             let detail = error.to_string();
             let public = match detail.as_str() {
-                "phone-invitation-invalid"
-                | "phone-device-capacity"
-                | "phone-authentication"
-                | "phone-network"
-                | "phone-method"
-                | "tip-changed-retry"
-                | "missing-input"
-                | "mempool-conflict"
-                | "mempool-fee"
-                | "mempool-capacity"
+                "phone-network" | "phone-method" | "phone-protocol" | "tip-changed-retry"
+                | "missing-input" | "mempool-conflict" | "mempool-fee" | "mempool-capacity"
                 | "duplicate-tx" => detail.as_str(),
                 _ => "phone-request-rejected",
             };
@@ -472,33 +406,24 @@ fn serve_one(
     Ok(())
 }
 
-fn cross_device_request(engine: &Engine, pairing: &Pairing, request: &Value) -> RunResult<Value> {
-    wire::fields(
-        request,
-        &["version", "network", "token", "method", "params"],
-    )?;
-    if request["version"] != 1 || request["network"] != pairing.net.id {
+fn cross_device_request(engine: &Engine, net: Network, request: &Value) -> RunResult<Value> {
+    wire::fields(request, &["version", "network", "method", "params"])?;
+    if request["version"] != VERSION {
+        return Err("phone-protocol".into());
+    }
+    if request["network"] != net.id {
         return Err("phone-network".into());
     }
-    let token = wire::text(request, "token")?;
     let method = wire::text(request, "method")?;
     let params = &request["params"];
-    if method == "pair" {
-        wire::fields(params, &[])?;
-        return pairing.enroll(hex_array(token)?);
-    }
-    if !pairing.authorized(&Zeroizing::new(hex_array(token)?))? {
-        return Err("phone-authentication".into());
-    }
     match method {
         "status" => {
             wire::fields(params, &[])?;
             let (id, header) = engine.store.tip()?;
-            Ok(json!({"network":pairing.net.name(),"tip":hex::encode(id),"height":header.height}))
+            Ok(json!({"network":net.name(),"tip":hex::encode(id),"height":header.height}))
         }
-        "utxos" | "wallet-view" | "history" | "transaction" | "submit-tx" => {
-            rpc::dispatch(engine, method, params)
-        }
+        "utxos" | "wallet-view" | "wallet-change" | "history" | "transaction" | "submit-tx"
+        | "fee-estimates" => rpc::dispatch(engine, method, params),
         _ => Err("phone-method".into()),
     }
 }
@@ -506,27 +431,29 @@ fn cross_device_request(engine: &Engine, pairing: &Pairing, request: &Value) -> 
 pub struct PhoneClient {
     host: Host,
     config: Arc<ClientConfig>,
-    certificate: Vec<u8>,
+    pin: Option<[u8; 32]>,
     net: Network,
-    token: Zeroizing<[u8; 32]>,
-    pub expires: u64,
+    traffic: Arc<crate::traffic::Traffic>,
 }
 
 fn exchange(
     config: Arc<ClientConfig>,
     host: &Host,
     net: Network,
-    token: &str,
     method: &str,
     params: Value,
+    traffic: &crate::traffic::Traffic,
 ) -> RunResult<Value> {
     let tcp = host.connect()?;
     let server = ClientConnection::new(config, host.name.clone())?;
-    let mut stream = StreamOwned::new(server, DeadlineSocket::new(tcp));
+    let mut stream = StreamOwned::new(
+        server,
+        crate::traffic::Metered(DeadlineSocket::new(tcp), traffic),
+    );
     // Complete TLS before the first application write. The socket's short read
     // timeout polls for progress and must not abort a handshake that can continue.
     while stream.conn.is_handshaking() {
-        stream.sock.check().map_err(|_| "phone-timeout")?;
+        stream.sock.0.check().map_err(|_| "phone-timeout")?;
         match stream.conn.complete_io(&mut stream.sock) {
             Ok((0, 0)) if stream.conn.is_handshaking() => return Err("peer-closed".into()),
             Ok(_) => {}
@@ -538,16 +465,27 @@ fn exchange(
                         | io::ErrorKind::Interrupted
                 ) => {}
             Err(error) => {
-                stream.sock.check().map_err(|_| "phone-timeout")?;
+                stream.sock.0.check().map_err(|_| "phone-timeout")?;
+                if matches!(
+                    error
+                        .get_ref()
+                        .and_then(|cause| cause.downcast_ref::<rustls::Error>()),
+                    Some(rustls::Error::InvalidCertificate(_))
+                ) {
+                    return Err("phone-identity".into());
+                }
                 return Err(error.into());
             }
         }
+    }
+    if stream.conn.alpn_protocol() != Some(ALPN) {
+        return Err("phone-protocol".into());
     }
     wire::write(
         &mut stream,
         MAGIC,
         &json!({
-            "version":1,"network":net.id,"method":method,"token":token,"params":params,
+            "version":VERSION,"network":net.id,"method":method,"params":params,
         }),
     )?;
     stream.flush()?;
@@ -561,107 +499,345 @@ fn exchange(
         .ok_or_else(|| "phone-response".into())
 }
 
+pub fn validate_address(address: &str, pin: &str) -> RunResult<()> {
+    Host::parse(address, false)?;
+    parse_pin(pin)?;
+    Ok(())
+}
+
+fn parse_pin(pin: &str) -> RunResult<Option<[u8; 32]>> {
+    let pin = pin.trim();
+    if pin.is_empty() {
+        return Ok(None);
+    }
+    if pin.len() != 64 {
+        return Err("phone-fingerprint".into());
+    }
+    Ok(Some(
+        hex_array(&pin.to_ascii_lowercase()).map_err(|_| "phone-fingerprint")?,
+    ))
+}
+
 impl PhoneClient {
-    pub fn pair(encoded: &str, net: Network) -> RunResult<Self> {
-        let (invite, host, cert) = decode_invitation(encoded, net)?;
-        let config = client_config(&cert)?;
-        let response = exchange(config.clone(), &host, net, &invite.code, "pair", json!({}))?;
-        let token = Zeroizing::new(hex_array(wire::text(&response, "token")?)?);
-        let expires = response["expires"].as_u64().ok_or("phone-session-expiry")?;
-        if expires <= crate::now() || expires.saturating_sub(crate::now()) > SESSION_SECONDS + 30 {
-            return Err("phone-session-expiry".into());
-        }
-        Ok(Self {
-            host,
-            config,
-            certificate: cert,
+    pub fn connect(address: &str, pin: &str, net: Network) -> RunResult<Self> {
+        let details = ConnectionDetails::new(address, net, pin)?;
+        let client = Self::from_saved(&details.address, &details.trust()?, net)?;
+        client.verify()?;
+        Ok(client)
+    }
+
+    pub(crate) fn verify(&self) -> RunResult<Value> {
+        self.call("status", json!({}))
+    }
+
+    pub(crate) fn from_saved(address: &str, trust: &SavedTrust, net: Network) -> RunResult<Self> {
+        Ok(Self::new(
+            Host::parse(address, false)?,
+            trust.pin()?,
             net,
-            token,
-            expires,
-        })
+            public_roots(),
+        ))
+    }
+
+    pub(crate) fn trust(&self) -> SavedTrust {
+        SavedTrust::from_pin(self.pin)
+    }
+
+    fn new(host: Host, pin: Option<[u8; 32]>, net: Network, roots: RootCertStore) -> Self {
+        Self {
+            host,
+            pin,
+            net,
+            config: client_config(pin, roots),
+            traffic: Arc::default(),
+        }
     }
 
     pub fn network(&self) -> Network {
         self.net
     }
+
     pub fn address(&self) -> String {
         self.host.display()
     }
 
-    pub(crate) fn save(&self, path: &std::path::Path) -> RunResult<()> {
-        let token = Zeroizing::new(hex::encode(*self.token));
-        let bytes = Zeroizing::new(serde_json::to_vec(&SavedConnection {
-            address: self.address(),
-            certificate: URL_SAFE_NO_PAD.encode(&self.certificate),
-            expires: self.expires,
-            network: self.net.storage_name().to_owned(),
-            token: token.to_string(),
-        })?);
-        crate::store::replace_private(path, &bytes)
+    pub(crate) fn save(&self, path: &Path) -> RunResult<()> {
+        crate::store::replace_private(
+            path,
+            &serde_json::to_vec(&SavedConnection {
+                version: VERSION,
+                address: self.address(),
+                trust: self.trust(),
+                network: self.net.storage_name().to_owned(),
+            })?,
+        )
     }
 
-    pub(crate) fn open(path: &std::path::Path, net: Network) -> RunResult<Self> {
+    pub(crate) fn open(path: &Path, net: Network) -> RunResult<Self> {
         let bytes = Zeroizing::new(rpc::bounded(path, 4096)?);
-        let saved: SavedConnection = serde_json::from_slice(&bytes)?;
-        if saved.network != net.storage_name()
-            || saved.expires <= crate::now()
-            || saved.expires.saturating_sub(crate::now()) > SESSION_SECONDS + 30
-        {
-            return Err("phone-session-expired-or-network".into());
+        let saved: SavedConnection =
+            serde_json::from_slice(&bytes).map_err(|_| "phone-connection-upgrade")?;
+        if saved.version != VERSION || saved.network != net.storage_name() {
+            return Err("phone-connection-upgrade".into());
         }
-        let host = Host::parse(&saved.address, false)?;
-        let cert = URL_SAFE_NO_PAD.decode(saved.certificate.as_bytes())?;
-        let config = client_config(&cert)?;
-        Ok(Self {
-            host,
-            config,
-            certificate: cert,
-            net,
-            token: Zeroizing::new(hex_array(&saved.token)?),
-            expires: saved.expires,
-        })
+        Self::from_saved(&saved.address, &saved.trust, net)
     }
 
     pub fn call(&self, method: &str, params: Value) -> RunResult<Value> {
-        if crate::now() >= self.expires {
-            return Err("phone-session-expired".into());
-        }
-        exchange(
+        let response = exchange(
             self.config.clone(),
             &self.host,
             self.net,
-            &Zeroizing::new(hex::encode(*self.token)),
             method,
             params,
-        )
+            &self.traffic,
+        )?;
+        if method == "status" {
+            if response["network"] != self.net.name() {
+                return Err("phone-network".into());
+            }
+            if !response["height"].is_u64()
+                || response["tip"]
+                    .as_str()
+                    .and_then(|tip| hex_array::<32>(tip).ok())
+                    .is_none()
+            {
+                return Err("phone-response".into());
+            }
+        }
+        Ok(response)
+    }
+
+    pub(crate) fn measured(mut self, root: &Path, id: &str) -> Self {
+        self.traffic = crate::traffic::Traffic::wallet(root, id);
+        self
+    }
+
+    pub(crate) fn traffic(&self) -> Option<crate::traffic::Sample> {
+        self.traffic.sample()
     }
 }
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct SavedConnection {
+    version: u64,
     address: String,
-    certificate: String,
-    expires: u64,
     network: String,
-    token: String,
+    trust: SavedTrust,
 }
 
-impl Drop for SavedConnection {
-    fn drop(&mut self) {
-        self.token.zeroize();
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum SavedTrust {
+    PublicCa,
+    Fingerprint(String),
+}
+
+impl SavedTrust {
+    pub(crate) fn from_pin(pin: Option<[u8; 32]>) -> Self {
+        pin.map_or(Self::PublicCa, |pin| Self::Fingerprint(hex::encode(pin)))
+    }
+
+    pub(crate) fn pin(&self) -> RunResult<Option<[u8; 32]>> {
+        match self {
+            Self::PublicCa => Ok(None),
+            Self::Fingerprint(pin) => Ok(Some(parse_pin(pin)?.ok_or("phone-fingerprint")?)),
+        }
     }
 }
 
-fn client_config(cert: &[u8]) -> RunResult<Arc<ClientConfig>> {
-    if cert.is_empty() || cert.len() > 1024 {
-        return Err("phone-certificate-size".into());
+impl ConnectionDetails {
+    pub(crate) fn trust(&self) -> RunResult<SavedTrust> {
+        Ok(SavedTrust::from_pin(parse_pin(&self.fingerprint)?))
     }
-    let mut trust = RootCertStore::empty();
-    trust.add(CertificateDer::from(cert))?;
-    let mut tls = ClientConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
-        .with_root_certificates(trust)
-        .with_no_client_auth();
+}
+
+fn public_roots() -> RootCertStore {
+    RootCertStore {
+        roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
+    }
+}
+
+#[derive(Debug)]
+struct PinnedCertificate {
+    pin: [u8; 32],
+    algorithms: WebPkiSupportedAlgorithms,
+}
+
+impl ServerCertVerifier for PinnedCertificate {
+    fn verify_server_cert(
+        &self,
+        certificate: &CertificateDer<'_>,
+        _: &[CertificateDer<'_>],
+        _: &ServerName<'_>,
+        _: &[u8],
+        _: UnixTime,
+    ) -> Result<ServerCertVerified, rustls::Error> {
+        if bool::from(fingerprint(certificate.as_ref()).ct_eq(&self.pin)) {
+            return Ok(ServerCertVerified::assertion());
+        }
+        Err(rustls::Error::InvalidCertificate(
+            CertificateError::ApplicationVerificationFailure,
+        ))
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        _: &[u8],
+        _: &CertificateDer<'_>,
+        _: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        Err(rustls::Error::General("Cairn requires TLS 1.3".into()))
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        signature: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        verify_tls13_signature(message, cert, signature, &self.algorithms)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.algorithms.supported_schemes()
+    }
+}
+
+fn client_config(pin: Option<[u8; 32]>, roots: RootCertStore) -> Arc<ClientConfig> {
+    let builder = ClientConfig::builder_with_protocol_versions(&[&rustls::version::TLS13]);
+    let mut tls = match pin {
+        Some(pin) => builder
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(PinnedCertificate {
+                pin,
+                algorithms: rustls::crypto::ring::default_provider()
+                    .signature_verification_algorithms,
+            }))
+            .with_no_client_auth(),
+        None => builder.with_root_certificates(roots).with_no_client_auth(),
+    };
+    tls.alpn_protocols = vec![ALPN.to_vec()];
     tls.resumption = Resumption::disabled();
-    Ok(Arc::new(tls))
+    Arc::new(tls)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn connection_qr_is_bounded_canonical_and_type_specific() -> RunResult<()> {
+        let net = Network::named("testnet")?;
+        let pin = "8A".repeat(32);
+        for address in [
+            "NODE.EXAMPLE:39491",
+            "100.64.12.21:56758",
+            "[2001:db8::1]:1234",
+        ] {
+            for certificate in [pin.as_str(), ""] {
+                let details = ConnectionDetails::new(address, net, certificate)?;
+                let encoded = details.encode()?;
+                assert_eq!(ConnectionDetails::decode(&encoded)?, details);
+                assert!(ConnectionDetails::decode(&(encoded + "=")).is_err());
+            }
+        }
+        for raw in [
+            r#"{"address":"host:1","network":"testnet","fingerprint":"","password":"unexpected"}"#,
+            r#"{"address":"host:1","address":"other:2","network":"testnet","fingerprint":""}"#,
+            r#"{"address":"host:1","network":"unknown","fingerprint":""}"#,
+            r#"{"address":"https://host:1","network":"testnet","fingerprint":""}"#,
+            r#"{"address":"host:1","network":"testnet","fingerprint":"bad"}"#,
+            r#"{"address":"host:1","network":"testnet"}"#,
+            r#"{"network":"testnet","address":"host:1","fingerprint":""}"#,
+        ] {
+            let encoded = format!("{CONNECTION_CODE_PREFIX}{}", URL_SAFE_NO_PAD.encode(raw));
+            assert!(ConnectionDetails::decode(&encoded).is_err(), "{raw}");
+        }
+        assert!(ConnectionDetails::decode(&"x".repeat(601)).is_err());
+        assert!(ConnectionDetails::decode("cairn-node:2:a").is_err());
+        assert!(ConnectionDetails::decode(&crate::wallet::address(net, [42; 32])?).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn hostname_validation_and_alpn_with_configured_pem() -> RunResult<()> {
+        let directory = std::env::temp_dir().join(format!(
+            "cairn-phone-pki-{}",
+            hex::encode(crate::wallet::random::<16>()?)
+        ));
+        std::fs::create_dir(&directory)?;
+        let checked = (|| -> RunResult<()> {
+            let key = KeyPair::generate()?;
+            let certificate =
+                CertificateParams::new(vec!["localhost".into()])?.self_signed(&key)?;
+            let cert_path = directory.join("test-certificate.pem");
+            let key_path = directory.join("test-key.pem");
+            let pem = |label: &str, bytes: &[u8]| {
+                format!(
+                    "-----BEGIN {label}-----\n{}\n-----END {label}-----\n",
+                    base64::engine::general_purpose::STANDARD.encode(bytes)
+                )
+            };
+            crate::store::write_new(&cert_path, pem("CERTIFICATE", certificate.der()).as_bytes())?;
+            let pem_key = Zeroizing::new(pem("PRIVATE KEY", &Zeroizing::new(key.serialize_der())));
+            crate::store::write_new(&key_path, pem_key.as_bytes())?;
+            let net = Network::named("regtest")?;
+            let store =
+                crate::store::Store::open(&directory, net, None, crate::store::DEFAULT_DISK)?;
+            let gateway = Gateway::bind(
+                "127.0.0.1:0".parse()?,
+                "localhost:0",
+                net,
+                &directory,
+                Some((&cert_path, &key_path)),
+            )?;
+            let endpoint = Host::parse(wire::text(&gateway.info(), "address")?, false)?;
+            let engine = Arc::new(Engine::new(store));
+            let server = engine.clone();
+            let worker = thread::spawn(move || gateway.serve(server));
+            let checks = (|| -> RunResult<()> {
+                let mut roots = RootCertStore::empty();
+                roots.add(certificate.der().clone())?;
+                let client = PhoneClient::new(endpoint.clone(), None, net, roots.clone());
+                assert_eq!(client.call("status", json!({}))?["network"], "regtest");
+                let wrong_host = Host::parse(&format!("127.0.0.1:{}", endpoint.port), false)?;
+                let mismatched = PhoneClient::new(wrong_host, None, net, roots.clone());
+                assert_eq!(
+                    mismatched
+                        .call("status", json!({}))
+                        .unwrap_err()
+                        .to_string(),
+                    "phone-identity"
+                );
+                let mut wrong_protocol = client_config(None, roots);
+                Arc::get_mut(&mut wrong_protocol)
+                    .ok_or("TLS config shared")?
+                    .alpn_protocols
+                    .clear();
+                assert_eq!(
+                    exchange(
+                        wrong_protocol,
+                        &endpoint,
+                        net,
+                        "status",
+                        json!({}),
+                        &crate::traffic::Traffic::default()
+                    )
+                    .unwrap_err()
+                    .to_string(),
+                    "phone-protocol"
+                );
+                Ok(())
+            })();
+            engine
+                .stop
+                .store(true, std::sync::atomic::Ordering::Release);
+            worker.join().map_err(|_| "test server")??;
+            checks
+        })();
+        std::fs::remove_dir_all(directory)?;
+        checked
+    }
 }

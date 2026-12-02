@@ -131,9 +131,7 @@ mod tests {
 
     impl Drop for Profile {
         fn drop(&mut self) {
-            if let Ok(endpoint) = Endpoint::for_profile(&self.0, self.1) {
-                let _ = endpoint.call("shutdown", json!({}));
-            }
+            let _ = cairn_rust::rpc::stop_profile(&self.0, self.1);
         }
     }
 
@@ -157,11 +155,34 @@ mod tests {
                 .args(["--port", "0", "--rpc-port", "0"]);
             Ok(cmd)
         })?;
-        assert!(matches!(result, Update::NodeStatus(..)));
-        let admin = Endpoint::for_profile(&profile.0, net)?;
-        let invitation = admin.call("phone-invite", json!({}))?;
-        let phone = PhoneClient::pair(cairn_rust::wire::text(&invitation, "invitation")?, net)?;
-        let address: SocketAddrV4 = phone.address().parse()?;
+        // The launcher can report a valid starting state before the node is ready.
+        // Require authenticated readiness below in both cases.
+        assert!(matches!(
+            result,
+            Update::NodeStatus(..) | Update::Notice(Notice::Info(_))
+        ));
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        let admin = loop {
+            match Endpoint::for_profile(&profile.0, net) {
+                Ok(endpoint)
+                    if endpoint
+                        .call("status", json!({}))
+                        .is_ok_and(|status| status["network"] == net.name()) =>
+                {
+                    break endpoint;
+                }
+                _ if std::time::Instant::now() >= deadline => {
+                    return Err("local node did not reach authenticated readiness".into());
+                }
+                _ => thread::sleep(Duration::from_millis(50)),
+            }
+        };
+        let info = admin.call("phone-info", json!({}))?;
+        let phone = PhoneClient::connect(
+            cairn_rust::wire::text(&info, "address")?,
+            cairn_rust::wire::text(&info, "fingerprint")?,
+            net,
+        )?;
         assert_eq!(*address.ip(), Ipv4Addr::LOCALHOST);
         assert_ne!(address.port(), preferred_port);
         assert_eq!(phone.call("status", json!({}))?["height"], 0);
@@ -175,6 +196,7 @@ mod tests {
         job.run(&admin, net, &reward, 2, crate::mining::Engine::Cpu)?;
         assert_eq!(job.completed(), 2);
         assert_eq!(phone.call("status", json!({}))?["height"], 2);
+        cairn_rust::rpc::stop_profile(&profile.0, net)?;
         Ok(())
     }
 }

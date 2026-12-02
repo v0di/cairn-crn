@@ -1,0 +1,95 @@
+package org.cairn.wallet;
+
+import android.text.TextUtils;
+import android.view.View;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+import androidx.core.view.ViewCompat;
+import java.util.function.Consumer;
+
+final class SavedNodeCard {
+    private SavedNodeCard() {}
+
+    static LinearLayout create(Ink ui,String name,String endpoint,String state,boolean active,boolean expanded,
+                               Consumer<Boolean> changed,Runnable test,Runnable select,Runnable edit,Runnable remove){
+        var card=ui.card(0);
+        int fill=active?ui.p.selected():ui.p.paper();
+        card.setBackground(ui.surface(fill,Ink.CARD_RADIUS,ui.p.line()));
+        var header=ui.row();
+        header.setMinimumHeight(ui.dp(52));
+        header.setPadding(ui.dp(13),ui.dp(8),ui.dp(13),ui.dp(8));
+        var identity=ui.column();
+        var title=ui.label(name,14,ui.p.text(),true);
+        title.setMaxLines(2);
+        title.setEllipsize(TextUtils.TruncateAt.END);
+        ui.add(identity,title,0);
+        var type=ui.row();
+        Ink.Glyph glyph=statusIcon(state);
+        int color=switch(state){
+            case "connected","reachable"->ui.p.green();
+            case "disconnected","unreachable"->ui.p.red();
+            default->ui.p.quiet();
+        };
+        type.addView(ui.icon(glyph,color),new LinearLayout.LayoutParams(ui.dp(12),ui.dp(12)));
+        var kind=ui.label("Wallet endpoint",11,ui.p.quiet(),false);
+        var kindSize=new LinearLayout.LayoutParams(-2,-2);kindSize.setMarginStart(ui.dp(4));
+        type.addView(kind,kindSize);ui.add(identity,type,3);
+        if(active)ui.add(identity,ui.label("Selected",11,ui.p.teal(),true),3);
+        var caption=ui.label(endpoint,12,ui.p.quiet(),false);
+        caption.setMaxLines(1);
+        caption.setEllipsize(TextUtils.TruncateAt.END);
+        ui.add(identity,caption,3);
+        String status=switch(state){
+            case "connected"->"Connected";
+            case "disconnected"->"Offline";
+            case "reachable"->"Last test reached the endpoint";
+            case "unreachable"->"Last test could not reach the endpoint";
+            case "retrying","connecting"->"Checking connection";
+            default->"Not tested";
+        };
+        ui.add(identity,ui.signal(status,color,11),3);
+        ui.expand(header,identity);
+        var disclosure=ui.label("",12,ui.p.teal(),true);
+        var disclosureSize=new LinearLayout.LayoutParams(-2,-2);
+        disclosureSize.setMarginStart(ui.dp(10));
+        header.addView(disclosure,disclosureSize);
+        ui.add(card,header,0);
+
+        var details=ui.column();
+        details.setPadding(ui.dp(13),0,ui.dp(13),ui.dp(11));
+        ui.rule(details,3);
+        var address=ui.row();
+        ui.expand(address,ui.identifier(endpoint));
+        address.addView(ui.inlineCopy("Copy wallet endpoint",()->{
+            if(ui.context instanceof WalletActivity owner)owner.copy(endpoint,"Wallet endpoint copied");
+        }));
+        ui.add(details,address,6);
+        ui.add(details,ui.button("Test connection",null,false,test),7);
+        if(!active)ui.add(details,ui.button("Use this node",null,true,select),6);
+        ui.add(details,ui.button("Edit name",null,false,edit),6);
+        ui.add(details,ui.button("Remove node",null,false,remove),6);
+        ui.add(card,details,0);
+
+        String accessibleName=name+(active?", selected, ":", ")+status;
+        showDetails(details,disclosure,header,expanded);
+        ui.clickable(header,accessibleName,fill,0,()->{
+            boolean open=details.getVisibility()!=View.VISIBLE;
+            showDetails(details,disclosure,header,open);
+            changed.accept(open);
+        });
+        return card;
+    }
+
+    static Ink.Glyph statusIcon(String state){
+        return switch(state){
+            case "disconnected","unreachable"->Ink.Glyph.LIGHTNING_OFF;
+            default->Ink.Glyph.LIGHTNING;
+        };
+    }
+
+    private static void showDetails(LinearLayout details,TextView disclosure,View header,boolean open){
+        details.setVisibility(open?View.VISIBLE:View.GONE);
+        disclosure.setText(open?"Hide":"Details");
+        ViewCompat.setStateDescription(header,open?"Expanded":"Collapsed");
+    }
+}

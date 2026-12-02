@@ -4,6 +4,24 @@ import static org.junit.Assert.assertEquals;
 import org.junit.Test;
 
 public final class WalletLogicTest {
+    @Test public void nodeFiltersCombineNetworkTypeAndObservedStatus(){
+        assertEquals(true,Controls.matchesNode("mainnet","wallet","reachable",1,1,2));
+        assertEquals(false,Controls.matchesNode("regtest","wallet","reachable",1,1,2));
+        assertEquals(false,Controls.matchesNode("mainnet","wallet","untested",1,1,2));
+        assertEquals("1.5 KB",WalletPane.bytes(1500));
+        assertEquals("0 B",WalletPane.bytes(0));
+    }
+    @Test public void nativeBackKeepsWorkflowContext(){
+        var home=WalletPane.Screen.HOME;
+        var wallets=WalletPane.Screen.WALLETS;
+        var network=WalletPane.Screen.NETWORK;
+        assertEquals(wallets,WalletActivity.backDestination(WalletPane.Screen.SETUP,wallets,home));
+        assertEquals(network,WalletActivity.backDestination(WalletPane.Screen.LOCKED,home,network));
+        assertEquals(network,WalletActivity.backDestination(WalletPane.Screen.CONNECT_NODE,home,home));
+        assertEquals(WalletPane.Screen.SEND,WalletActivity.backDestination(WalletPane.Screen.SCANNER,home,home));
+        assertEquals(WalletPane.Screen.REVIEW,WalletActivity.backDestination(WalletPane.Screen.AUTHORIZE,home,home));
+        assertEquals(WalletPane.Screen.ACTIVITY,WalletActivity.backDestination(WalletPane.Screen.TRANSACTION,home,home));
+    }
     @Test public void balanceUsesExactGrainsAndDistinguishesMissingFromZero() {
         assertEquals("—",WalletPane.money(""));
         assertEquals("0.00",WalletPane.money("0"));
@@ -41,13 +59,25 @@ public final class WalletLogicTest {
     @Test public void nodeErrorsDistinguishTheRouteFromTheWalletListener() {
         assertEquals("Your phone has no network route to this address. Check that it can reach the computer on your network.",
             WalletActivity.message("phone-route-unreachable"));
-        assertEquals("The address refused the wallet connection. Start phone access on the node and scan a fresh QR.",
+        assertEquals("The address refused the wallet connection. Check that the node is running and the wallet port is open.",
             WalletActivity.message("phone-port-refused"));
+    }
+
+    @Test public void endpointIconOnlySlashesEstablishedFailures() {
+        for (String state : new String[]{"connected","reachable","retrying","untested"})
+            assertEquals(Ink.Glyph.LIGHTNING,SavedNodeCard.statusIcon(state));
+        for (String state : new String[]{"disconnected","unreachable"})
+            assertEquals(Ink.Glyph.LIGHTNING_OFF,SavedNodeCard.statusIcon(state));
     }
 
     @Test public void credentialsAndPairingErrorsKeepTheirRecoveryActions() {
         assertEquals("That password didn’t unlock this wallet.",WalletActivity.message("wallet-authentication-failed"));
-        assertEquals("Pair again with a fresh invitation from this node.",WalletActivity.message("phone-session-expired"));
-        assertEquals("Choose the network that matches this address or node.",WalletActivity.message("phone-invitation-network"));
+        assertEquals("Add the node again by entering its address.",WalletActivity.message("phone-connection-upgrade"));
+        assertEquals("Choose the network that matches this address or node.",WalletActivity.message("phone-network"));
+    }
+    @org.junit.Test public void onlyCrossNetworkSwitchesWithoutWalletsRequireSetup(){
+        org.junit.Assert.assertTrue(WalletActivity.requiresNetworkWallet("testnet","regtest",false));
+        org.junit.Assert.assertFalse(WalletActivity.requiresNetworkWallet("testnet","regtest",true));
+        org.junit.Assert.assertFalse(WalletActivity.requiresNetworkWallet("testnet","testnet",false));
     }
 }

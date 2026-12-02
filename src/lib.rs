@@ -2,15 +2,18 @@
 
 pub mod codec;
 pub mod consensus;
+pub mod fees;
 pub mod ledger;
 pub mod node;
 pub mod phone;
 pub mod phone_wallet;
 pub mod rpc;
 pub mod store;
+mod traffic;
 pub mod wallet;
 pub mod wallet_client;
 mod wallet_snapshot;
+mod wallet_updates;
 pub mod wire;
 
 pub type RunResult<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;

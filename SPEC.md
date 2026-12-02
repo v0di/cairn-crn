@@ -8,8 +8,8 @@
 ## Mobile and history acceptance
 
 - Index selected-chain wallet history by address. Show received, spent and net grains, block position and confirmations. Switch visible history atomically during a reorganisation. Retain history on new pruned profiles and verify it against independent archival replay.
-- Pair over explicit hostname or IP with an expiring, one-use invitation. Verify an application-scoped TLS identity and the intended network. Keep pairing secret and admin credentials out of process arguments and release files. The remote API can query public ledger data and submit signed transactions. It provides no mining, node control or signing operations.
-- Provide native Android and iOS applications with shared Rust transaction and wallet logic, encrypted backup compatibility, camera QR and manual pairing, receive QR, balances, history and deliberate payment confirmation. Validate native builds and exercise device or simulator flows where available.
+- Connect by hostname or IP and port. Verify the TLS identity and intended network before saving. Keep admin credentials and server private keys out of process arguments and release files. The remote API can query public ledger data and submit signed transactions. It provides no mining, node control or signing operations.
+- Provide native Android and iOS applications with shared Rust transaction and wallet logic, encrypted backup compatibility, payment QR, node address entry, receive QR, balances, history and deliberate payment confirmation. Validate native builds and exercise device or simulator flows where available.
 
 ## Linux CLI archive acceptance
 
@@ -19,7 +19,7 @@
 ## Desktop wallet refresh acceptance
 
 - Render the six wallet and operator views at compact and desktop widths in the Cairn light and dark palettes. Keep private amounts masked across Overview, Send, and Activity.
-- Provide a copyable receiving address and its QR, a separate expiring phone-pairing QR for eligible nodes, and an explicit mining destination and count.
+- Provide a copyable receiving address and its QR, copyable wallet connection details for eligible nodes, and an explicit mining destination and count.
 - Run the native Windows release in an isolated profile and distribute complete source and checksum-verified artifacts without live data or credentials.
 - Choose an existing or new wallet file, backup source and destination, and node data directory with the system picker. Cancel without changing the active path. Restore only into a new wallet file.
 - Confirm explicit completed wallet actions in a banner that clears automatically. Show node connection success only after an authenticated response, and distinguish a selected folder from a running node.
@@ -29,13 +29,13 @@
 ## M35 wallet refresh and distribution acceptance
 
 - Use one bounded request for a balance and an optional first history page pinned to the same tip. Keep manual actions responsive, and discard stale background responses after switching wallets or networks.
-- Use semantic colors and textual labels. Preserve the previous local phone pairing if a replacement cannot be saved.
+- Use semantic colors and textual labels. Preserve the previous wallet connection if a replacement cannot be saved.
 - At the current protocol settings, independently mine and replay an isolated block on Regtest, Testnet, and Mainnet. Verify packaged bytes against their respective checksum and platform records.
 - Exercise a full disposable filesystem and demonstrate recovery of unchanged encrypted wallet and chain database files. Record the exact fault and recovery scope.
 
 ## Wallet workspace acceptance
 
-- The desktop, Android, and iOS presentation trees are independent of the previous clients. Use the same wallet envelope and pinned node invitation format.
+- The desktop, Android, and iOS presentation trees are independent of the previous clients. Use the same wallet envelope and address-based wallet protocol.
 - Start existing wallets locked. Verify both opening an existing envelope and restoring a backup without changing the original. Changing wallets or networks clears the session and payment review. Account for amount and fee in integer grains.
-- Cover desktop layout at its minimum width and a regular width in both themes. Verify payment and pairing QR paths, failure messages, and lock behavior. Run Android lint, native package checks, and an isolated device or simulator smoke. Run an Xcode simulator build.
+- Cover desktop layout at its minimum width and a regular width in both themes. Verify payment QR, address-based node connection, failure messages, and lock behavior. Run Android lint, native package checks, and an isolated device or simulator smoke. Run an Xcode simulator build.
 - Change the standard launcher for a platform after its native compatibility and startup checks pass. Keep open items and the paths to candidate packages in the validation report.

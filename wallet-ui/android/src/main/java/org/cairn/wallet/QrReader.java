@@ -42,6 +42,9 @@ final class QrReader implements AutoCloseable {
     private ImageAnalysis decoder;
     private Camera camera;
     private boolean torch, closed;
+    // Accessed only by the single decoder worker.
+    private byte[] luminance;
+    private MultiFormatReader frameReader;
 
     void bind(Context context,LifecycleOwner owner,PreviewView surface,Consumer<String> accepted,Runnable ready,Runnable failed){
         var callback=ContextCompat.getMainExecutor(context);
@@ -75,9 +78,12 @@ final class QrReader implements AutoCloseable {
     @Override public void close(){
         if(closed)return;
         closed=true;
-        if(decoder!=null)decoder.clearAnalyzer();
-        if(provider!=null && preview!=null && decoder!=null)provider.unbind(preview,decoder);
-        analysis.shutdownNow();
+        try{
+            if(decoder!=null)decoder.clearAnalyzer();
+            if(provider!=null && preview!=null && decoder!=null)provider.unbind(preview,decoder);
+        }finally{
+            analysis.shutdownNow();
+        }
     }
 
     private static MultiFormatReader reader(){
@@ -86,22 +92,26 @@ final class QrReader implements AutoCloseable {
         var reader=new MultiFormatReader();reader.setHints(hints);return reader;
     }
 
-    private static String readFrame(ImageProxy proxy){
+    private String readFrame(ImageProxy proxy){
         int w=proxy.getWidth(),h=proxy.getHeight();
         if(w<=0 || h<=0 || w>1600 || h>1600 || proxy.getPlanes().length==0)return null;
         var plane=proxy.getPlanes()[0];var bytes=plane.getBuffer().duplicate();
         int start=bytes.position(),row=plane.getRowStride(),pixel=plane.getPixelStride();
         if(row<=0 || pixel<=0 || (long)(h-1)*row+(long)(w-1)*pixel>=bytes.remaining())return null;
-        byte[] color=new byte[w*h];
+        int size=w*h;
+        if(luminance==null||luminance.length<size)luminance=new byte[size];
+        byte[] color=luminance;
         if(pixel==1){
             for(int y=0;y<h;y++){bytes.position(start+y*row);bytes.get(color,y*w,w);}
         }else{
             for(int y=0;y<h;y++)for(int x=0;x<w;x++)color[y*w+x]=bytes.get(start+y*row+x*pixel);
         }
+        if(frameReader==null)frameReader=reader();
         try{
             var image=new PlanarYUVLuminanceSource(color,w,h,0,0,w,h,false);
-            return accepted(reader().decodeWithState(new BinaryBitmap(new HybridBinarizer(image))).getText());
+            return accepted(frameReader.decodeWithState(new BinaryBitmap(new HybridBinarizer(image))).getText());
         }catch(com.google.zxing.NotFoundException unreadable){return null;}
+        finally{frameReader.reset();}
     }
 
     static String image(Context context,Uri file) throws IOException{

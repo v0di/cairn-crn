@@ -223,6 +223,20 @@ pub fn encrypted_backup(source: &Path, net: Network) -> RunResult<Vec<u8>> {
     Ok(serde_json::to_vec(&Envelope::read(source, net)?)?)
 }
 
+pub(crate) fn authenticated_envelope(
+    source: &Path,
+    net: Network,
+    password: &[u8],
+) -> RunResult<Vec<u8>> {
+    let envelope = Envelope::read(source, net)?;
+    drop(envelope.unlock(password)?);
+    Ok(serde_json::to_vec(&envelope)?)
+}
+
+pub(crate) fn envelope_public(encoded: &[u8], net: Network) -> RunResult<Id> {
+    Ok(hex_array(&Envelope::from_bytes(encoded, net)?.public)?)
+}
+
 pub fn restore_bytes(
     encoded: &[u8],
     destination: &Path,
@@ -308,7 +322,69 @@ pub fn construct(
     fee: u64,
     available: impl IntoIterator<Item = (Outpoint, u64)>,
 ) -> RunResult<(Vec<u8>, u64)> {
-    let required = payment_total(amount, fee)?;
+    construct_with_fee(
+        net,
+        public,
+        recipient,
+        amount,
+        PaymentFee::Fixed(fee),
+        available,
+    )
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum PaymentFee {
+    Fixed(u64),
+    Rate(crate::fees::FeeRate),
+}
+
+impl PaymentFee {
+    fn for_shape(self, inputs: usize, outputs: usize) -> crate::Result<u64> {
+        match self {
+            Self::Fixed(fee) => Ok(fee),
+            Self::Rate(rate) => rate.payment_fee(crate::codec::transaction_size(inputs, outputs)),
+        }
+    }
+
+    pub(crate) fn required(self, amount: u64, inputs: usize) -> crate::Result<u64> {
+        payment_total(amount, self.for_shape(inputs, 1)?)
+    }
+
+    pub(crate) fn maximum(self, largest_first: impl IntoIterator<Item = u64>) -> RunResult<u64> {
+        let mut total = 0u64;
+        let mut best = 0u64;
+        for (index, value) in largest_first
+            .into_iter()
+            .take(usize::from(crate::codec::MAX_TX_INPUTS))
+            .enumerate()
+        {
+            total = total
+                .checked_add(value)
+                .filter(|sum| *sum <= MAX_MONEY)
+                .ok_or("input-overflow")?;
+            best = best.max(total.saturating_sub(self.for_shape(index + 1, 1)?));
+        }
+        if best < DUST {
+            return Err(FundingError {
+                required: self.required(DUST, 1)?,
+                available: total,
+                input_limit: None,
+            }
+            .into());
+        }
+        Ok(best)
+    }
+}
+
+pub(crate) fn construct_with_fee(
+    net: Network,
+    public: Id,
+    recipient: Id,
+    amount: u64,
+    fee: PaymentFee,
+    available: impl IntoIterator<Item = (Outpoint, u64)>,
+) -> RunResult<(Vec<u8>, u64)> {
+    fee.required(amount, 1)?;
     let mut inputs = Vec::with_capacity(8);
     let mut total = 0u64;
     for (point, value) in available
@@ -324,25 +400,33 @@ pub fn construct(
             .checked_add(value)
             .filter(|sum| *sum <= MAX_MONEY)
             .ok_or("input-overflow")?;
-        if total >= required {
+        if total >= fee.required(amount, inputs.len())? {
             break;
         }
     }
-    let change = total.checked_sub(required).ok_or("insufficient-funds")?;
+    let residual = total.checked_sub(amount).ok_or("insufficient-funds")?;
+    let without_change = fee.for_shape(inputs.len(), 1)?;
+    if residual < without_change {
+        return Err("insufficient-funds".into());
+    }
+    let with_change = fee.for_shape(inputs.len(), 2)?;
     let mut outputs = vec![Output {
         owner: recipient,
         amount,
     }];
-    if change >= DUST {
+    let actual = if let Some(change) = residual
+        .checked_sub(with_change)
+        .filter(|&change| change >= DUST)
+    {
         outputs.push(Output {
             owner: public,
             amount: change,
         });
-    }
-    Ok((
-        encode_tx(net.id, 0, 0, 0, &inputs, &outputs)?,
-        if change < DUST { fee + change } else { fee },
-    ))
+        with_change
+    } else {
+        residual
+    };
+    Ok((encode_tx(net.id, 0, 0, 0, &inputs, &outputs)?, actual))
 }
 
 pub struct Intents {
@@ -400,6 +484,23 @@ impl Intents {
         }
         ids.sort_unstable();
         Ok(ids)
+    }
+
+    pub(crate) fn recent(&self, limit: usize) -> RunResult<Vec<(Id, u64)>> {
+        let mut intents = Vec::new();
+        for id in self.ids()? {
+            let time = fs::metadata(self.path(id))?
+                .modified()?
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default();
+            intents.push((time, id));
+        }
+        intents.sort_unstable_by(|a, b| b.cmp(a));
+        Ok(intents
+            .into_iter()
+            .take(limit)
+            .map(|(time, id)| (id, time.as_secs()))
+            .collect())
     }
 
     pub fn reserved(&self, ids: &[Id]) -> RunResult<BTreeSet<Outpoint>> {

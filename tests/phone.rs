@@ -5,13 +5,12 @@ use std::{
     thread::{self, JoinHandle},
 };
 
-use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use cairn_rust::{
     RunResult,
-    codec::{HEADER_BYTES, Header, Outpoint, Tx},
-    consensus::{GENESIS_TIME, Network, scan},
-    node::Engine,
-    phone::{self, Gateway, Pairing, PhoneClient},
+    codec::{Block, HEADER_BYTES, Header, Outpoint, Tx},
+    consensus::{GENESIS_TIME, Network, scan, tx_id},
+    node::{Engine, PoolPolicy},
+    phone::{ConnectionDetails, Gateway, PhoneClient},
     phone_wallet::MobileWallet,
     rpc::{Admin, Endpoint},
     store::{DEFAULT_DISK, Store},
@@ -39,7 +38,7 @@ impl Drop for Area {
 
 struct Fixture {
     engine: Arc<Engine>,
-    phone: Arc<Pairing>,
+    phone: Value,
     thread: Option<JoinHandle<RunResult<()>>>,
 }
 impl Fixture {
@@ -47,9 +46,15 @@ impl Fixture {
         Self::on_network(path, Network::named("regtest")?)
     }
     fn on_network(path: &Path, net: Network) -> RunResult<Self> {
-        let listener = Gateway::bind("127.0.0.1:0".parse()?, "localhost:0", net)?;
-        let phone = listener.pairing();
-        let engine = Arc::new(Engine::new(Store::open(path, net, None, DEFAULT_DISK)?));
+        Self::with_policy(path, net, PoolPolicy::default())
+    }
+    fn with_policy(path: &Path, net: Network, policy: PoolPolicy) -> RunResult<Self> {
+        let mut engine =
+            Engine::new(Store::open(path, net, None, DEFAULT_DISK)?).with_pool_policy(policy)?;
+        let listener = Gateway::bind("127.0.0.1:0".parse()?, "localhost:0", net, path, None)?;
+        let phone = listener.info();
+        engine.phone_info = Some(phone.clone());
+        let engine = Arc::new(engine);
         let node = engine.clone();
         let task = thread::spawn(move || listener.serve(node));
         Ok(Self {
@@ -58,6 +63,22 @@ impl Fixture {
             thread: Some(task),
         })
     }
+    fn connect_request(&self, name: Option<&str>) -> Value {
+        let mut request = json!({"op":"connect-node","address":self.phone["address"],"fingerprint":self.phone["fingerprint"]});
+        if let Some(name) = name {
+            request["name"] = json!(name);
+        }
+        request
+    }
+
+    fn dial(&self, net: Network) -> RunResult<PhoneClient> {
+        PhoneClient::connect(
+            self.phone["address"].as_str().ok_or("test-endpoint")?,
+            self.phone["fingerprint"].as_str().ok_or("test-pin")?,
+            net,
+        )
+    }
+
     fn mine(&self, address: &str, count: u32) -> RunResult<()> {
         let net = self.engine.store.net;
         let public = wallet::decode_address(net, address)?;
@@ -87,80 +108,225 @@ fn call(wallet: &mut MobileWallet, request: Value, password: &[u8]) -> RunResult
     wallet.dispatch(&serde_json::to_vec(&request)?, password)
 }
 
-fn edit_invite(encoded: &str, edit: impl FnOnce(&mut Value)) -> RunResult<String> {
-    let raw = URL_SAFE_NO_PAD.decode(
-        encoded
-            .strip_prefix("cairn-wallet:1:")
-            .ok_or("test-invite")?,
+#[test]
+fn connection_qr_is_preview_only_and_shared_by_desktop_and_mobile() -> RunResult<()> {
+    let temp = Area::new()?;
+    let fixture = Fixture::new(&temp.0.join("node"))?;
+    let details: ConnectionDetails = ConnectionDetails::new(
+        fixture.phone["address"].as_str().ok_or("test-endpoint")?,
+        fixture.engine.store.net,
+        fixture.phone["fingerprint"].as_str().ok_or("test-pin")?,
     )?;
-    let mut value = serde_json::from_slice(&raw)?;
-    edit(&mut value);
-    Ok("cairn-wallet:1:".to_owned() + &URL_SAFE_NO_PAD.encode(serde_json::to_vec(&value)?))
+    let code = details.encode()?;
+    for desktop in [false, true] {
+        let base = temp.0.join(if desktop { "desktop" } else { "mobile" });
+        let mut wallet = Workspace::open(&base, "regtest", desktop)?;
+        let fields = wallet.execute(json!({"op":"inspect-connection-code","code":code}), &[])?;
+        assert_eq!(fields, serde_json::to_value(&details)?);
+        assert_eq!(
+            wallet.execute(json!({"op":"workspace"}), &[])?["nodes"],
+            json!([])
+        );
+        assert!(!base.join("regtest/client-workspace-v1.json").exists());
+        let explicit = json!({"op":"connect-node","name":"Scanned fixture","address":fields["address"],"fingerprint":fields["fingerprint"]});
+        let selected = wallet.execute(explicit, &[])?;
+        assert_eq!(selected["endpoint"], details.address);
+        assert_eq!(selected["nodes"][0]["local"], false);
+        assert_eq!(selected["verifiedNode"]["state"], "connected");
+    }
+    let mut legacy_mobile = MobileWallet::open(&temp.0.join("legacy"), "regtest")?;
+    let parsed = call(
+        &mut legacy_mobile,
+        json!({"op":"inspect-connection-code","code":code}),
+        &[],
+    )?;
+    assert_eq!(parsed, serde_json::to_value(details)?);
+    assert!(call(&mut legacy_mobile, json!({"op":"wallet"}), &[])?["endpoint"].is_null());
+    Ok(())
 }
 
 #[test]
-fn concurrent_connections_consume_one_invitation_once() -> RunResult<()> {
+fn desktop_remote_selection_and_trust_are_atomic_across_contending_writers() -> RunResult<()> {
     let temp = Area::new()?;
-    let fixture = Fixture::new(&temp.0.join("node"))?;
-    let net = fixture.engine.store.net;
-    for _ in 0..12 {
-        let invitation = fixture.phone.issue()?;
-        let start = std::sync::Barrier::new(2);
-        let results = thread::scope(|scope| {
-            let enroll = || {
-                start.wait();
-                PhoneClient::pair(&invitation, net)
-            };
-            let first = scope.spawn(enroll);
-            let second = enroll();
-            (first.join().map_err(|_| "pairing test worker"), second)
-        });
-        match (results.0?, results.1) {
-            (Ok(client), Err(error)) | (Err(error), Ok(client)) => {
-                assert_eq!(error.to_string(), "phone-invitation-invalid");
-                assert_eq!(client.call("status", json!({}))?["height"], 0);
-            }
-            _ => return Err("invitation must produce exactly one authenticated session".into()),
-        }
-    }
+    let a = Fixture::new(&temp.0.join("a"))?;
+    let b = Fixture::new(&temp.0.join("b"))?;
+    let base = temp.0.join("desktop");
+    let root = base.join("regtest");
+    let mut desktop = Workspace::open(&base, "regtest", true)?;
+    let mut stale = Workspace::open(&base, "regtest", true)?;
+    let added = desktop.execute(a.connect_request(Some("A")), &[])?;
+    let id = added["nodes"][0]["id"].clone();
     assert_eq!(
-        fixture.phone.devices()?["devices"].as_array().map(Vec::len),
-        Some(12)
+        stale
+            .execute(b.connect_request(Some("B")), &[])
+            .unwrap_err()
+            .to_string(),
+        "workspace-reopen"
+    );
+    let first = fs::read(root.join("client-workspace-v1.json"))?;
+    let lease = fs::OpenOptions::new()
+        .write(true)
+        .open(root.join("client-workspace.lock"))?;
+    lease.try_lock()?;
+    assert_eq!(
+        desktop
+            .execute(b.connect_request(Some("B")), &[])
+            .unwrap_err()
+            .to_string(),
+        "workspace-busy"
+    );
+    drop(lease);
+    assert_eq!(fs::read(root.join("client-workspace-v1.json"))?, first);
+    for fingerprint in [Value::String(String::new()), b.phone["fingerprint"].clone()] {
+        let mut input = a.connect_request(Some("A"));
+        input["fingerprint"] = fingerprint;
+        assert_eq!(
+            desktop.execute(input.clone(), &[]).unwrap_err().to_string(),
+            "node-trust-confirmation"
+        );
+        input["op"] = json!("replace-node-trust");
+        assert_eq!(
+            desktop.execute(input, &[]).unwrap_err().to_string(),
+            "phone-identity"
+        );
+    }
+    assert_eq!(fs::read(root.join("client-workspace-v1.json"))?, first);
+    assert_eq!(
+        desktop.execute(json!({"op":"reconnect"}), &[])?["state"],
+        "connected"
+    );
+    assert_eq!(
+        desktop.execute(a.connect_request(Some("A")), &[])?["nodes"][0]["id"],
+        id
+    );
+    assert_eq!(fs::read(root.join("client-workspace-v1.json"))?, first);
+    let before_switch = desktop.execute(json!({"op":"node-status"}), &[])?;
+    assert_eq!(before_switch["traffic"]["scope"], "wallet");
+    assert!(before_switch["traffic"]["downloaded"].as_u64().unwrap() > 0);
+    assert!(before_switch["traffic"]["uploaded"].as_u64().unwrap() > 0);
+    assert!(before_switch["chain"].get("peerTraffic").is_none());
+    desktop.execute(b.connect_request(Some("B")), &[])?;
+    assert_eq!(
+        desktop.node_catalog()["nodes"].as_array().map(Vec::len),
+        Some(2)
+    );
+    desktop.execute(json!({"op":"use-node","id":id}), &[])?;
+    let after_switch = desktop.execute(json!({"op":"node-status"}), &[])?;
+    assert!(after_switch["traffic"]["downRate"].is_null());
+    assert!(after_switch["traffic"]["upRate"].is_null());
+    desktop.execute(
+        json!({"op":"rename-node","id":id,"name":"Home external"}),
+        &[],
+    )?;
+    drop(desktop);
+    let mut reopened = Workspace::open(&base, "regtest", true)?;
+    assert_eq!(
+        reopened.execute(json!({"op":"node-status"}), &[])?["endpoint"],
+        a.phone["address"]
+    );
+    reopened.execute(json!({"op":"remove-node","id":id}), &[])?;
+    assert!(a.engine.running());
+    assert_eq!(
+        reopened.execute(json!({"op":"node-status"}), &[])?["state"],
+        "unconfigured"
     );
     Ok(())
 }
 
 #[test]
-fn phone_pairing_tolerates_delayed_tls_handshake() -> RunResult<()> {
+fn legacy_desktop_connection_is_read_and_damaged_trust_stays_offline() -> RunResult<()> {
+    let temp = Area::new()?;
+    let node = Fixture::new(&temp.0.join("node"))?;
+    let base = temp.0.join("wallet");
+    let mut old = MobileWallet::open(&base, "regtest")?;
+    call(&mut old, node.connect_request(None), &[])?;
+    drop(old);
+    let mut desktop = Workspace::open(&base, "regtest", true)?;
+    assert_eq!(
+        desktop.execute(json!({"op":"node-status"}), &[])?["state"],
+        "connected"
+    );
+    let upgraded = desktop.execute(node.connect_request(Some("Migrated")), &[])?;
+    assert_ne!(upgraded["nodes"][0]["id"], "previous");
+    drop(desktop);
+    let index = base.join("regtest/client-workspace-v1.json");
+    let mut document: Value = serde_json::from_slice(&fs::read(&index)?)?;
+    document["nodes"][0]["trust"] = Value::Null;
+    let damaged = serde_json::to_vec(&document)?;
+    fs::write(&index, &damaged)?;
+    let mut desktop = Workspace::open(&base, "regtest", true)?;
+    assert_eq!(
+        desktop.execute(json!({"op":"reconnect"}), &[])?["state"],
+        "disconnected"
+    );
+    assert_eq!(
+        desktop
+            .execute(node.connect_request(Some("Migrated")), &[])
+            .unwrap_err()
+            .to_string(),
+        "node-trust-confirmation"
+    );
+    assert_eq!(fs::read(&index)?, damaged);
+    let mut repair = node.connect_request(Some("Migrated"));
+    repair["op"] = json!("replace-node-trust");
+    assert_eq!(
+        desktop.execute(repair, &[])?["verifiedNode"]["state"],
+        "connected"
+    );
+    Ok(())
+}
+
+#[test]
+fn independent_clients_connect_concurrently_without_credentials() -> RunResult<()> {
+    let temp = Area::new()?;
+    let fixture = Fixture::new(&temp.0.join("node"))?;
+    let net = fixture.engine.store.net;
+    for _ in 0..12 {
+        let barrier = std::sync::Barrier::new(2);
+        thread::scope(|scope| -> RunResult<()> {
+            let dial = || {
+                barrier.wait();
+                fixture.dial(net)
+            };
+            let first = scope.spawn(dial);
+            let second = dial()?;
+            assert_eq!(second.call("status", json!({}))?["height"], 0);
+            assert_eq!(
+                first.join().map_err(|_| "test worker")??.address(),
+                second.address()
+            );
+            Ok(())
+        })?;
+    }
+    Ok(())
+}
+
+#[test]
+fn phone_connection_tolerates_delayed_tls_handshake() -> RunResult<()> {
     let temp = Area::new()?;
     let net = Network::named("regtest")?;
-    let gateway = Gateway::bind("127.0.0.1:0".parse()?, "127.0.0.1:0", net)?;
-    let phone = gateway.pairing();
-    let invitation = phone.issue()?;
-    let engine = Arc::new(Engine::new(Store::open(
-        &temp.0.join("node"),
-        net,
-        None,
-        DEFAULT_DISK,
-    )?));
+    let profile = temp.0.join("node");
+    let engine = Arc::new(Engine::new(Store::open(&profile, net, None, DEFAULT_DISK)?));
+    let gateway = Gateway::bind("127.0.0.1:0".parse()?, "127.0.0.1:0", net, &profile, None)?;
+    let phone = gateway.info();
     let server = engine.clone();
     let thread = thread::spawn(move || {
         // The listener is already bound. TCP connects immediately, but TLS is delayed.
         thread::sleep(std::time::Duration::from_millis(750));
         gateway.serve(server)
     });
-    let _fixture = Fixture {
+    let fixture = Fixture {
         engine,
         phone,
         thread: Some(thread),
     };
-    let client = PhoneClient::pair(&invitation, net)?;
+    let client = fixture.dial(net)?;
     assert_eq!(client.call("status", json!({}))?["height"], 0);
     Ok(())
 }
 
 #[test]
-fn testnet_wallet_pairs_and_reconnects_with_an_explicit_testnet_invitation() -> RunResult<()> {
+fn testnet_wallet_validates_chain_and_reconnects_to_saved_address() -> RunResult<()> {
     let temp = Area::new()?;
     let net = Network::named("testnet")?;
     let fixture = Fixture::on_network(&temp.0.join("node"), net)?;
@@ -170,45 +336,30 @@ fn testnet_wallet_pairs_and_reconnects_with_an_explicit_testnet_invitation() -> 
         client.execute(json!({"op":"reconnect"}), &[])?["state"],
         "unconfigured"
     );
-    let invitation = fixture.phone.issue()?;
     let mut mainnet = Workspace::open(&directory, "mainnet", false)?;
-    let request = json!({"op":"pair-node","name":"Testnet node","invitation":invitation});
+    let request = fixture.connect_request(Some("Testnet node"));
     assert_eq!(
         mainnet
             .execute(request.clone(), &[])
             .unwrap_err()
             .to_string(),
-        "phone-invitation-network"
-    );
-    let preview = mainnet.execute(
-        json!({"op":"preview-invitation","invitation":invitation}),
-        &[],
-    )?;
-    assert_eq!(preview["network"], "testnet");
-    assert!(
-        preview["fingerprint"]
-            .as_str()
-            .is_some_and(|value| value.len() == 64)
+        "phone-network"
     );
     assert_eq!(
         mainnet.execute(json!({"op":"workspace"}), &[])?["nodes"],
         json!([])
     );
-    client.execute(request, &[])?;
+    client.execute(request.clone(), &[])?;
+    let repeated = client.execute(request, &[])?;
+    assert_eq!(repeated["nodes"].as_array().map(Vec::len), Some(1));
     // Pairing to a closed port reports a transport failure and keeps the active node.
     let unused = std::net::TcpListener::bind("127.0.0.1:0")?;
     let address = unused.local_addr()?.to_string();
     drop(unused);
-    let unreachable = edit_invite(&fixture.phone.issue()?, |value| {
-        value["address"] = json!(address);
-    })?;
+    let mut unreachable = fixture.connect_request(Some("Unavailable node"));
+    unreachable["address"] = json!(address);
     let before = client.execute(json!({"op":"workspace"}), &[])?["nodes"].clone();
-    let error = client
-        .execute(
-            json!({"op":"pair-node","name":"Unavailable node","invitation":unreachable}),
-            &[],
-        )
-        .unwrap_err();
+    let error = client.execute(unreachable, &[]).unwrap_err();
     // Some Windows configurations silently drop packets to a closed port.
     assert!(matches!(
         error.to_string().as_str(),
@@ -231,11 +382,15 @@ fn testnet_wallet_pairs_and_reconnects_with_an_explicit_testnet_invitation() -> 
 }
 
 #[test]
-fn workspace_pairs_and_authorizes_an_exact_payment_through_the_existing_gateway() -> RunResult<()> {
+fn workspace_connects_and_authorizes_an_exact_payment() -> RunResult<()> {
     let temp = Area::new()?;
     let fixture = Fixture::new(&temp.0.join("node"))?;
     let directory = temp.0.join("workspace");
-    let mut client = Workspace::open(&directory, "regtest", false)?;
+    // The desktop wallet has its own directory and no node profile or executable.
+    let mut client = Workspace::open(&directory, "regtest", true)?;
+    let initial = client.execute(json!({"op":"workspace"}), &[])?;
+    assert_eq!(initial["nodes"], json!([]));
+    assert!(!directory.join("regtest/node-v2").exists());
     let password = b"Isolated workspace node";
     let created = client.execute(
         json!({"op":"create-wallet","name":"Gateway test"}),
@@ -245,30 +400,57 @@ fn workspace_pairs_and_authorizes_an_exact_payment_through_the_existing_gateway(
     let active = client.execute(json!({"op":"unlock"}), password)?;
     let address = active["address"].as_str().ok_or("test-address")?;
     fixture.mine(address, 8)?;
-    let invitation = fixture.phone.issue()?;
-    let details = client.execute(
-        json!({"op":"inspect-invitation","invitation":invitation}),
-        &[],
-    )?;
-    assert_eq!(details["network"], "regtest");
-    assert!(details["fingerprint"].is_string());
-    let paired = client.execute(
-        json!({"op":"pair-node","name":"Regtest node","invitation":invitation}),
-        &[],
-    )?;
+    let paired = client.execute(fixture.connect_request(Some("Regtest node")), &[])?;
     let node = &paired["nodes"][0]["id"];
+    assert_eq!(paired["nodes"][0]["local"], false);
+    assert_eq!(paired["verifiedNode"]["chain"]["height"], 8);
+    assert!(
+        client
+            .local_profile(node.as_str().ok_or("test-node-id")?)
+            .is_err()
+    );
+    assert!(client.local_endpoint().is_err());
+    assert!(client.execute(json!({"op":"phone-info"}), &[]).is_err());
     let tested = client.execute(json!({"op":"test-node","id":node}), &[])?;
     assert_eq!(tested["network"], "regtest");
     let view = client.execute(json!({"op":"wallet-view","history":true}), &[])?;
     assert_eq!(view["history"]["entries"][0]["time"], GENESIS_TIME + 80);
     let recipient = wallet::address(fixture.engine.store.net, [45; 32])?;
-    let draft = json!({"op":"prepare","address":recipient,"amount":"1.00000001"});
+    let estimates = client.execute(json!({"op":"fee-estimates"}), &[])?;
+    assert_eq!(estimates["unit"], "grains/kB");
+    let example = client.execute(
+        json!({"op":"fee-preview","address":"","amount":"","feeRate":"20000"}),
+        &[],
+    )?;
+    assert_eq!(example["options"]["standard"]["fee"], "1000");
+    assert_eq!(example["options"]["custom"]["example"], true);
+    assert_eq!(example["options"]["custom"]["fee"], "4700");
+    let live = client.execute(
+        json!({"op":"fee-preview","address":recipient,"amount":"1.00000001","feeRate":"20000"}),
+        &[],
+    )?;
+    assert_eq!(live["options"]["custom"]["example"], false);
+    assert_eq!(live["options"]["custom"]["fee"], "4700");
+    let maximum = client.execute(
+        json!({"op":"prepare","address":recipient,"amount":"max",
+            "feePriority":"custom","feeRate":"20000"}),
+        &[],
+    )?;
+    assert_eq!(maximum["total"], view["balance"]["spendable"]);
+    assert_eq!(maximum["feeSelection"]["priority"], "custom");
+    let draft = json!({"op":"prepare","address":recipient,"amount":"1.00000001",
+        "feePriority":"custom","feeRate":"20000"});
     let reviewed = client.execute(draft, &[])?;
     assert_eq!(reviewed["amount"], "100000001");
-    assert_eq!(
-        reviewed["total"],
-        (100_000_001 + wallet::MIN_FEE).to_string()
-    );
+    assert_eq!(reviewed["bytes"], 235);
+    assert_eq!(reviewed["feeRate"], "20000");
+    assert_eq!(reviewed["fee"], "4700");
+    assert_eq!(reviewed["total"], "100004701");
+    let max_fee = client.execute(
+        json!({"op":"fee-preview","address":recipient,"amount":"max","feeRate":"20000"}),
+        &[],
+    )?;
+    assert_eq!(max_fee["options"]["custom"]["fee"], maximum["fee"]);
     let rejected = client.execute(
         json!({"op":"send","approval":reviewed["approval"]}),
         b"incorrect-password",
@@ -297,7 +479,42 @@ fn workspace_pairs_and_authorizes_an_exact_payment_through_the_existing_gateway(
         client.execute(json!({"op":"payment-status","txid":id}), &[])?["state"],
         "mempool"
     );
+    let pending = client.execute(json!({"op":"wallet-view","history":true}), &[])?;
+    assert_eq!(&pending["history"]["entries"][0]["txid"], id);
+    assert_eq!(pending["history"]["entries"][0]["status"], "pending");
+    assert_eq!(pending["history"]["entries"][0]["net"], "-100004701");
+    assert_eq!(pending["history"]["pendingSupported"], true);
+    let receiver = wallet::decode_address(fixture.engine.store.net, &recipient)?;
+    let remote = fixture.engine.wallet_history(receiver, None, None)?;
+    assert_eq!(&remote["entries"][0]["txid"], id);
+    assert_eq!(remote["entries"][0]["net"], "100000001");
+    let cursor = format!("{:08x}{:04x}", !8u32, !0u16);
+    let older = client.execute(
+        json!({"op":"history","cursor":cursor,"tip":pending["history"]["tip"]}),
+        &[],
+    )?;
+    assert_eq!(&older["entries"][0]["txid"], id);
+    assert_eq!(older["entries"][0]["status"], "pending");
     fixture.mine(address, 1)?;
+    let block = fixture.engine.store.tip()?.0;
+    let breakdown = fixture.engine.store.block_fees(block)?;
+    assert_eq!(breakdown["fees"], "4700");
+    assert_eq!(breakdown["transactions"][0]["feeRate"], "20000");
+    let settled = client.execute(json!({"op":"wallet-view","history":true}), &[])?;
+    assert!(
+        settled["history"]["entries"]
+            .as_array()
+            .is_some_and(|rows| rows
+                .iter()
+                .any(|row| &row["txid"] == id && row["status"] == "confirmed"))
+    );
+    assert!(
+        settled["history"]["entries"]
+            .as_array()
+            .is_some_and(|rows| rows
+                .iter()
+                .any(|row| row["coinbase"] == true && row["status"] == "immature"))
+    );
     assert_eq!(
         client.execute(json!({"op":"payment-status","txid":id}), &[])?["state"],
         "confirmed"
@@ -310,6 +527,76 @@ fn workspace_pairs_and_authorizes_an_exact_payment_through_the_existing_gateway(
     assert_eq!(
         restarted.execute(json!({"op":"unlock"}), password)?["address"],
         address
+    );
+    Ok(())
+}
+
+#[test]
+fn fee_rate_orders_templates_evicts_low_bids_and_limits_replacement() -> RunResult<()> {
+    let temp = Area::new()?;
+    let net = Network::named("regtest")?;
+    let policy = PoolPolicy {
+        max_transactions: 2,
+        replace_by_fee: true,
+        ..PoolPolicy::default()
+    };
+    let fixture = Fixture::with_policy(&temp.0.join("node"), net, policy)?;
+    let signing = ed25519_dalek::SigningKey::from_bytes(&[19; 32]);
+    let owner = signing.verifying_key().to_bytes();
+    fixture.mine(&wallet::address(net, owner)?, 9)?;
+    let coins = fixture
+        .engine
+        .store
+        .owner_coins(owner, 0, 32)?
+        .into_iter()
+        .filter(|(_, coin)| coin.height <= 7)
+        .collect::<Vec<_>>();
+    let recipient = [45; 32];
+    let make = |fee: u64, amount: u64, selection: &[usize]| -> RunResult<Vec<u8>> {
+        let (unsigned, actual) = wallet::construct(
+            net,
+            owner,
+            recipient,
+            amount,
+            fee,
+            selection
+                .iter()
+                .map(|&i| (coins[i].0, coins[i].1.output.amount)),
+        )?;
+        assert_eq!(actual, fee);
+        wallet::sign(&unsigned, net, &signing)
+    };
+    let small = make(1000, 100_000_000, &[0])?;
+    let small_id = fixture.engine.submit_tx(small)?;
+    let large = make(9000, 5_100_000_000, &[1, 2])?;
+    let large_id = fixture.engine.submit_tx(large)?;
+    let faster = make(8000, 100_000_000, &[3])?;
+    let faster_id = fixture.engine.submit_tx(faster)?;
+    assert_eq!(fixture.engine.transaction(small_id)?["state"], "unknown");
+    assert_eq!(fixture.engine.transaction(large_id)?["state"], "mempool");
+    let low_bump = make(8010, 100_000_000, &[3])?;
+    assert_eq!(
+        fixture.engine.submit_tx(low_bump).unwrap_err().to_string(),
+        "mempool-replacement-fee"
+    );
+    let faster_bump = fixture.engine.submit_tx(make(9000, 100_000_000, &[3])?)?;
+    assert_eq!(
+        fixture.engine.transaction(faster_id)?["replacedBy"],
+        hex::encode(faster_bump)
+    );
+    let activity = fixture.engine.wallet_history(owner, None, None)?;
+    assert!(activity["entries"].as_array().is_some_and(|rows| {
+        rows.iter()
+            .any(|row| row["txid"] == hex::encode(faster_id) && row["status"] == "replaced")
+    }));
+    let raw = fixture.engine.template(owner, Some(GENESIS_TIME + 100))?;
+    let block = Block::decode(&raw)?;
+    assert_eq!(block.txs.len(), 3);
+    assert_eq!(tx_id(block.txs[1].raw), faster_bump);
+    assert_eq!(tx_id(block.txs[2].raw), large_id);
+    assert_eq!(
+        block.txs[0].outputs[0].amount,
+        cairn_rust::consensus::subsidy(10) + 18000
     );
     Ok(())
 }
@@ -336,11 +623,7 @@ fn transfer_separates_the_input_limit_from_insufficient_funds() -> RunResult<()>
     let engine = fixture.engine.clone();
     let server = thread::spawn(move || admin.serve(engine));
     let checks = (|| {
-        call(
-            &mut mobile,
-            json!({"op":"pair","invitation":fixture.phone.issue()?}),
-            &[],
-        )?;
+        call(&mut mobile, fixture.connect_request(None), &[])?;
         let split = call(
             &mut mobile,
             json!({"op":"prepare","address":destination,"amount":"6400"}),
@@ -418,34 +701,40 @@ fn transfer_separates_the_input_limit_from_insufficient_funds() -> RunResult<()>
 }
 
 #[test]
-fn pairing_rejects_hostname_cert_network_replay_and_revokes_device() -> RunResult<()> {
+fn strict_identity_chain_and_operator_method_isolation() -> RunResult<()> {
     let temp = Area::new()?;
     let local = Fixture::new(&temp.0.join("node"))?;
     let other = Fixture::new(&temp.0.join("other-node"))?;
     let net = local.engine.store.net;
-    let invite = local.phone.issue()?;
-    let preview = phone::inspect(&invite, net)?;
-    assert!(preview.address.starts_with("localhost:"));
-    assert!(phone::inspect(&invite, Network::named("testnet")?).is_err());
-    assert!(phone::inspect(&edit_invite(&invite, |doc| doc["expires"] = json!(1))?, net).is_err());
-    let wrong_host = edit_invite(&invite, |doc| {
-        doc["address"] = json!(preview.address.replace("localhost", "127.0.0.1"))
-    })?;
-    assert!(PhoneClient::pair(&wrong_host, net).is_err());
-    let other_addr = phone::inspect(&other.phone.issue()?, net)?.address;
-    let wrong_cert = edit_invite(&invite, |doc| doc["address"] = json!(other_addr))?;
-    assert!(PhoneClient::pair(&wrong_cert, net).is_err());
-    let client = PhoneClient::pair(&invite, net)?;
-    assert!(PhoneClient::pair(&invite, net).is_err());
+    let address = local.phone["address"].as_str().ok_or("test endpoint")?;
+    let pin = local.phone["fingerprint"].as_str().ok_or("test pin")?;
+    let wrong_pin = other.phone["fingerprint"].as_str().ok_or("test pin")?;
+    for rejected in ["", wrong_pin] {
+        assert_eq!(
+            PhoneClient::connect(address, rejected, net)
+                .err()
+                .ok_or("unexpected trust")?
+                .to_string(),
+            "phone-identity"
+        );
+    }
+    assert_eq!(
+        PhoneClient::connect(address, pin, Network::named("testnet")?)
+            .err()
+            .ok_or("wrong chain accepted")?
+            .to_string(),
+        "phone-network"
+    );
+    let client = local.dial(net)?;
     assert_eq!(client.call("status", json!({}))?["height"], 0);
     for control in [
         "shutdown",
         "peers",
         "submit-block",
+        "phone-info",
         "phone-invite",
-        "phone-devices",
-        "phone-revoke",
         "template",
+        "pair",
     ] {
         assert_eq!(
             client.call(control, json!({})).unwrap_err().to_string(),
@@ -453,22 +742,40 @@ fn pairing_rejects_hostname_cert_network_replay_and_revokes_device() -> RunResul
         );
     }
     assert!(local.engine.running());
-    let devices = local.phone.devices()?;
-    let id = cairn_rust::hex_array(devices["devices"][0]["id"].as_str().ok_or("test-device")?)?;
-    assert!(local.phone.revoke(id)?);
-    assert_eq!(
-        client.call("status", json!({})).unwrap_err().to_string(),
-        "phone-authentication"
-    );
-    let old = local.phone.issue()?;
-    let new = local.phone.issue()?;
-    assert!(PhoneClient::pair(&old, net).is_err());
-    assert!(PhoneClient::pair(&new, net).is_ok());
     Ok(())
 }
 
 #[test]
-fn phone_pairing_reports_failed_storage_and_can_be_retried() -> RunResult<()> {
+fn pinned_connection_survives_node_restart_with_same_profile() -> RunResult<()> {
+    let temp = Area::new()?;
+    let profile = temp.0.join("node");
+    let original = Fixture::new(&profile)?;
+    let net = original.engine.store.net;
+    let endpoint = original.phone["address"]
+        .as_str()
+        .ok_or("test endpoint")?
+        .replace("localhost", "127.0.0.1");
+    let info = original.phone.clone();
+    let saved = original.dial(net)?;
+    drop(original);
+    assert!(saved.call("status", json!({})).is_err());
+    let gateway = Gateway::bind(endpoint.parse()?, &endpoint, net, &profile, None)?;
+    assert_eq!(gateway.info()["fingerprint"], info["fingerprint"]);
+    let engine = Arc::new(Engine::new(Store::open(&profile, net, None, DEFAULT_DISK)?));
+    let server = engine.clone();
+    let phone = gateway.info();
+    let restarted = Fixture {
+        engine,
+        phone,
+        thread: Some(thread::spawn(move || gateway.serve(server))),
+    };
+    assert_eq!(saved.call("status", json!({}))?["height"], 0);
+    drop(restarted);
+    Ok(())
+}
+
+#[test]
+fn phone_connection_reports_failed_storage_and_can_be_retried() -> RunResult<()> {
     let temp = Area::new()?;
     let node = Fixture::new(&temp.0.join("node"))?;
     let root = temp.0.join("phone");
@@ -478,12 +785,7 @@ fn phone_pairing_reports_failed_storage_and_can_be_retried() -> RunResult<()> {
     let password = b"Test-only storage fixture password";
     let receiving = call(&mut phone, json!({"op":"create"}), password)?["address"].clone();
     fs::create_dir(&token)?;
-    let error = call(
-        &mut phone,
-        json!({"op":"pair","invitation":node.phone.issue()?}),
-        &[],
-    )
-    .unwrap_err();
+    let error = call(&mut phone, node.connect_request(None), &[]).unwrap_err();
     assert_eq!(error.to_string(), "phone-connection-save");
     assert_eq!(fs::read_dir(&profile)?.count(), 2);
     let wallet = call(&mut phone, json!({"op":"wallet"}), &[])?;
@@ -491,11 +793,7 @@ fn phone_pairing_reports_failed_storage_and_can_be_retried() -> RunResult<()> {
     assert_eq!(wallet["address"], receiving);
 
     fs::remove_dir(&token)?;
-    call(
-        &mut phone,
-        json!({"op":"pair","invitation":node.phone.issue()?}),
-        &[],
-    )?;
+    call(&mut phone, node.connect_request(None), &[])?;
     let mut reopened = MobileWallet::open(&root, "regtest")?;
     let initial = call(&mut reopened, json!({"op":"wallet"}), &[])?;
     assert_eq!(initial["locked"], true);
@@ -541,16 +839,13 @@ fn phone_pairing_reports_failed_storage_and_can_be_retried() -> RunResult<()> {
 }
 
 #[test]
-fn phone_wallet_restores_persists_pairing_reviews_sends_and_reads_activity() -> RunResult<()> {
+fn phone_wallet_restores_persists_node_connection_reviews_sends_and_reads_activity() -> RunResult<()>
+{
     let temp = Area::new()?;
     let node = Fixture::new(&temp.0.join("node"))?;
     let password = b"Disposal test passphrase";
     let mut alice = MobileWallet::open(&temp.0.join("alice"), "regtest")?;
-    call(
-        &mut alice,
-        json!({"op":"pair","invitation":node.phone.issue()?}),
-        &[],
-    )?;
+    call(&mut alice, node.connect_request(None), &[])?;
     drop(alice);
     let mut alice = MobileWallet::open(&temp.0.join("alice"), "regtest")?;
     let mut bob = MobileWallet::open(&temp.0.join("bob"), "regtest")?;
@@ -580,16 +875,11 @@ fn phone_wallet_restores_persists_pairing_reviews_sends_and_reads_activity() -> 
         )?["address"],
         alice_address
     );
-    let invite = node.phone.issue()?;
-    call(&mut alice, json!({"op":"pair","invitation":invite}), &[])?;
+    call(&mut alice, node.connect_request(None), &[])?;
     drop(alice);
     let mut alice = MobileWallet::open(&temp.0.join("alice"), "regtest")?;
     call(&mut alice, json!({"op":"unlock"}), password)?;
-    call(
-        &mut bob,
-        json!({"op":"pair","invitation":node.phone.issue()?}),
-        &[],
-    )?;
+    call(&mut bob, node.connect_request(None), &[])?;
     node.mine(&alice_address, 4)?;
     assert_eq!(
         call(&mut alice, json!({"op":"balance"}), &[])?["spendable"],

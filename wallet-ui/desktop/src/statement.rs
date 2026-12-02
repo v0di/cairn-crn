@@ -17,12 +17,12 @@ impl Wallet {
                 wallet.connection_card(right, theme);
             },
         );
-        ui.add_space(24.);
+        ui.add_space(14.);
         self.history(ui, theme, true);
     }
 
     fn account_card(&self, ui: &mut Ui, theme: Theme) {
-        style::panel(ui, theme, theme.balance_fill, 24, |ui| {
+        style::panel(ui, theme, theme.balance_fill, 19, |ui| {
             ui.label(heading("Available balance", 14., theme.balance_quiet));
             if let Some(name) = self.profile["name"]
                 .as_str()
@@ -54,7 +54,8 @@ impl Wallet {
             );
             ui.label(RichText::new(caption).color(theme.balance_quiet).size(12.));
         });
-        style::panel(ui, theme, theme.paper, 20, |ui| {
+        style::panel(ui, theme, theme.paper, 10, |ui| {
+            ui.label(heading("Balance breakdown", 14., theme.ink));
             let values = [
                 ("Confirmed", "confirmed"),
                 ("Pending", "unconfirmed"),
@@ -164,7 +165,17 @@ impl Wallet {
                     ui.label(str_field(&wallet.profile, "name"));
                     ui.label(RichText::new(network_name(&wallet.network)).color(theme.quiet));
                     ui.add(egui::Separator::default().spacing(17.));
-                    ui.label(heading("Recipient address", 13., theme.quiet));
+                    ui.horizontal(|ui| {
+                        ui.label(heading("Recipient address", 13., theme.quiet));
+                        if wallet
+                            .toolbar_icon(ui, theme, Icon::Copy, "Copy recipient address")
+                            .clicked()
+                        {
+                            ui.ctx()
+                                .copy_text(str_field(&wallet.reviewed, "address").to_owned());
+                            wallet.feedback("Address copied");
+                        }
+                    });
                     ui.add(
                         egui::Label::new(
                             RichText::new(str_field(&wallet.reviewed, "address")).monospace(),
@@ -172,20 +183,6 @@ impl Wallet {
                         .wrap()
                         .selectable(true),
                     );
-                    if action(
-                        ui,
-                        theme,
-                        "Copy address",
-                        Some(Icon::Copy),
-                        false,
-                        vec2(125., 36.),
-                    )
-                    .clicked()
-                    {
-                        ui.ctx()
-                            .copy_text(str_field(&wallet.reviewed, "address").to_owned());
-                        wallet.feedback("Address copied");
-                    }
                 });
             },
             |wallet, right| {
@@ -214,6 +211,39 @@ impl Wallet {
                         &format!("{} CRN", wallet.money(&wallet.reviewed, "fee")),
                         true,
                     );
+                    let selection = &wallet.reviewed["feeSelection"];
+                    if let Some(rate) = wallet.reviewed["feeRate"].as_str() {
+                        wallet.data_row(
+                            ui,
+                            theme,
+                            "Effective fee rate",
+                            &format!("{rate} grains/kB"),
+                            true,
+                        );
+                    }
+                    if let Some(priority) = selection["priority"].as_str() {
+                        let label = match priority {
+                            "economy" => "Economy",
+                            "priority" => "Priority",
+                            "custom" => "Custom",
+                            _ => "Standard",
+                        };
+                        wallet.data_row(ui, theme, "Fee option", label, false);
+                        let target = match (
+                            selection["targetBlocks"].as_u64(),
+                            selection["targetSeconds"].as_u64(),
+                        ) {
+                            (Some(blocks), Some(seconds)) if selection["provisional"] == false => {
+                                format!("{blocks} block(s) · about {} min", seconds.div_ceil(60))
+                            }
+                            (Some(blocks), _) => format!("{blocks} block(s) · provisional"),
+                            _ => "Unavailable".to_owned(),
+                        };
+                        wallet.data_row(ui, theme, "Confirmation target", &target, false);
+                        if let Some(warning) = selection["warning"].as_str() {
+                            style::signal(ui, theme, warning, theme.amber, 13.);
+                        }
+                    }
                     ui.add_space(8.);
                     if action(
                         ui,
@@ -226,18 +256,6 @@ impl Wallet {
                     .clicked()
                     {
                         wallet.page = Page::Authorize;
-                    }
-                    if action(
-                        ui,
-                        theme,
-                        "Back to payment",
-                        None,
-                        false,
-                        vec2(ui.available_width(), 38.),
-                    )
-                    .clicked()
-                    {
-                        wallet.page = Page::Details;
                     }
                 });
             },

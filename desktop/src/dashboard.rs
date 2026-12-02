@@ -626,13 +626,13 @@ impl Cairn {
         self.invite = None;
         let (net, dir, _) = self.paths();
         self.start(ctx, move || {
-            let endpoint = Endpoint::for_profile(&dir, net).map_err(|_| "Start or select your node before pairing a phone.")?;
-            let invite = endpoint.call("phone-invite", json!({})).map_err(|error| {
+            let endpoint = Endpoint::for_profile(&dir, net).map_err(|_| "Start or select your node to see its phone connection details.")?;
+            let invite = endpoint.call("phone-info", json!({})).map_err(|error| {
                 if error.to_string() == "phone-listener-disabled" {
                     "Phone access is off for this node. In Node & mining, stop it and start it again from Cairn.".into()
                 } else { error }
             })?;
-            Ok(Update::Invitation(Zeroizing::new(cairn_rust::wire::text(&invite, "invitation")?.to_owned())))
+            Ok(Update::Invitation(Zeroizing::new(format!("{}\n{}", cairn_rust::wire::text(&invite, "address")?, cairn_rust::wire::text(&invite, "fingerprint")?))))
         });
     }
 
@@ -662,26 +662,11 @@ impl Cairn {
                 ui.vertical_centered(|ui| {
                     theme::badge(ui, Icon::Phone, t.soft, t.purple);
                     ui.label(theme::title("Connect my phone", 24.0));
-                    theme::caption(
-                        ui,
-                        t,
-                        "In Cairn on your phone, open Settings and scan this invitation.",
-                    );
-                    ui.add_space(6.0);
-                    if let Ok(code) = QrCode::new(invite.as_bytes()) {
-                        draw_address_code(ui, &code, 252.0, "Private phone pairing QR code");
+                    theme::caption(ui, t, "Enter these details in the phone wallet’s node connection form.");
+                    ui.label(egui::RichText::new(invite.as_str()).monospace());
+                    if theme::action(ui, t, "Copy details", false).clicked() {
+                        ui.ctx().copy_text(invite.to_string());
                     }
-                    let seconds = expiry.saturating_duration_since(now).as_secs();
-                    theme::caption(
-                        ui,
-                        t,
-                        format!(
-                            "{}  ·  Expires in {}:{:02}",
-                            network_name(self.network),
-                            seconds / 60,
-                            seconds % 60
-                        ),
-                    );
                     theme::action(ui, t, "Close", true).clicked()
                 })
                 .inner

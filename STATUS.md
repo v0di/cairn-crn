@@ -1,5 +1,19 @@
 # Rust cutover status
 
+## Wallet connection and network header
+
+- Wallet connection details are available to desktop and mobile users. The existing wallet transport, fingerprint checks, QR encoding and local administrative boundary carry forward.
+- Desktop shows every locally managed profile as **Local node** with the same stack icon. **Wallet endpoint** has its own wallet icon. Android lists wallet endpoints across networks. The selected node is pinned and filters apply to the remainder of the list.
+- Transfer activity uses measured socket bytes and the existing status refresh cadence. See [connection and measurement details](ADDRESS_CONNECTION.md).
+- The Windows candidate and Android packages are in `dist/Cairn-Wallet-0.8.8-Network`. The Android test APK uses a different signer from the previous installation. ADB reported no authorized device for this run.
+
+## Desktop external nodes and mobile connection QR
+
+- The Windows wallet can select an external node using the same TLS connection code as Android. Network lists distinguish locally managed profiles from external endpoints. Wallet signing stays in the wallet and operator RPC stays with local profiles.
+- The operator can copy the node address and fingerprint using the copy icons or show an optional QR. Android scans into the existing connection form. Connection and trust replacement each require an explicit action.
+- Connection settings are committed atomically after verification. Existing encrypted wallets and chain directories use their current formats. See [connection setup](ADDRESS_CONNECTION.md) and [validation](VALIDATION_REPORT.md).
+- The verified package is in `dist/Cairn-Wallet-0.8.8-External`. Windows and Android build checks passed. The APK is a test build signed differently from the last verified phone installation. The phone and its data were preserved.
+
 The Cairn Rust implementation includes the node, miner, CLI, desktop wallet, and native Android and iOS wallet source. Rust owns consensus, storage, networking, signing, pairing, and the logic shared by the phone apps. Android and iOS use native platform bindings for their UI and camera. Existing installations and profiles are preserved for verified migration.
 
 - The storage-format 2 upgrade indexes wallet history atomically with UTXOs and the selected chain. A format 1 profile migrates by validated archival export and import to a new directory. The wallet key envelope is unchanged. The migration test replayed the new profile, recovered the same address and checked its balance and chain history.
@@ -241,3 +255,79 @@ Windows packaging and native startup passed. Android 0.5.0 installed in place wi
 - First Windows renders show both prompts in light and dark at wide and narrow sizes. The paired 0.8.1 release and iOS 0.5.1 source archive use the same wallet format and node interfaces. Local verification evidence is under var/focus-dialogs.
 - The final Windows captures verify both prompts are centered to within half a pixel. The renderer comparison and automated tests verify that mouse hover changes button fill. The 15 desktop, 30 core and five Android JVM tests passed.
 - The verified Windows and Android package is in dist/Cairn-Wallet-0.8.1. The desktop shortcut points to it. The Android APK and unsigned AAB passed package verification. Android device execution remains open, and the iOS 0.5.1 archive contains source for an Apple build environment.
+
+## Pending activity and fee selection
+
+- Shut down the two older Mainnet processes and one older Testnet process through their authenticated shutdown commands.
+- Activity refreshes on entry. New nodes return pending rows with every page, and the wallet reports when the selected legacy node cannot show incoming pending transfers.
+- Send displays estimated CRN fees during selection using the real draft where available. Incomplete drafts use a labeled one-input example. Review still calculates and checks the exact fee.
+- Windows and Android are versioned 0.8.3, and iOS source is versioned 0.5.3. Build and test evidence is under var/activity-fees-083.
+- The verified package is in dist/Cairn-Wallet-0.8.3. The Windows shortcut targets it. See VALIDATION_REPORT.md for test and platform scope.
+
+## Android 0.8.4 saved nodes and connection feedback
+
+- Saved nodes start as compact cards. Tap a card to reveal its connection test and management actions. Connection tests run without rebuilding the page. Progress, success, and errors appear in a panel fixed above the tab bar.
+- Android 0.8.4 build 38 is packaged in dist/Cairn-Android-0.8.4. Five Android JVM tests, release lint, ten Rust phone integration tests, and APK and bundle verification passed.
+- Phone work is paused at the owner's request. A physical Android screenshot confirmed the collapsed list with synthetic data. The phone fixture's scroll and pinned-error assertions still need a complete run. Installation of the live 0.8.4 update is pending.
+- On reconnect, run var/android-network-084/test-phone-fixture.ps1 against the isolated preview. After it passes, install the verified live APK in place and check version 0.8.4 build 38 and a stable launch. See VALIDATION_REPORT.md for the evidence and exact commands.
+
+## Production hardening review, 2026-11-27
+
+- The audit baseline and active checklist are in AUDIT_2026-11-27.md. The starting branch and existing fee-market and client work were preserved. Node and wallet testing uses disposable loopback profiles.
+- The wallet now rejects inconsistent balance arithmetic, duplicate paginated outputs, and aggregates above the issuance cap. Before and after evidence is collected for the change. Package and platform validation proceeds separately.
+- Android device testing and the 0.8.4 installation remain paused. The existing Desktop shortcut and installed client are outside the audit test profiles.
+
+The later audit rebuilt a local Android 0.8.4 test APK with the wallet balance fixes and confirmed the signer matches the earlier package. When phone work resumes, use the audited artifact identified in AUDIT_2026-11-27.md after completing the isolated Network scroll and notification check. Current desktop and native core results are in the same audit record.
+
+The local hardening pass produced verified Android test artifacts and a reproducible Linux x86-64 executable, and recorded all remaining platform limits in AUDIT_2026-11-27.md. Continue the physical Android update from the audited APK after the phone reconnects.
+
+## Interruption recovery audit, 2026-11-27
+
+- Reconciled the Desktop working tree at base revision f8d26cb92aaf6d484ad5c121fe8b70520aaf53ac. All 106 audited source and build-input hashes matched. Git object, diff, and transaction-state checks passed. The existing edits were preserved. No interruption-related repair was needed.
+- Reran 86 tests across the core and clients, strict lint and formatting where supported, release compilation, dependency resolution, Android package verification, and the exact Linux release in an offline VM. All 23 audit fixture databases passed full replay, as did both stopped legacy profiles and the stopped current Testnet profile. The live Mainnet node stayed online. Its local status and selected tip's body and undo checks passed. Windows held the database lock, so full Mainnet replay was unavailable.
+- The phone walkthrough and 0.8.4 installation remain paused. See VALIDATION_REPORT.md for recovery evidence, local coverage, and other platform limits.
+
+## Android 0.8.4 installed, 2026-11-28
+
+- The physical Android walkthrough passed. Saved nodes start collapsed, their options open on tap, and a connection failure stays fixed above the tab bar while the list retains its position. The isolated preview passed in light and narrow dark layouts.
+- Installed the audited 0.8.4 build 38 APK over 0.8.3 build 37 on the connected Samsung. Android preserved the app data directories and the updated wallet launched and stayed open. The phone update is complete.
+
+## Activity performance and saved nodes, 2026-11-28
+
+- Windows and Android 0.8.5 load older Activity entries near the bottom and keep pages already fetched for the current chain tip. Windows lays out visible rows. Android recycles row views, retains the list through ordinary status refreshes, and avoids wallet-history requests from Network.
+- Selected-node styling separates the card from its actions, and Android's Test connection button is text-only. The regression tests cover duplicate pending entries, stale pages, repeated cursors, and deep scrolling.
+- Windows 0.8.5 is installed and the Cairn Wallet Start menu shortcut targets the verified executable. The corresponding Android build 39 is signed and verified. Installation and on-device performance testing are pending while the phone is unavailable. The checked package is in dist/Cairn-Wallet-0.8.5.
+
+## Wallet setup before network switches, 2026-11-28
+
+- Cairn 0.8.6 checks whether the destination has a saved wallet before switching. Windows offers creation, encrypted backup restoration, and opening an existing wallet file. Android offers creation and encrypted backup restoration.
+- The current wallet and network stay selected during setup. Closing the prompt or failing authentication leaves the active selection in place. Cross-network node selection uses the same requirement, and an unavailable destination node leaves the original connection active.
+- Windows 0.8.6 is installed with a verified Start menu shortcut. Android build 40 passed verification and is available for device installation. The packaged release is in dist/Cairn-Wallet-0.8.6.
+
+
+## Windows wallet setup recovery, 2026-11-29
+
+- A saved wallet whose encrypted file was moved or deleted could abort a cross-network node selection before setup opened. Windows 0.8.7 offers saved wallets with files still present, plus creation, restoring an encrypted backup, and opening an existing file.
+- A destination wallet is validated before selecting it. Canceling setup or failing to connect leaves the working session in place. The saved node details window also offers **Use this node** when the node is running and available to select.
+- Choosing a local profile and creating a node offer wallet setup after saving or starting the node if its network has no available selected wallet. The prompt can be skipped. Saving a wallet from this prompt keeps the active wallet session and does not select the node.
+- The isolated missing-file reproduction failed before the change and passed afterward. All 24 final Windows wallet tests and all 37 core tests passed. Windows 0.8.7 is installed. The verified Start menu shortcut opens the build from dist/Cairn-Wallet-0.8.7.
+
+## Desktop and Android application refinement, 2026-11-29
+
+Cairn 0.8.8 refines navigation, compact cards, status refresh and Android lifecycle handling. Both dashboards keep the full balance breakdown visible. Android build 41 passed JVM checks, strict release lint, artifact validation and a synthetic physical-device Preview run. The Windows tests, release packaging and performance evidence are recorded in [the application refinement audit](docs/APP_REFINEMENT_AUDIT_REPORT.md).
+
+## Network stability and wallet refresh audit
+
+The local audit verified a Windows accepted-socket spin, crossed peer sessions, delayed transaction inventory and scheduled wallet refresh latency. Tests and before-and-after evidence are in [the network and wallet audit](docs/NETWORK_WALLET_AUDIT.md). The Windows package passed checksum and launch checks, and both wallet shortcuts were updated. All five running nodes restarted with the audited executable using their existing chain data and listener ports. The audited Android build was installed in place on the Samsung and passed a launch smoke test. Phone pairing and UI update latency were not measured in the device check.
+
+## Address-based mobile connections, 2026-12-01
+
+Cairn wallet transport v2 replaces invitations and device tokens with one address form. Mobile clients verify the certificate and selected chain before saving. The desktop shows the node address and fingerprint. Private node identity is retained across restarts. Upgrade the node and phone together and re-add the saved connection once. Chain and wallet formats are preserved. See [connection setup and validation](ADDRESS_CONNECTION.md).
+
+## Network connection actions and icons, 2026-12-02
+
+Desktop Network offers **Connect to a local node**, followed by **Connect to wallet endpoint**. The local chooser offers **Create node** and **Open local profile**. The latter saves the folder for later selection. Android uses the same wallet endpoint label and keeps manual entry and QR scanning in one form. Network cards use color and Phosphor network or lightning symbols for observed connection status. Full and pruned profiles share the **Local node** label.
+
+## Wallet connection header and distribution, 2026-12-02
+
+The desktop header uses the network symbol for a local node and lightning for a wallet endpoint. Android uses lightning for wallet endpoints. Inline copy controls for endpoints and fingerprints accent the symbol on interaction and retain their accessible labels and targets.

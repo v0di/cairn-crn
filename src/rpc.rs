@@ -16,7 +16,7 @@ use zeroize::Zeroizing;
 use crate::{
     RunResult,
     codec::{Id, MAX_BLOCK, MAX_TX, MAX_TX_INPUTS, Outpoint, Tx},
-    consensus::{Network, tx_id},
+    consensus::{MAX_MONEY, Network, tx_id},
     hex_array,
     node::Engine,
     store::{private_directory, write_new},
@@ -25,6 +25,22 @@ use crate::{
 };
 
 const RPC_FILE: &str = "rust-rpc.token";
+
+fn response_amount(value: &Value, key: &str) -> RunResult<u64> {
+    let raw = wire::text(value, key)?;
+    if raw.is_empty()
+        || raw.len() > MAX_MONEY.ilog10() as usize + 1
+        || (raw.len() > 1 && raw.starts_with('0'))
+        || !raw.bytes().all(|b| b.is_ascii_digit())
+    {
+        return Err("wallet-response-amount".into());
+    }
+    let amount: u64 = raw.parse()?;
+    if amount > MAX_MONEY {
+        return Err("wallet-response-amount".into());
+    }
+    Ok(amount)
+}
 
 /// Read the local listener's declared network without contacting it.
 pub(crate) fn profile_network(profile: &Path) -> RunResult<Network> {
@@ -87,6 +103,17 @@ pub struct Endpoint {
     net: Network,
 }
 
+fn validate_revision(revision: &str) -> RunResult<()> {
+    if revision.len() != 32
+        || !revision
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        return Err("wallet-event-revision".into());
+    }
+    Ok(())
+}
+
 enum Connection {
     Local(SocketAddr, Zeroizing<[u8; 32]>),
     Phone(crate::phone::PhoneClient),
@@ -131,6 +158,13 @@ impl Endpoint {
 
     pub fn network(&self) -> Network {
         self.net
+    }
+
+    pub(crate) fn wallet_traffic(&self) -> Option<crate::traffic::Sample> {
+        match &self.connection {
+            Connection::Phone(client) => client.traffic(),
+            Connection::Local(..) => None,
+        }
     }
 
     pub(crate) fn same_local_connection(&self, other: &Self) -> bool {
@@ -199,6 +233,7 @@ impl Endpoint {
         for coin in &page.rows {
             confirmed = confirmed
                 .checked_add(coin.amount)
+                .filter(|total| *total <= MAX_MONEY)
                 .ok_or("balance-overflow")?;
             if !coin.mature {
                 immature += coin.amount;
@@ -223,22 +258,24 @@ impl Endpoint {
                 let tip = wire::text(balance, "tip")?;
                 hex_array::<32>(tip)?;
                 if balance["network"] != self.net.name()
-                    || balance["height"].as_u64().is_none()
+                    || balance["height"]
+                        .as_u64()
+                        .is_none_or(|height| height > u64::from(u32::MAX))
                     || (include_history && view["history"]["tip"] != tip)
                 {
                     return Err("wallet-view-response".into());
                 }
-                for field in [
-                    "confirmed",
-                    "immature",
-                    "reserved",
-                    "unconfirmed",
-                    "spendable",
-                ] {
-                    let amount = wire::text(balance, field)?.parse::<u64>()?;
-                    if amount > crate::consensus::MAX_MONEY {
-                        return Err("wallet-view-amount".into());
-                    }
+                let confirmed = response_amount(balance, "confirmed")?;
+                let immature = response_amount(balance, "immature")?;
+                let reserved = response_amount(balance, "reserved")?;
+                let spendable = response_amount(balance, "spendable")?;
+                response_amount(balance, "unconfirmed")?;
+                if confirmed
+                    .checked_sub(immature)
+                    .and_then(|mature| mature.checked_sub(reserved))
+                    != Some(spendable)
+                {
+                    return Err("wallet-view-breakdown".into());
                 }
                 Ok(view)
             }
@@ -267,10 +304,16 @@ impl Endpoint {
         }
     }
 
+    pub fn watch_wallet(&self, known: Option<&str>) -> RunResult<Value> {
+        let response = self.call("wallet-change", json!({"known":known}))?;
+        validate_revision(wire::text(&response, "revision")?)?;
+        Ok(response)
+    }
+
     fn coins(
         &self,
         address: &str,
-        spend: Option<(u64, &BTreeSet<Outpoint>)>,
+        spend: Option<(Option<u64>, wallet::PaymentFee, &BTreeSet<Outpoint>)>,
     ) -> RunResult<CoinPage> {
         let mut output = CoinPage {
             tip: String::new(),
@@ -278,13 +321,14 @@ impl Endpoint {
             rows: Vec::new(),
         };
         let mut available = 0u64;
+        let mut seen = BTreeSet::new();
         for page in 0..512 {
             let value = self.call("utxos", json!({"address":address,"page":page}))?;
             let tip = wire::text(&value, "tip")?;
             hex_array::<32>(tip)?;
             if page == 0 {
                 output.tip = tip.to_owned();
-                output.unconfirmed = wire::text(&value, "unconfirmed")?.to_owned();
+                output.unconfirmed = response_amount(&value, "unconfirmed")?.to_string();
             } else if output.tip != tip {
                 return Err("tip-changed-retry".into());
             }
@@ -297,13 +341,16 @@ impl Endpoint {
                     id: hex_array(wire::text(item, "txid")?)?,
                     index: u32::try_from(item["index"].as_u64().ok_or("coin-index")?)?,
                 };
-                let amount = wire::text(item, "amount")?.parse::<u64>()?;
-                if amount == 0 || amount > crate::consensus::MAX_MONEY {
+                if !seen.insert(point) {
+                    return Err("wallet-coin-duplicate".into());
+                }
+                let amount = response_amount(item, "amount")?;
+                if amount == 0 {
                     return Err("wallet-coin-amount".into());
                 }
                 let mature = item["mature"].as_bool().ok_or("coin-maturity")?;
                 let reserved = item["reserved"].as_bool().ok_or("coin-reserved")?;
-                if let Some((_, excluded)) = spend {
+                if let Some((_, _, excluded)) = spend {
                     if !mature || reserved || excluded.contains(&point) {
                         continue;
                     }
@@ -320,16 +367,28 @@ impl Endpoint {
                 });
             }
             let last = !value["next"].as_bool().ok_or("wallet-coin-page")?;
-            if let Some((required, _)) = spend {
+            if let Some((amount, fee, _)) = spend {
                 output.rows.sort_unstable_by(|a, b| {
                     b.amount.cmp(&a.amount).then_with(|| a.point.cmp(&b.point))
                 });
                 output.rows.truncate(usize::from(MAX_TX_INPUTS));
-                let combined: u64 = output.rows.iter().map(|row| row.amount).sum();
-                if combined >= required {
-                    return Ok(output);
+                let Some(amount) = amount else {
+                    if last {
+                        return Ok(output);
+                    }
+                    continue;
+                };
+                let mut combined = 0u64;
+                for (index, coin) in output.rows.iter().enumerate() {
+                    combined = combined
+                        .checked_add(coin.amount)
+                        .ok_or("balance-overflow")?;
+                    if combined >= fee.required(amount, index + 1)? {
+                        return Ok(output);
+                    }
                 }
                 if last {
+                    let required = fee.required(amount, output.rows.len().max(1))?;
                     return Err(wallet::FundingError {
                         required,
                         available,
@@ -352,11 +411,33 @@ impl Endpoint {
         fee: u64,
         reserved: &BTreeSet<Outpoint>,
     ) -> RunResult<(Vec<u8>, u64)> {
+        self.prepare_with_fee(public, to, amount, wallet::PaymentFee::Fixed(fee), reserved)
+    }
+
+    pub fn prepare_rate(
+        &self,
+        public: Id,
+        to: &str,
+        amount: u64,
+        rate: crate::fees::FeeRate,
+        reserved: &BTreeSet<Outpoint>,
+    ) -> RunResult<(Vec<u8>, u64)> {
+        self.prepare_with_fee(public, to, amount, wallet::PaymentFee::Rate(rate), reserved)
+    }
+
+    fn prepare_with_fee(
+        &self,
+        public: Id,
+        to: &str,
+        amount: u64,
+        fee: wallet::PaymentFee,
+        reserved: &BTreeSet<Outpoint>,
+    ) -> RunResult<(Vec<u8>, u64)> {
         let source = wallet::address(self.net, public)?;
         let recipient = decode_address(self.net, to)?;
-        let required = wallet::payment_total(amount, fee)?;
-        let page = self.coins(&source, Some((required, reserved)))?;
-        let (raw, actual) = wallet::construct(
+        fee.required(amount, 1)?;
+        let page = self.coins(&source, Some((Some(amount), fee, reserved)))?;
+        let (raw, actual) = wallet::construct_with_fee(
             self.net,
             public,
             recipient,
@@ -371,8 +452,126 @@ impl Endpoint {
         Ok((raw, actual))
     }
 
-    pub fn check_input_proofs(&self, raw: &[u8], expected_fee: u64) -> RunResult<()> {
-        let tx = Tx::decode(raw)?;
+    pub fn prepare_max(
+        &self,
+        public: Id,
+        to: &str,
+        rate: crate::fees::FeeRate,
+        reserved: &BTreeSet<Outpoint>,
+    ) -> RunResult<(Vec<u8>, u64, u64)> {
+        let source = wallet::address(self.net, public)?;
+        let recipient = decode_address(self.net, to)?;
+        let fee = wallet::PaymentFee::Rate(rate);
+        let page = self.coins(&source, Some((None, fee, reserved)))?;
+        let amount = fee.maximum(page.rows.iter().map(|coin| coin.amount))?;
+        let (raw, actual) = wallet::construct_with_fee(
+            self.net,
+            public,
+            recipient,
+            amount,
+            fee,
+            page.rows.iter().map(|coin| (coin.point, coin.amount)),
+        )?;
+        self.check_input_proofs(&raw, actual)?;
+        if self.call("status", json!({}))?["tip"] != page.tip {
+            return Err("tip-changed-retry".into());
+        }
+        Ok((raw, actual, amount))
+    }
+
+    pub(crate) fn fee_preview(
+        &self,
+        public: Id,
+        draft: Option<(Id, Option<u64>)>,
+        custom: &str,
+    ) -> RunResult<Value> {
+        use crate::fees::{FeeRate, Selection, TARGETS};
+        use wallet::PaymentFee;
+
+        let quotes = self.fee_estimates()?;
+        let page = if draft.is_some() {
+            let source = wallet::address(self.net, public)?;
+            Some(self.coins(
+                &source,
+                Some((None, PaymentFee::Rate(FeeRate::new(0)?), &BTreeSet::new())),
+            )?)
+        } else {
+            None
+        };
+        let mut options = serde_json::Map::new();
+        for priority in TARGETS.map(|(name, _)| name).into_iter().chain(["custom"]) {
+            if priority == "custom" && FeeRate::parse(custom).is_err() {
+                continue;
+            }
+            let choice = Selection::from_quotes(
+                &quotes,
+                priority,
+                custom,
+                self.net.block_interval_seconds(),
+            )?;
+            let rate = choice.rate;
+            let mut option = choice.details;
+            option["example"] = json!(draft.is_none());
+            option["fee"] = if let (Some((recipient, amount)), Some(page)) = (draft, &page) {
+                let fee = PaymentFee::Rate(rate);
+                let amount = match amount {
+                    Some(value) => Ok(value),
+                    None => fee.maximum(page.rows.iter().map(|coin| coin.amount)),
+                };
+                match amount.and_then(|value| {
+                    wallet::construct_with_fee(
+                        self.net,
+                        public,
+                        recipient,
+                        value,
+                        fee,
+                        page.rows.iter().map(|coin| (coin.point, coin.amount)),
+                    )
+                }) {
+                    Ok((raw, amount)) if amount >= choice.minimum.payment_fee(raw.len())? => {
+                        json!(amount.to_string())
+                    }
+                    Ok(_) => {
+                        option["warning"] = json!("Below this node's relay minimum");
+                        Value::Null
+                    }
+                    Err(error)
+                        if matches!(
+                            error.to_string().as_str(),
+                            "insufficient-funds" | "amount-range" | "dust-or-fee"
+                        ) || error.downcast_ref::<wallet::FundingError>().is_some() =>
+                    {
+                        Value::Null
+                    }
+                    Err(error) => return Err(error),
+                }
+            } else {
+                json!(
+                    rate.payment_fee(crate::codec::transaction_size(1, 2))?
+                        .to_string()
+                )
+            };
+            options.insert(priority.into(), option);
+        }
+        Ok(json!({"options":options}))
+    }
+
+    pub fn fee_estimates(&self) -> RunResult<Value> {
+        match self.call("fee-estimates", json!({})) {
+            Err(error) if matches!(error.to_string().as_str(), "rpc-method" | "phone-method") => {
+                Ok(crate::fees::estimates(
+                    &[],
+                    Vec::new(),
+                    crate::fees::FeeRate::new(0)?,
+                    false,
+                    self.net.block_interval_seconds(),
+                ))
+            }
+            result => result,
+        }
+    }
+
+    pub(crate) fn verified_input_total(&self, tx: &Tx<'_>) -> RunResult<u64> {
         if tx.network != self.net.id {
             return Err("tx-network".into());
         }
@@ -399,6 +598,12 @@ impl Endpoint {
                 .amount;
             total_in = total_in.checked_add(amount).ok_or("input-overflow")?;
         }
+        Ok(total_in)
+    }
+
+    pub fn check_input_proofs(&self, raw: &[u8], expected_fee: u64) -> RunResult<()> {
+        let tx = Tx::decode(raw)?;
+        let total_in = self.verified_input_total(&tx)?;
         let total_out = tx
             .outputs
             .iter()
@@ -541,7 +746,12 @@ fn serve_one(engine: &Engine, secret: &[u8; 32], mut stream: TcpStream) -> RunRe
             }
             let method = wire::text(&request, "method")?;
             let result = match dispatch(engine, method, &request["params"]) {
-                Ok(response) => json!({"result":response}),
+                Ok(mut response) => {
+                    if method == "status" {
+                        response["peerTraffic"] = json!(engine.peer_traffic.sample());
+                    }
+                    json!({"result":response})
+                }
                 Err(error) => json!({"error":error.to_string()}),
             };
             wire::write(&mut stream, ADMIN_MAGIC, &result)?;
@@ -557,11 +767,12 @@ fn serve_one(engine: &Engine, secret: &[u8; 32], mut stream: TcpStream) -> RunRe
 pub(crate) fn dispatch(engine: &Engine, method: &str, params: &Value) -> RunResult<Value> {
     let net = engine.store.net;
     match method {
-        "status" | "peers" | "shutdown" => {
+        "status" | "peers" | "shutdown" | "fee-estimates" => {
             wire::fields(params, &[])?;
             match method {
                 "status" => engine.status(),
                 "peers" => engine.peers(),
+                "fee-estimates" => engine.fee_estimates(),
                 _ => Ok(json!({"stopping":true})),
             }
         }
@@ -570,6 +781,17 @@ pub(crate) fn dispatch(engine: &Engine, method: &str, params: &Value) -> RunResu
             let owner = decode_address(net, wire::text(params, "address")?)?;
             let page = usize::try_from(params["page"].as_u64().ok_or("page-index")?)?;
             engine.coin_page(owner, page)
+        }
+        "wallet-change" => {
+            wire::fields(params, &["known"])?;
+            let known = if params["known"].is_null() {
+                None
+            } else {
+                let revision = wire::text(params, "known")?;
+                validate_revision(revision)?;
+                Some(revision)
+            };
+            Ok(json!({"revision":engine.wallet_change(known)?}))
         }
         "wallet-view" => {
             wire::fields(params, &["address", "history"])?;
@@ -593,35 +815,24 @@ pub(crate) fn dispatch(engine: &Engine, method: &str, params: &Value) -> RunResu
             if cursor.is_some() && tip.is_none() {
                 return Err("history-tip-required".into());
             }
-            engine.store.owner_history(owner, cursor, tip)
+            engine.wallet_history(owner, cursor, tip)
         }
-        "phone-invite" => {
-            wire::fields(params, &[])?;
-            let invite = engine
-                .pairing
-                .as_ref()
-                .ok_or("phone-listener-disabled")?
-                .issue()?;
-            Ok(json!({"invitation":invite}))
-        }
-        "phone-devices" => {
+        "phone-info" => {
             wire::fields(params, &[])?;
             engine
-                .pairing
-                .as_ref()
-                .ok_or("phone-listener-disabled")?
-                .devices()
-        }
-        "phone-revoke" => {
-            wire::fields(params, &["id"])?;
-            let id = hex_array(wire::text(params, "id")?)?;
-            Ok(
-                json!({"revoked":engine.pairing.as_ref().ok_or("phone-listener-disabled")?.revoke(id)?}),
-            )
+                .phone_info
+                .clone()
+                .ok_or_else(|| "phone-listener-disabled".into())
         }
         "transaction" => {
             wire::fields(params, &["txid"])?;
             engine.transaction(hex_array(wire::text(params, "txid")?)?)
+        }
+        "block-fees" => {
+            wire::fields(params, &["block"])?;
+            engine
+                .store
+                .block_fees(hex_array(wire::text(params, "block")?)?)
         }
         "submit-tx" => {
             wire::fields(params, &["raw"])?;

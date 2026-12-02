@@ -17,9 +17,11 @@ use crate::{
         HEADER_BYTES, Header, Id, MAX_BLOCK, MAX_TX, Outpoint, Output, Tx, encode_block, encode_tx,
     },
     consensus::{Network, asert, block_id, merkle, subsidy, tx_id},
+    fees::{self, FeeRate},
     hex_array, now,
     store::{Admission, Store},
-    wallet::{DUST, MIN_FEE, random},
+    traffic::{Metered, Traffic},
+    wallet::{DUST, random},
     wire::{self, Budget, PEER_MAGIC},
 };
 
@@ -27,15 +29,96 @@ const MAX_POOL_BYTES: usize = 8 * 1024 * 1024;
 const MAX_POOL: usize = 2048;
 const MAX_PEERS: usize = 16;
 const MAX_OUTBOUND: usize = 8;
-const RETRY: Duration = Duration::from_secs(6);
+const INBOUND_RETRY: Duration = Duration::from_secs(6);
 const SYNC_INTERVAL: Duration = Duration::from_secs(3);
+
+fn record_timing(stage: &str, started: Instant) {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *ENABLED.get_or_init(|| std::env::var_os("CAIRN_LOG_TIMINGS").is_some()) {
+        eprintln!(
+            "{}",
+            json!({"event":"node-timing","stage":stage,"durationUs":started.elapsed().as_micros()})
+        );
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct PoolPolicy {
+    pub max_bytes: usize,
+    pub max_transactions: usize,
+    pub minimum_rate: FeeRate,
+    pub lifetime: Duration,
+    pub replace_by_fee: bool,
+}
+
+impl Default for PoolPolicy {
+    fn default() -> Self {
+        Self {
+            max_bytes: MAX_POOL_BYTES,
+            max_transactions: MAX_POOL,
+            minimum_rate: FeeRate::new(0).expect("zero relay rate"),
+            lifetime: Duration::from_secs(14 * 24 * 60 * 60),
+            replace_by_fee: false,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+struct Score {
+    fee: u64,
+    bytes: usize,
+    id: Id,
+}
+
+impl Score {
+    fn rate_cmp(&self, other: &Self) -> std::cmp::Ordering {
+        (u128::from(self.fee) * other.bytes as u128)
+            .cmp(&(u128::from(other.fee) * self.bytes as u128))
+    }
+}
+
+impl Ord for Score {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.rate_cmp(other)
+            .then_with(|| other.id.cmp(&self.id))
+            .then_with(|| self.fee.cmp(&other.fee))
+            .then_with(|| self.bytes.cmp(&other.bytes))
+    }
+}
+
+impl PartialOrd for Score {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+struct PoolEntry {
+    raw: Vec<u8>,
+    score: Score,
+    added: Instant,
+    inputs: Vec<Outpoint>,
+    outputs: Vec<Output>,
+    spending: BTreeMap<Id, u64>,
+}
+
+struct ReplacedEntry {
+    by: Id,
+    score: Score,
+    added: Instant,
+    spending: BTreeMap<Id, u64>,
+    outputs: Vec<Output>,
+}
 
 #[derive(Default)]
 struct Pool {
-    entries: BTreeMap<Id, (Vec<u8>, u64)>,
-    spent: BTreeSet<Outpoint>,
+    entries: BTreeMap<Id, PoolEntry>,
+    ranked: BTreeSet<Score>,
+    expiry: BTreeSet<(Instant, Id)>,
+    spent: BTreeMap<Outpoint, Id>,
     incoming: BTreeMap<Id, u64>,
+    replacements: BTreeMap<Id, ReplacedEntry>,
     bytes: usize,
+    admitted: u64,
 }
 
 impl Pool {
@@ -43,49 +126,255 @@ impl Pool {
         self.incoming.get(&owner).copied().unwrap_or_default()
     }
 
-    fn add(&mut self, store: &Store, raw: Vec<u8>) -> RunResult<Id> {
+    fn remove(&mut self, id: Id) {
+        let Some(entry) = self.entries.remove(&id) else {
+            return;
+        };
+        self.ranked.remove(&entry.score);
+        self.expiry.remove(&(entry.added, id));
+        self.bytes -= entry.raw.len();
+        for point in entry.inputs {
+            self.spent.remove(&point);
+        }
+        for output in entry.outputs {
+            if let std::collections::btree_map::Entry::Occupied(mut amount) =
+                self.incoming.entry(output.owner)
+            {
+                *amount.get_mut() -= output.amount;
+                if *amount.get() == 0 {
+                    amount.remove();
+                }
+            }
+        }
+    }
+
+    fn expire(&mut self, policy: PoolPolicy) {
+        let clock = Instant::now();
+        while let Some(&(added, id)) = self.expiry.first() {
+            if clock.saturating_duration_since(added) < policy.lifetime {
+                break;
+            }
+            self.remove(id);
+        }
+    }
+
+    fn add(
+        &mut self,
+        store: &Store,
+        policy: PoolPolicy,
+        raw: Vec<u8>,
+        added: Instant,
+    ) -> RunResult<Id> {
         let id = tx_id(&raw);
         if self.entries.contains_key(&id) {
             return Ok(id);
         }
-        if self.entries.len() >= MAX_POOL || self.bytes + raw.len() > MAX_POOL_BYTES {
+        if raw.len() > policy.max_bytes {
             return Err("mempool-capacity".into());
         }
         let tx = Tx::decode(&raw)?;
-        if tx
+        let conflict = tx
             .inputs
             .iter()
-            .any(|input| self.spent.contains(&input.point))
-        {
-            return Err("mempool-conflict".into());
-        }
+            .find_map(|input| self.spent.get(&input.point).copied());
+        let previous = if let Some(conflict) = conflict {
+            let existing = &self.entries[&conflict];
+            // Require exactly the original confirmed inputs. This policy does
+            // not introduce multi-conflict replacements or unconfirmed chains.
+            if !policy.replace_by_fee
+                || tx.inputs.len() != existing.inputs.len()
+                || tx
+                    .inputs
+                    .iter()
+                    .any(|input| self.spent.get(&input.point) != Some(&conflict))
+            {
+                return Err("mempool-conflict".into());
+            }
+            Some(existing.score)
+        } else {
+            None
+        };
         if tx.outputs.iter().any(|out| out.amount < DUST) {
             return Err("mempool-dust".into());
         }
-        let fee = store.validate_pending(&tx)?;
-        if fee < MIN_FEE {
+        let (fee, spending) = store.pending_accounting(&tx)?;
+        if fee < policy.minimum_rate.payment_fee(raw.len())? {
             return Err("mempool-fee".into());
         }
-        let mut incoming = BTreeMap::new();
-        for output in &tx.outputs {
-            let total = incoming
-                .entry(output.owner)
-                .or_insert_with(|| self.unconfirmed(output.owner));
-            *total = total.checked_add(output.amount).ok_or("balance-overflow")?;
+        let score = Score {
+            fee,
+            bytes: raw.len(),
+            id,
+        };
+        if let Some(old) = previous {
+            let increment = FeeRate::new(1000)?.fee(score.bytes)?.max(1);
+            if old
+                .fee
+                .checked_add(increment)
+                .is_none_or(|minimum| fee < minimum)
+                || !score.rate_cmp(&old).is_gt()
+            {
+                return Err("mempool-replacement-fee".into());
+            }
+            if self.bytes - old.bytes + score.bytes > policy.max_bytes {
+                return Err("mempool-capacity".into());
+            }
         }
-        self.incoming.extend(incoming);
-        self.spent.extend(tx.inputs.iter().map(|input| input.point));
+        let mut count = self.entries.len() + 1;
+        let mut bytes = self.bytes + raw.len();
+        if let Some(old) = previous {
+            count -= 1;
+            bytes -= old.bytes;
+        }
+        let mut evicted = Vec::new();
+        for other in &self.ranked {
+            if count <= policy.max_transactions && bytes <= policy.max_bytes {
+                break;
+            }
+            if !score.rate_cmp(other).is_gt() || evicted.len() == 64 {
+                return Err("mempool-capacity".into());
+            }
+            evicted.push(other.id);
+            count -= 1;
+            bytes -= other.bytes;
+        }
+
+        let inputs = tx
+            .inputs
+            .into_iter()
+            .map(|input| input.point)
+            .collect::<Vec<_>>();
+        let outputs = tx.outputs;
+        if let Some(old) = previous {
+            let original = &self.entries[&old.id];
+            let removed = ReplacedEntry {
+                by: id,
+                score: old,
+                added: original.added,
+                spending: original.spending.clone(),
+                outputs: original.outputs.clone(),
+            };
+            self.remove(old.id);
+            if self.replacements.len() >= 256 {
+                self.replacements.pop_first();
+            }
+            self.replacements.insert(old.id, removed);
+        }
+        for old in evicted {
+            self.remove(old);
+        }
+        // Confirmed inputs are disjoint across the pool. Together they cannot
+        // spend or credit more than the chain's total monetary supply.
+        for output in &outputs {
+            *self.incoming.entry(output.owner).or_default() += output.amount;
+        }
+        self.spent.extend(inputs.iter().map(|point| (*point, id)));
         self.bytes += raw.len();
-        self.entries.insert(id, (raw, fee));
+        self.ranked.insert(score);
+        self.expiry.insert((added, id));
+        self.entries.insert(
+            id,
+            PoolEntry {
+                raw,
+                score,
+                added,
+                inputs,
+                outputs,
+                spending,
+            },
+        );
+        self.admitted = self.admitted.wrapping_add(1);
         Ok(id)
+    }
+
+    fn replacement_for(&self, store: &Store, id: Id) -> RunResult<Option<Id>> {
+        let mut current = id;
+        for _ in 0..32 {
+            let Some(entry) = self.replacements.get(&current) else {
+                break;
+            };
+            current = entry.by;
+            if self.entries.contains_key(&current) || store.confirmed(&current)?.is_some() {
+                return Ok(Some(current));
+            }
+        }
+        Ok(None)
+    }
+
+    fn add_pending_activity(&self, store: &Store, history: &mut Value, owner: Id) -> RunResult<()> {
+        let mut pending = self
+            .entries
+            .values()
+            .filter_map(|entry| {
+                let debit = entry.spending.get(&owner).copied().unwrap_or_default();
+                let credit: u64 = entry
+                    .outputs
+                    .iter()
+                    .filter(|output| output.owner == owner)
+                    .map(|output| output.amount)
+                    .sum();
+                (debit != 0 || credit != 0).then_some((entry, debit, credit))
+            })
+            .collect::<Vec<_>>();
+        pending.sort_unstable_by(|a, b| {
+            b.0.added
+                .cmp(&a.0.added)
+                .then_with(|| a.0.score.id.cmp(&b.0.score.id))
+        });
+        if let Some(entries) = history["entries"].as_array_mut() {
+            let clock = now();
+            let rows = pending.into_iter().take(50).map(|(entry, debit, credit)| json!({
+                "txid":hex::encode(entry.score.id), "time":clock.saturating_sub(entry.added.elapsed().as_secs()),
+                "confirmations":0, "coinbase":false, "status":"pending",
+                "received":credit.to_string(), "spent":debit.to_string(),
+                "net":(i128::from(credit)-i128::from(debit)).to_string(),
+                "fee":entry.score.fee.to_string(), "bytes":entry.score.bytes,
+                "feeRate":fees::effective_rate(entry.score.fee, entry.score.bytes).to_string(),
+            }));
+            let mut open = rows.collect::<Vec<_>>();
+            for (id, entry) in &self.replacements {
+                if open.len() >= 50 {
+                    break;
+                }
+                let debit = entry.spending.get(&owner).copied().unwrap_or_default();
+                let credit: u64 = entry
+                    .outputs
+                    .iter()
+                    .filter(|output| output.owner == owner)
+                    .map(|output| output.amount)
+                    .sum();
+                if (debit == 0 && credit == 0)
+                    || self.entries.contains_key(id)
+                    || store.confirmed(id)?.is_some()
+                {
+                    continue;
+                }
+                if let Some(replacement) = self.replacement_for(store, *id)? {
+                    open.push(json!({
+                        "txid":hex::encode(id), "time":clock.saturating_sub(entry.added.elapsed().as_secs()),
+                        "confirmations":0, "status":"replaced", "replacedBy":hex::encode(replacement),
+                        "net":(i128::from(credit)-i128::from(debit)).to_string(),
+                        "fee":entry.score.fee.to_string(), "bytes":entry.score.bytes,
+                    }));
+                }
+            }
+            entries.splice(..0, open);
+        }
+        history["pendingSupported"] = json!(true);
+        Ok(())
     }
 }
 
 pub struct Engine {
     pub store: Store,
-    pub pairing: Option<Arc<crate::phone::Pairing>>,
+    pub phone_info: Option<Value>,
+    pub(crate) peer_traffic: Traffic,
     pool: Mutex<Pool>,
-    connected: Mutex<BTreeSet<SocketAddr>>,
+    policy: PoolPolicy,
+    fee_history: Mutex<Option<(Id, Vec<u64>)>>,
+    connected: Mutex<BTreeMap<SocketAddr, PeerSession>>,
+    peer_sequence: std::sync::atomic::AtomicU64,
+    updates: crate::wallet_updates::Updates,
     discovery: Mutex<()>,
     pub stop: AtomicBool,
 }
@@ -94,12 +383,38 @@ impl Engine {
     pub fn new(store: Store) -> Self {
         Self {
             store,
-            pairing: None,
+            phone_info: None,
+            peer_traffic: Traffic::default(),
             pool: Mutex::default(),
+            policy: PoolPolicy::default(),
+            fee_history: Mutex::default(),
             connected: Mutex::default(),
+            peer_sequence: std::sync::atomic::AtomicU64::new(0),
+            updates: Default::default(),
             discovery: Mutex::default(),
             stop: AtomicBool::new(false),
         }
+    }
+
+    pub fn with_pool_policy(mut self, policy: PoolPolicy) -> RunResult<Self> {
+        if !(MAX_TX..=64 * 1024 * 1024).contains(&policy.max_bytes)
+            || !(1..=8192).contains(&policy.max_transactions)
+            || policy.lifetime.is_zero()
+        {
+            return Err("mempool-policy-range".into());
+        }
+        self.policy = policy;
+        Ok(self)
+    }
+
+    fn pool(&self) -> RunResult<std::sync::MutexGuard<'_, Pool>> {
+        let mut pool = self.pool.lock().map_err(|_| "node-state")?;
+        let before = pool.entries.len();
+        pool.expire(self.policy);
+        if pool.entries.len() != before {
+            self.updates.publish(None);
+        }
+        Ok(pool)
     }
 
     pub fn running(&self) -> bool {
@@ -107,38 +422,49 @@ impl Engine {
     }
 
     pub fn submit_tx(&self, raw: Vec<u8>) -> RunResult<Id> {
-        self.pool
-            .lock()
-            .map_err(|_| "node-state")?
-            .add(&self.store, raw)
+        let started = Instant::now();
+        let mut pool = self.pool()?;
+        let before = pool.admitted;
+        let id = pool.add(&self.store, self.policy, raw, Instant::now())?;
+        if pool.admitted != before {
+            self.updates.publish(Some(id));
+            record_timing("transaction-accepted", started);
+        }
+        Ok(id)
+    }
+
+    pub(crate) fn wallet_change(&self, known: Option<&str>) -> RunResult<String> {
+        drop(self.pool()?);
+        self.updates.watch(known)
     }
 
     pub fn submit_block(&self, raw: &[u8]) -> RunResult<Admission> {
-        let mut pool = self.pool.lock().map_err(|_| "node-state")?;
+        let started = Instant::now();
+        let mut pool = self.pool()?;
         let accepted = self.store.add(raw, now())?;
         if accepted.selected {
             let previous = std::mem::take(&mut *pool);
-            for (raw, _) in previous.entries.into_values() {
-                let _ = pool.add(&self.store, raw);
+            pool.replacements = previous.replacements;
+            for entry in previous.entries.into_values() {
+                let _ = pool.add(&self.store, self.policy, entry.raw, entry.added);
             }
             for id in accepted.disconnected.iter().rev().take(256) {
-                if pool.bytes >= MAX_POOL_BYTES || pool.entries.len() >= MAX_POOL {
-                    break;
-                }
                 if let Ok(Some(old)) = self.store.body(id)
                     && let Ok(block) = crate::codec::Block::decode(&old)
                 {
                     for tx in block.txs.into_iter().skip(1) {
-                        let _ = pool.add(&self.store, tx.raw.to_vec());
+                        let _ = pool.add(&self.store, self.policy, tx.raw.to_vec(), Instant::now());
                     }
                 }
             }
+            self.updates.publish(None);
         }
+        record_timing("block-processed", started);
         Ok(accepted)
     }
 
     pub fn template(&self, recipient: Id, time: Option<u64>) -> RunResult<Vec<u8>> {
-        let pool = self.pool.lock().map_err(|_| "node-state")?;
+        let pool = self.pool()?;
         let ancestors = self.store.recent_headers()?;
         let parent = ancestors.last().ok_or("missing-tip")?;
         let mut times = ancestors
@@ -158,15 +484,18 @@ impl Engine {
             return Err("future".into());
         }
         let mut fees = 0;
-        let mut size = HEADER_BYTES + 2 + 4 + 63;
+        let mut remaining = fees::BLOCK_TX_BYTES;
         let mut txs = Vec::new();
-        for (raw, fee) in pool.entries.values().take(1023) {
-            if size + 4 + raw.len() > MAX_BLOCK {
+        for score in pool.ranked.iter().rev() {
+            if txs.len() == fees::BLOCK_TX_COUNT {
                 break;
             }
-            size += 4 + raw.len();
-            fees += *fee;
-            txs.push(raw.as_slice());
+            if score.bytes + 4 > remaining {
+                continue;
+            }
+            remaining -= score.bytes + 4;
+            fees = u64::checked_add(fees, score.fee).ok_or("fee-overflow")?;
+            txs.push(pool.entries[&score.id].raw.as_slice());
         }
         let coinbase = encode_tx(
             net.id,
@@ -196,26 +525,48 @@ impl Engine {
     }
 
     pub fn status(&self) -> RunResult<Value> {
+        let pool = self.pool()?;
         let mut status = self.store.status()?;
-        let pool = self.pool.lock().map_err(|_| "node-state")?;
         status["mempool"] = json!(pool.entries.len());
         status["mempoolBytes"] = json!(pool.bytes);
         status["connections"] = json!(self.connected.lock().map_err(|_| "node-state")?.len());
         Ok(status)
     }
 
+    pub fn fee_estimates(&self) -> RunResult<Value> {
+        let (tip, header, pool) = {
+            let pool = self.pool()?;
+            let (tip, header) = self.store.tip()?;
+            let values = pool.ranked.iter().rev().map(|row| (row.fee, row.bytes));
+            (tip, header, fees::samples(values))
+        };
+        let interval = self.store.net.block_interval_seconds();
+        let fresh = header.height > 0 && now().abs_diff(header.time) <= 6 * interval;
+        let mut cached = self.fee_history.lock().map_err(|_| "node-state")?;
+        if fresh && cached.as_ref().is_none_or(|(id, _)| *id != tip) {
+            *cached = Some((tip, self.store.recent_fee_floors(tip)?));
+        }
+        let history = cached
+            .as_ref()
+            .filter(|(id, _)| *id == tip)
+            .map_or_else(Vec::new, |(_, history)| history.clone());
+        let mut quotes = fees::estimates(&pool, history, self.policy.minimum_rate, fresh, interval);
+        quotes["tip"] = json!(hex::encode(tip));
+        Ok(quotes)
+    }
+
     pub fn coin_page(&self, owner: Id, page: usize) -> RunResult<Value> {
         if page > 8192 {
             return Err("page-limit".into());
         }
-        let pool = self.pool.lock().map_err(|_| "node-state")?;
+        let pool = self.pool()?;
         let (tip, header) = self.store.tip()?;
         let coins = self.store.owner_coins(owner, page * 128, 129)?;
         let has_next = coins.len() > 128;
         let rows = coins.into_iter().take(128).map(|(point, coin)| json!({
             "txid": hex::encode(point.id), "index": point.index, "amount": coin.output.amount.to_string(),
             "height": coin.height, "coinbase": coin.coinbase,
-            "reserved": pool.spent.contains(&point),
+            "reserved": pool.spent.contains_key(&point),
             "mature": !coin.coinbase || header.height.saturating_add(1).saturating_sub(coin.height) >= self.store.net.maturity,
         })).collect::<Vec<_>>();
         let unconfirmed = if page == 0 {
@@ -230,7 +581,8 @@ impl Engine {
 
     pub fn wallet_view(&self, owner: Id, include_history: bool) -> RunResult<Value> {
         const MAX_VIEW_COINS: usize = 4096;
-        let pool = self.pool.lock().map_err(|_| "node-state")?;
+        let started = Instant::now();
+        let pool = self.pool()?;
         let (tip, header) = self.store.tip()?;
         let coins = self.store.owner_coins(owner, 0, MAX_VIEW_COINS + 1)?;
         if coins.len() > MAX_VIEW_COINS {
@@ -245,16 +597,18 @@ impl Engine {
             confirmed = confirmed.checked_add(amount).ok_or("balance-overflow")?;
             if coin.coinbase && spend_height.saturating_sub(coin.height) < self.store.net.maturity {
                 immature += amount;
-            } else if pool.spent.contains(&point) {
+            } else if pool.spent.contains_key(&point) {
                 reserved += amount;
             }
         }
         let history = if include_history {
-            self.store.owner_history(owner, None, Some(tip))?
+            let mut history = self.store.owner_history(owner, None, Some(tip))?;
+            pool.add_pending_activity(&self.store, &mut history, owner)?;
+            history
         } else {
             Value::Null
         };
-        Ok(json!({
+        let view = json!({
             "balance": {
                 "network": self.store.net.name(), "height": header.height, "tip": hex::encode(tip),
                 "confirmed": confirmed.to_string(), "immature": immature.to_string(),
@@ -262,13 +616,29 @@ impl Engine {
                 "spendable": (confirmed - immature - reserved).to_string(),
             },
             "history": history,
-        }))
+        });
+        record_timing("wallet-view", started);
+        Ok(view)
+    }
+
+    pub fn wallet_history(
+        &self,
+        owner: Id,
+        cursor: Option<[u8; 6]>,
+        tip: Option<Id>,
+    ) -> RunResult<Value> {
+        let pool = self.pool()?;
+        let mut history = self.store.owner_history(owner, cursor, tip)?;
+        pool.add_pending_activity(&self.store, &mut history, owner)?;
+        Ok(history)
     }
 
     pub fn transaction(&self, id: Id) -> RunResult<Value> {
-        let pool = self.pool.lock().map_err(|_| "node-state")?;
-        if let Some((raw, _)) = pool.entries.get(&id) {
-            return Ok(json!({"state": "mempool", "raw": hex::encode(raw)}));
+        let pool = self.pool()?;
+        if let Some(entry) = pool.entries.get(&id) {
+            return Ok(json!({"state": "mempool", "raw": hex::encode(&entry.raw),
+                "fee":entry.score.fee.to_string(), "bytes":entry.score.bytes,
+                "feeRate":fees::effective_rate(entry.score.fee, entry.score.bytes).to_string()}));
         }
         if let Some(block) = self.store.confirmed(&id)? {
             let (_, tip) = self.store.tip()?;
@@ -289,15 +659,22 @@ impl Engine {
                 "block": hex::encode(block), "raw": raw, "height": height, "confirmations": tip.height.saturating_sub(height) + 1}),
             );
         }
+        if let Some(replacement) = pool.replacement_for(&self.store, id)? {
+            return Ok(json!({"state":"replaced","replacedBy":hex::encode(replacement)}));
+        }
         Ok(json!({"state": "unknown"}))
     }
 
     pub fn peers(&self) -> RunResult<Value> {
-        let connected = self.connected.lock().map_err(|_| "node-state")?;
-        Ok(
-            json!({ "connected": connected.iter().map(SocketAddr::to_string).collect::<Vec<_>>(),
-            "addresses": self.store.peers()? }),
-        )
+        let connected: Vec<_> = self
+            .connected
+            .lock()
+            .map_err(|_| "node-state")?
+            .keys()
+            .map(SocketAddr::to_string)
+            .collect();
+        Ok(json!({ "connected": connected,
+            "addresses": self.store.peers()? }))
     }
 }
 
@@ -395,7 +772,85 @@ fn learn(
 struct LivePeer {
     address: SocketAddr,
     outbound: bool,
+    started: Instant,
     worker: JoinHandle<()>,
+}
+
+struct PeerSession {
+    id: u64,
+    nonce: [u8; 16],
+    outbound: bool,
+    stream: TcpStream,
+}
+
+struct PeerRegistration<'a> {
+    engine: &'a Engine,
+    address: SocketAddr,
+    id: u64,
+}
+
+impl Drop for PeerRegistration<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut sessions) = self.engine.connected.lock()
+            && sessions
+                .get(&self.address)
+                .is_some_and(|active| active.id == self.id)
+        {
+            sessions.remove(&self.address);
+        }
+    }
+}
+
+impl Engine {
+    fn register_peer(
+        &self,
+        address: SocketAddr,
+        local_nonce: [u8; 16],
+        mut candidate: PeerSession,
+    ) -> RunResult<PeerRegistration<'_>> {
+        let mut sessions = self.connected.lock().map_err(|_| "node-state")?;
+        if let Some(active) = sessions.get(&address) {
+            // Both endpoints prefer the same physical connection. A single
+            // connection is accepted regardless of direction.
+            let prefer_outbound = local_nonce < candidate.nonce;
+            if active.nonce != candidate.nonce
+                || active.outbound == prefer_outbound
+                || candidate.outbound != prefer_outbound
+            {
+                return Err("duplicate-peer".into());
+            }
+            let _ = active.stream.shutdown(std::net::Shutdown::Both);
+        }
+        let id = self.peer_sequence.fetch_add(1, Ordering::Relaxed);
+        candidate.id = id;
+        sessions.insert(address, candidate);
+        Ok(PeerRegistration {
+            engine: self,
+            address,
+            id,
+        })
+    }
+}
+
+struct RetryPeer {
+    attempts: u8,
+    next: Instant,
+}
+
+impl RetryPeer {
+    fn after_failure(previous: Option<&Self>, lifetime: Duration, now: Instant) -> Self {
+        let attempts = if lifetime >= Duration::from_secs(60) {
+            1
+        } else {
+            previous.map_or(1, |retry| retry.attempts.saturating_add(1).min(6))
+        };
+        let delay_ms = 4_000u64 << (attempts - 1);
+        let jitter = random::<2>().map(u16::from_le_bytes).unwrap_or_default() as u64;
+        Self {
+            attempts,
+            next: now + Duration::from_millis(delay_ms + jitter % (delay_ms / 2)),
+        }
+    }
 }
 
 fn spawn_peer(
@@ -407,6 +862,7 @@ fn spawn_peer(
     nonce: [u8; 16],
 ) -> RunResult<LivePeer> {
     let outbound = stream.is_none();
+    let started = Instant::now();
     let worker = thread::Builder::new()
         .name("cairn-peer".into())
         .stack_size(256 * 1024)
@@ -415,18 +871,28 @@ fn spawn_peer(
                 Some(stream) => stream,
                 None => match wire::connect(address) {
                     Ok(stream) => stream,
-                    Err(_) => return,
+                    Err(error) => {
+                        if std::env::var_os("CAIRN_LOG_PEER_ERRORS").is_some() {
+                            eprintln!("{}", json!({"event":"peer-dial-failed","reason":crate::wallet_client::public_error(&error.to_string()),"durationMs":started.elapsed().as_millis()}));
+                        }
+                        return;
+                    }
                 },
             };
-            if let Err(error) = session(&engine, &options, address, stream, listen, nonce)
-                && std::env::var_os("CAIRN_LOG_PEER_ERRORS").is_some()
-            {
-                eprintln!("peer-session-ended: {error}");
+            let result = session(&engine, &options, address, stream, listen, nonce, outbound);
+            if std::env::var_os("CAIRN_LOG_PEER_ERRORS").is_some() {
+                let reason = result.as_ref().err().map(|error| error.to_string());
+                eprintln!("{}", json!({
+                    "event":"peer-session-ended", "outbound":outbound,
+                    "durationMs":started.elapsed().as_millis(),
+                    "reason":reason.as_deref().map(crate::wallet_client::public_error).unwrap_or("shutdown")
+                }));
             }
         })?;
     Ok(LivePeer {
         address,
         outbound,
+        started,
         worker,
     })
 }
@@ -441,7 +907,7 @@ pub fn serve(engine: Arc<Engine>, listener: TcpListener, options: PeerOptions) -
     listener.set_nonblocking(true)?;
     let nonce = random()?;
     let mut workers: Vec<LivePeer> = Vec::new();
-    let mut retry_outbound = BTreeMap::new();
+    let mut retry_outbound = BTreeMap::<SocketAddr, RetryPeer>::new();
     let mut retry_inbound = BTreeMap::new();
     let mut next_dial = Instant::now();
     let mut last_discovered = None;
@@ -451,11 +917,16 @@ pub fn serve(engine: Arc<Engine>, listener: TcpListener, options: PeerOptions) -
                 let peer = workers.swap_remove(i);
                 let _ = peer.worker.join();
                 if peer.outbound {
-                    if retry_outbound.len() < 512 {
-                        retry_outbound.insert(peer.address, Instant::now() + RETRY);
+                    if retry_outbound.contains_key(&peer.address) || retry_outbound.len() < 512 {
+                        let retry = RetryPeer::after_failure(
+                            retry_outbound.get(&peer.address),
+                            peer.started.elapsed(),
+                            Instant::now(),
+                        );
+                        retry_outbound.insert(peer.address, retry);
                     }
                 } else if !options.allow_local && retry_inbound.len() < 512 {
-                    retry_inbound.insert(peer.address.ip(), Instant::now() + RETRY);
+                    retry_inbound.insert(peer.address.ip(), Instant::now() + INBOUND_RETRY);
                 }
             }
         }
@@ -486,7 +957,9 @@ pub fn serve(engine: Arc<Engine>, listener: TcpListener, options: PeerOptions) -
         }
         if Instant::now() >= next_dial {
             let now = Instant::now();
-            retry_outbound.retain(|_, expires| *expires > now);
+            retry_outbound.retain(|_, retry| {
+                now.saturating_duration_since(retry.next) < Duration::from_secs(600)
+            });
             retry_inbound.retain(|_, expires| *expires > now);
             let seeds = options
                 .seeds
@@ -505,10 +978,13 @@ pub fn serve(engine: Arc<Engine>, listener: TcpListener, options: PeerOptions) -
             discovered.sort_unstable();
             let rotate = discovered.partition_point(|address| Some(*address) <= last_discovered);
             discovered.rotate_left(rotate);
+            let mut scheduled = 0;
             for (address, learned) in
                 seeds.chain(discovered.into_iter().map(|address| (address, true)))
             {
-                if workers.iter().filter(|peer| peer.outbound).count() >= MAX_OUTBOUND {
+                if workers.iter().filter(|peer| peer.outbound).count() >= MAX_OUTBOUND
+                    || scheduled == 2
+                {
                     break;
                 }
                 if learned {
@@ -520,14 +996,19 @@ pub fn serve(engine: Arc<Engine>, listener: TcpListener, options: PeerOptions) -
                         .connected
                         .lock()
                         .map_err(|_| "node-state")?
-                        .contains(&address);
+                        .contains_key(&address);
                 let diverse = options.allow_local
                     || workers
                         .iter()
                         .filter(|p| group(p.address.ip()) == group(address.ip()))
                         .count()
                         < 4;
-                if !duplicate && diverse && !retry_outbound.contains_key(&address) {
+                if !duplicate
+                    && diverse
+                    && retry_outbound
+                        .get(&address)
+                        .is_none_or(|retry| retry.next <= now)
+                {
                     workers.push(spawn_peer(
                         engine.clone(),
                         options.clone(),
@@ -536,6 +1017,7 @@ pub fn serve(engine: Arc<Engine>, listener: TcpListener, options: PeerOptions) -
                         listen,
                         nonce,
                     )?);
+                    scheduled += 1;
                 }
             }
             next_dial = Instant::now() + Duration::from_secs(2);
@@ -551,7 +1033,7 @@ pub fn serve(engine: Arc<Engine>, listener: TcpListener, options: PeerOptions) -
 struct Peer<'a> {
     engine: &'a Engine,
     options: &'a PeerOptions,
-    stream: TcpStream,
+    stream: Metered<'a, TcpStream>,
     ingress: Budget,
     egress: Budget,
     cursor: Option<Id>,
@@ -630,12 +1112,10 @@ impl Peer<'_> {
                         self.engine.store.body(&id)?
                     } else {
                         self.engine
-                            .pool
-                            .lock()
-                            .map_err(|_| "node-state")?
+                            .pool()?
                             .entries
                             .get(&id)
-                            .map(|(raw, _)| raw.clone())
+                            .map(|entry| entry.raw.clone())
                     };
                     if let Some(raw) = raw {
                         self.send(json!({"t":"object", "kind":kind, "id":hex::encode(id), "data":hex::encode(raw)}))?;
@@ -675,7 +1155,7 @@ impl Peer<'_> {
             }
             "b" => {}
             "t" => {
-                let pool = self.engine.pool.lock().map_err(|_| "node-state")?;
+                let pool = self.engine.pool()?;
                 for id in ids {
                     if self.txs.len() >= 28 {
                         break;
@@ -745,12 +1225,13 @@ fn session(
     stream: TcpStream,
     listen: u16,
     nonce: [u8; 16],
+    outbound: bool,
 ) -> RunResult<()> {
     wire::configure(&stream)?;
     let mut peer = Peer {
         engine,
         options,
-        stream,
+        stream: Metered(stream, &engine.peer_traffic),
         ingress: Budget::default(),
         egress: Budget::default(),
         cursor: None,
@@ -774,11 +1255,12 @@ fn session(
         &hello,
         &["t", "genesis", "listen", "network", "nonce", "version"],
     )?;
+    let remote_nonce = hex_array(wire::text(&hello, "nonce")?)?;
     if hello["t"] != "hello"
         || hello["genesis"] != genesis
         || hello["network"] != id
         || hello["version"] != 1
-        || hex_array(wire::text(&hello, "nonce")?)? == nonce
+        || remote_nonce == nonce
     {
         return Err("handshake-network".into());
     }
@@ -791,83 +1273,136 @@ fn session(
     if options.connect_only && !options.seeds.contains(&address) {
         return Err("connect-only".into());
     }
-    if !engine
-        .connected
-        .lock()
-        .map_err(|_| "node-state")?
-        .insert(address)
-    {
-        return Err("duplicate-peer".into());
+    let registration = engine.register_peer(
+        address,
+        nonce,
+        PeerSession {
+            id: 0,
+            nonce: remote_nonce,
+            outbound,
+            stream: peer.stream.0.try_clone()?,
+        },
+    )?;
+    if std::env::var_os("CAIRN_LOG_PEER_ERRORS").is_some() {
+        eprintln!(
+            "{}",
+            json!({"event":"peer-established","outbound":outbound,"session":registration.id})
+        );
     }
-    let result = (|| -> RunResult<()> {
-        learn(engine, options, [address])?;
-        let mut deadline = Instant::now();
-        let mut last = Instant::now();
-        let mut next_address = Instant::now();
-        let mut tx_offset = 0;
-        while engine.running() {
-            if let Some(message) =
-                wire::read(&mut peer.stream, PEER_MAGIC, wire::LIMIT, &mut peer.ingress)?
-            {
-                last = Instant::now();
-                peer.message(message)?;
-            }
-            if last.elapsed() > Duration::from_secs(30) {
-                return Err("peer-idle".into());
-            }
-            if peer
-                .blocks
-                .values()
-                .any(|t| t.elapsed() > Duration::from_secs(45))
-            {
-                return Err("block-timeout".into());
-            }
-            peer.txs
-                .retain(|_, t| t.elapsed() <= Duration::from_secs(15));
-            if Instant::now() < deadline {
-                continue;
-            }
-            if peer.blocks.is_empty() {
-                peer.sync()?;
-            }
-            if Instant::now() >= next_address {
-                let addresses = engine
-                    .store
-                    .peers()?
-                    .into_iter()
-                    .filter(|raw| {
-                        raw.parse()
-                            .is_ok_and(|address| gossipable(address, options.allow_local))
-                    })
-                    .take(32)
-                    .collect::<Vec<_>>();
-                peer.send(json!({"t":"addr", "addresses":addresses}))?;
-                next_address = Instant::now() + Duration::from_secs(12);
-            }
-            let batch = {
-                let pool = engine.pool.lock().map_err(|_| "node-state")?;
-                if tx_offset >= pool.entries.len() {
-                    tx_offset = 0;
-                }
-                pool.entries
-                    .keys()
-                    .skip(tx_offset)
-                    .take(32)
-                    .map(hex::encode)
-                    .collect::<Vec<_>>()
-            };
-            if !batch.is_empty() {
-                tx_offset += batch.len();
-                peer.send(json!({"t":"inv", "kind":"t", "ids":batch}))?;
-            }
-            deadline = Instant::now() + SYNC_INTERVAL;
+    learn(engine, options, [address])?;
+    let mut deadline = Instant::now();
+    let mut last = Instant::now();
+    let mut next_address = Instant::now();
+    let mut tx_offset = 0;
+    let mut announced = 0;
+    while engine.running() {
+        if let Some(message) =
+            wire::read(&mut peer.stream, PEER_MAGIC, wire::LIMIT, &mut peer.ingress)?
+        {
+            peer.message(message)?;
+            last = Instant::now();
         }
+        if last.elapsed() > Duration::from_secs(30) {
+            return Err("peer-idle".into());
+        }
+        if peer
+            .blocks
+            .values()
+            .any(|t| t.elapsed() > Duration::from_secs(45))
+        {
+            return Err("block-timeout".into());
+        }
+        peer.txs
+            .retain(|_, t| t.elapsed() <= Duration::from_secs(15));
+        let fresh = engine.updates.recent_transactions(announced)?;
+        if let Some((revision, _)) = fresh.last() {
+            let ids: BTreeSet<_> = fresh.iter().map(|(_, id)| hex::encode(id)).collect();
+            let bytes = serde_json::to_vec(&json!({"t":"inv", "kind":"t", "ids":ids}))?;
+            if peer.egress.admit(bytes.len(), Instant::now()) {
+                wire::write_encoded(&mut peer.stream, PEER_MAGIC, &bytes)?;
+                announced = *revision;
+            }
+        }
+        if Instant::now() < deadline {
+            continue;
+        }
+        if peer.blocks.is_empty() {
+            peer.sync()?;
+        }
+        if Instant::now() >= next_address {
+            let addresses = engine
+                .store
+                .peers()?
+                .into_iter()
+                .filter(|raw| {
+                    raw.parse()
+                        .is_ok_and(|address| gossipable(address, options.allow_local))
+                })
+                .take(32)
+                .collect::<Vec<_>>();
+            peer.send(json!({"t":"addr", "addresses":addresses}))?;
+            next_address = Instant::now() + Duration::from_secs(12);
+        }
+        let batch = {
+            let pool = engine.pool()?;
+            if tx_offset >= pool.entries.len() {
+                tx_offset = 0;
+            }
+            pool.entries
+                .keys()
+                .skip(tx_offset)
+                .take(32)
+                .map(hex::encode)
+                .collect::<Vec<_>>()
+        };
+        if !batch.is_empty() {
+            tx_offset += batch.len();
+            peer.send(json!({"t":"inv", "kind":"t", "ids":batch}))?;
+        }
+        deadline = Instant::now() + SYNC_INTERVAL;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod peer_lifecycle_tests {
+    use super::*;
+
+    #[test]
+    fn preferred_crossed_connection_survives_stale_session_cleanup() -> RunResult<()> {
+        let path = std::env::temp_dir().join(format!(
+            "cairn-peer-registry-{}",
+            hex::encode(random::<12>()?)
+        ));
+        let net = Network::named("regtest")?;
+        let engine = Engine::new(Store::open(&path, net, None, crate::store::DEFAULT_DISK)?);
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+        let address = listener.local_addr()?;
+        let incoming = TcpStream::connect(address)?;
+        let (_, _) = listener.accept()?;
+        let outgoing = TcpStream::connect(address)?;
+        let (_, _) = listener.accept()?;
+        let peer = |stream, outbound, nonce| PeerSession {
+            id: 0,
+            nonce,
+            outbound,
+            stream,
+        };
+        let weak = engine.register_peer(address, [0; 16], peer(incoming, false, [1; 16]))?;
+        let strong = engine.register_peer(address, [0; 16], peer(outgoing, true, [1; 16]))?;
+        drop(weak);
+        assert_eq!(engine.peers()?["connected"].as_array().unwrap().len(), 1);
+        let different = TcpStream::connect(address)?;
+        let (_, _) = listener.accept()?;
+        assert!(
+            engine
+                .register_peer(address, [0; 16], peer(different, true, [2; 16]))
+                .is_err()
+        );
+        drop(strong);
+        assert!(engine.peers()?["connected"].as_array().unwrap().is_empty());
+        drop(engine);
+        std::fs::remove_dir_all(path)?;
         Ok(())
-    })();
-    engine
-        .connected
-        .lock()
-        .map_err(|_| "node-state")?
-        .remove(&address);
-    result
+    }
 }

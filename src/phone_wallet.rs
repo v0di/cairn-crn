@@ -11,6 +11,7 @@ use zeroize::Zeroizing;
 
 use crate::{
     RunResult,
+    codec::Id,
     consensus::{Network, tx_id},
     phone,
     rpc::Endpoint,
@@ -108,6 +109,10 @@ impl MobileWallet {
         self.pending = None;
     }
 
+    pub(crate) fn current_endpoint_missing(&self) -> bool {
+        self.endpoint.is_none()
+    }
+
     pub(crate) fn refresh_local_connection(&mut self, endpoint: Option<Endpoint>) {
         match (&self.endpoint, &endpoint) {
             (Some(current), Some(next)) if current.same_local_connection(next) => return,
@@ -136,6 +141,10 @@ impl MobileWallet {
         self.endpoint()?.call("status", json!({}))
     }
 
+    pub(crate) fn traffic(&self) -> Option<crate::traffic::Sample> {
+        self.endpoint.as_ref()?.wallet_traffic()
+    }
+
     pub(crate) fn transaction_status(&self, id: &str) -> RunResult<Value> {
         if !self.unlocked {
             return Err("wallet-locked".into());
@@ -146,11 +155,75 @@ impl MobileWallet {
         let result = self.endpoint()?.call("transaction", json!({"txid":id}))?;
         if matches!(
             result["state"].as_str(),
-            Some("mempool" | "confirmed" | "confirmed-pruned")
+            Some("mempool" | "confirmed" | "confirmed-pruned" | "replaced")
         ) {
             intents.acknowledge_broadcast(id_bytes)?;
         }
         Ok(json!({"txid": id, "state": result["state"], "confirmations": result["confirmations"]}))
+    }
+
+    fn pending_activity(&self, endpoint: &Endpoint, owner: Id, history: &mut Value) {
+        if history["pendingSupported"] == true {
+            return;
+        }
+        // The fee-market node before this marker also reports pending rows on its first page.
+        let capable = endpoint
+            .call("status", json!({}))
+            .is_ok_and(|state| state["mempoolBytes"].is_u64());
+        history["pendingSupported"] = json!(capable);
+        let Some(entries) = history["entries"].as_array_mut() else {
+            return;
+        };
+        let Ok(intents) = Intents::open(&self.file) else {
+            return;
+        };
+        let Ok(recent) = intents.recent(8) else {
+            return;
+        };
+        let mut pending = Vec::new();
+        for (id, time) in recent {
+            let id_hex = hex::encode(id);
+            if entries.iter().any(|row| row["txid"] == id_hex) {
+                continue;
+            }
+            let Ok(status) = endpoint.call("transaction", json!({"txid":id_hex})) else {
+                break;
+            };
+            if status["state"] != "mempool" {
+                continue;
+            }
+            let row = (|| -> RunResult<Value> {
+                let raw = intents.get(id)?;
+                let tx = crate::codec::Tx::decode(&raw)?;
+                if !tx.inputs.iter().all(|input| input.owner == owner) {
+                    return Err("wallet-intent-owner".into());
+                }
+                let debit = endpoint.verified_input_total(&tx)?;
+                let (credit, total) = tx
+                    .outputs
+                    .iter()
+                    .try_fold((0u64, 0u64), |(credit, total), output| {
+                        Some((
+                            credit.checked_add(if output.owner == owner {
+                                output.amount
+                            } else {
+                                0
+                            })?,
+                            total.checked_add(output.amount)?,
+                        ))
+                    })
+                    .ok_or("output-overflow")?;
+                let fee = debit.checked_sub(total).ok_or("actual-fee-mismatch")?;
+                Ok(json!({
+                    "txid":id_hex, "time":time, "status":"pending", "confirmations":0, "coinbase":false,
+                    "net":(i128::from(credit)-i128::from(debit)).to_string(), "fee":fee.to_string()
+                }))
+            })();
+            if let Ok(row) = row {
+                pending.push(row);
+            }
+        }
+        entries.splice(..0, pending);
     }
 
     fn wallet_state(&self) -> RunResult<Value> {
@@ -204,6 +277,7 @@ impl MobileWallet {
                     | "wallet-view"
                     | "history"
                     | "prepare"
+                    | "fee-preview"
                     | "send"
                     | "intents"
                     | "rebroadcast"
@@ -245,21 +319,36 @@ impl MobileWallet {
                     json!({"envelope":STANDARD.encode(wallet::encrypted_backup(&self.file,self.net)?)}),
                 )
             }
-            "inspect-invitation" | "preview-invitation" => {
-                wire::fields(&value, &["op", "invitation"])?;
-                let invitation = wire::text(&value, "invitation")?;
-                let preview = if operation == "preview-invitation" {
-                    phone::inspect_any(invitation)?
-                } else {
-                    phone::inspect(invitation, self.net)?
-                };
-                Ok(
-                    json!({"address":preview.address,"network":preview.network,"fingerprint":preview.fingerprint,"expires":preview.expires}),
-                )
+            "inspect-connection-code" => {
+                wire::fields(&value, &["op", "code"])?;
+                Ok(serde_json::to_value(phone::ConnectionDetails::decode(
+                    wire::text(&value, "code")?,
+                )?)?)
             }
-            "pair" => {
-                wire::fields(&value, &["op", "invitation"])?;
-                let client = phone::PhoneClient::pair(wire::text(&value, "invitation")?, self.net)?;
+            "connect-node" | "replace-node-trust" => {
+                wire::fields(&value, &["op", "address", "fingerprint"])?;
+                let details = phone::ConnectionDetails::new(
+                    wire::text(&value, "address")?,
+                    self.net,
+                    wire::text(&value, "fingerprint")?,
+                )?;
+                let trust = details.trust()?;
+                let needs_confirmation = if self.connection_file.is_file() {
+                    match phone::PhoneClient::open(&self.connection_file, self.net) {
+                        Ok(old) => old.address() == details.address && old.trust() != trust,
+                        Err(_) => true,
+                    }
+                } else {
+                    false
+                };
+                if needs_confirmation && operation != "replace-node-trust" {
+                    return Err("node-trust-confirmation".into());
+                }
+                if !needs_confirmation && operation == "replace-node-trust" {
+                    return Err("node-trust-selection".into());
+                }
+                let client =
+                    phone::PhoneClient::connect(&details.address, &details.fingerprint, self.net)?;
                 client
                     .save(&self.connection_file)
                     .map_err(|_| "phone-connection-save")?;
@@ -284,7 +373,15 @@ impl MobileWallet {
             "wallet-view" => {
                 wire::fields(&value, &["op", "history"])?;
                 let history = value["history"].as_bool().ok_or("wallet-view-history")?;
-                let view = self.endpoint()?.wallet_view(&self.address()?, history)?;
+                let endpoint = self.endpoint()?;
+                let mut view = endpoint.wallet_view(&self.address()?, history)?;
+                if history {
+                    self.pending_activity(
+                        endpoint,
+                        wallet::public(&self.file, self.net)?,
+                        &mut view["history"],
+                    );
+                }
                 if history
                     && self
                         .last_snapshot
@@ -299,11 +396,18 @@ impl MobileWallet {
             }
             "history" => {
                 wire::fields(&value, &["op", "cursor", "tip"])?;
-                self.endpoint()?.history(
+                let endpoint = self.endpoint()?;
+                let mut history = endpoint.history(
                     &self.address()?,
                     value["cursor"].as_str(),
                     value["tip"].as_str(),
-                )
+                )?;
+                self.pending_activity(
+                    endpoint,
+                    wallet::public(&self.file, self.net)?,
+                    &mut history,
+                );
+                Ok(history)
             }
             "validate-address" => {
                 wire::fields(&value, &["op", "address"])?;
@@ -312,12 +416,35 @@ impl MobileWallet {
                 Ok(json!({"address":address,"network":self.net.name()}))
             }
             "prepare" => {
-                wire::fields(&value, &["op", "address", "amount"])?;
                 self.pending = None;
+                let priced = value.get("feePriority").is_some();
+                wire::fields(
+                    &value,
+                    if priced {
+                        &["op", "address", "amount", "feePriority", "feeRate"]
+                    } else {
+                        &["op", "address", "amount"]
+                    },
+                )?;
                 let address = wire::text(&value, "address")?;
-                let amount = decimal_amount(wire::text(&value, "amount")?)?;
+                let requested = wire::text(&value, "amount")?;
+                let amount = if requested == "max" {
+                    None
+                } else {
+                    Some(decimal_amount(requested)?)
+                };
                 let public = wallet::public(&self.file, self.net)?;
                 let endpoint = self.endpoint()?;
+                let fee_choice = if priced {
+                    Some(crate::fees::Selection::from_quotes(
+                        &endpoint.fee_estimates()?,
+                        wire::text(&value, "feePriority")?,
+                        wire::text(&value, "feeRate")?,
+                        self.net.block_interval_seconds(),
+                    )?)
+                } else {
+                    None
+                };
                 let intents = Intents::open(&self.file)?;
                 if self.track_broadcast && intents.pending_broadcast()?.is_some() {
                     return Err("check-previous-payment".into());
@@ -333,21 +460,38 @@ impl MobileWallet {
                     }
                 }
                 let reserved = intents.reserved(&unresolved)?;
-                let (unsigned, fee) =
-                    match endpoint.prepare(public, address, amount, wallet::MIN_FEE, &reserved) {
-                        Ok(payment) => payment,
-                        Err(error) => {
-                            let Some(funding) = error.downcast_ref::<wallet::FundingError>() else {
-                                return Err(error);
-                            };
-                            return Ok(json!({"funding":{
-                                "required":funding.required.to_string(),
-                                "available":funding.available.to_string(),
-                                "singlePayment":funding.input_limit.map(|limit| limit.to_string()),
-                                "maxInputs":crate::codec::MAX_TX_INPUTS,
-                            }}));
-                        }
-                    };
+                let prepared = match (&fee_choice, amount) {
+                    (Some(choice), None) => {
+                        endpoint.prepare_max(public, address, choice.rate, &reserved)
+                    }
+                    (Some(choice), Some(amount)) => endpoint
+                        .prepare_rate(public, address, amount, choice.rate, &reserved)
+                        .map(|(raw, fee)| (raw, fee, amount)),
+                    (None, Some(amount)) => endpoint
+                        .prepare(public, address, amount, wallet::MIN_FEE, &reserved)
+                        .map(|(raw, fee)| (raw, fee, amount)),
+                    (None, None) => return Err("max-requires-fee-rate".into()),
+                };
+                let (unsigned, fee, amount) = match prepared {
+                    Ok(payment) => payment,
+                    Err(error) => {
+                        let Some(funding) = error.downcast_ref::<wallet::FundingError>() else {
+                            return Err(error);
+                        };
+                        return Ok(json!({"funding":{
+                            "required":funding.required.to_string(),
+                            "available":funding.available.to_string(),
+                            "singlePayment":funding.input_limit.map(|limit| limit.to_string()),
+                            "maxInputs":crate::codec::MAX_TX_INPUTS,
+                        }}));
+                    }
+                };
+                let bytes = unsigned.len();
+                if let Some(choice) = &fee_choice
+                    && fee < choice.minimum.payment_fee(bytes)?
+                {
+                    return Err("fee-rate-below-policy".into());
+                }
                 let approval = random::<16>()?;
                 self.pending = Some(Payment {
                     approval,
@@ -358,7 +502,9 @@ impl MobileWallet {
                 });
                 Ok(
                     json!({"approval":hex::encode(approval),"network":self.net.name(),"address":address,
-                    "amount":amount.to_string(),"fee":fee.to_string()}),
+                    "amount":amount.to_string(),"fee":fee.to_string(),"bytes":bytes,
+                    "feeRate":crate::fees::effective_rate(fee, bytes).to_string(),
+                    "feeSelection":fee_choice.map(|choice| choice.details)}),
                 )
             }
             "send" => {
@@ -373,6 +519,9 @@ impl MobileWallet {
                 let key = wallet::unlock(&self.file, self.net, password)?;
                 let signed = wallet::sign(&saved.unsigned, self.net, &key)?;
                 drop(key);
+                if crate::codec::Tx::decode(&signed)?.unsigned() != saved.unsigned {
+                    return Err("payment-review-changed".into());
+                }
                 // Keep the review available through failed authorization. Consume it before
                 // recording or broadcasting, since either operation can succeed partially.
                 let saved = self.pending.take().ok_or("payment-review-expired")?;
@@ -389,6 +538,31 @@ impl MobileWallet {
                 } else {
                     Ok(json!({"txid":expected,"uncertain":true}))
                 }
+            }
+            "fee-preview" => {
+                wire::fields(&value, &["op", "address", "amount", "feeRate"])?;
+                let recipient =
+                    wallet::decode_address(self.net, wire::text(&value, "address")?).ok();
+                let amount = match wire::text(&value, "amount")? {
+                    "max" => Some(None),
+                    text => decimal_amount(text)
+                        .ok()
+                        .filter(|amount| *amount >= wallet::DUST)
+                        .map(Some),
+                };
+                self.endpoint()?.fee_preview(
+                    wallet::public(&self.file, self.net)?,
+                    recipient.zip(amount),
+                    wire::text(&value, "feeRate")?,
+                )
+            }
+            "fee-estimates" => {
+                wire::fields(&value, &["op"])?;
+                self.endpoint()?.fee_estimates()
+            }
+            "payment-status" => {
+                wire::fields(&value, &["op", "txid"])?;
+                self.transaction_status(wire::text(&value, "txid")?)
             }
             "cancel" => {
                 wire::fields(&value, &["op"])?;

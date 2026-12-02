@@ -237,6 +237,9 @@ pub fn from_hex(value: &Value, key: &str, limit: usize) -> RunResult<Vec<u8>> {
 }
 
 pub fn configure(stream: &TcpStream) -> RunResult<()> {
+    // Winsock can inherit nonblocking mode from the listener. These workers
+    // rely on blocking reads with deadlines to sleep while the socket is idle.
+    stream.set_nonblocking(false)?;
     stream.set_nodelay(true)?;
     stream.set_read_timeout(Some(Duration::from_millis(200)))?;
     stream.set_write_timeout(Some(Duration::from_secs(2)))?;
@@ -247,4 +250,23 @@ pub fn connect(address: SocketAddr) -> RunResult<TcpStream> {
     let stream = TcpStream::connect_timeout(&address, Duration::from_secs(2))?;
     configure(&stream)?;
     Ok(stream)
+}
+
+#[cfg(test)]
+mod socket_tests {
+    use super::*;
+    use std::net::TcpListener;
+
+    #[test]
+    fn configured_stream_waits_for_its_read_timeout() -> RunResult<()> {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        listener.set_nonblocking(true)?;
+        let _idle_sender = TcpStream::connect(listener.local_addr()?)?;
+        let (mut stream, _) = listener.accept()?;
+        configure(&stream)?;
+        let start = Instant::now();
+        assert!(read(&mut stream, PEER_MAGIC, 512, &mut Budget::default())?.is_none());
+        assert!(start.elapsed() >= Duration::from_millis(100));
+        Ok(())
+    }
 }

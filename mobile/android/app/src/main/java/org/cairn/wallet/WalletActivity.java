@@ -125,8 +125,7 @@ public final class WalletActivity extends AppCompatActivity {
       if (data == null || !data.hasExtra("value")) return;
       String text = data.getStringExtra("value");
       if (text == null || text.length() > 2400) return;
-      if ("pairing".equals(scanPurpose)) previewPairing(text);
-      else if (scannedRecipient != null) {
+      if (scannedRecipient != null) {
         EditText target = scannedRecipient;
         // The scan fills a field. Only the explicit review action can prepare a payment.
         work(() -> call(command("validate-address", "address", text), EMPTY),
@@ -311,11 +310,10 @@ public final class WalletActivity extends AppCompatActivity {
     if (reason == null) return "The wallet could not finish this operation.";
     return switch (reason) {
       case "phone-not-paired", "phone-authentication", "phone-session-expired" ->
-          "Pair again using a fresh invitation from your node.";
-      case "phone-invitation-network", "wallet-format-network-kdf", "address-network" ->
+          "Add the node again by entering its address.";
+      case "phone-network", "wallet-format-network-kdf", "address-network" ->
           "This item belongs to a different network or uses an unsupported format.";
-      case "phone-invitation-invalid", "phone-invitation-expired-or-clock" ->
-          "This invitation expired or was already used. Create a new one.";
+      case "phone-identity" -> "Check the node hostname or the fingerprint from its operator.";
       case "phone-route-unreachable" -> "Your phone has no route to the node. Check your network connection.";
       case "phone-port-refused" -> "The node refused the connection. Check that its wallet listener is running.";
       case "phone-resolve" -> "The node’s hostname could not be found.";
@@ -909,19 +907,9 @@ public final class WalletActivity extends AppCompatActivity {
   private void settings() {
     LinearLayout connection = card();
     connection.addView(sectionTitle(Mark.NODE, "Node connection"));
-    connection.addView(text(wallet.isNull("endpoint") ? "No node paired" : wallet.optString("endpoint"), 15,
+    connection.addView(text(wallet.isNull("endpoint") ? "No node connected" : wallet.optString("endpoint"), 15,
         toneColor(wallet.isNull("endpoint") ? Tone.WARNING : Tone.GOOD), false));
-    addBlock(connection, action("Scan desktop QR", true, () -> scan("pairing")), 10);
-    addBlock(connection, action("Enter invitation", false, () -> {
-      EditText field = entry("Cairn invitation", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
-      new AlertDialog.Builder(this).setTitle("Pair with a node").setView(field)
-          .setNegativeButton("Cancel", (dialog, ignored) -> field.getText().clear())
-          .setPositiveButton("Review invitation", (dialog, ignored) -> {
-            String value = field.getText().toString().trim();
-            field.getText().clear();
-            previewPairing(value);
-          }).show();
-    }), 6);
+    addBlock(connection, action("Connect by address", true, this::enterNodeAddress), 10);
     if (!wallet.isNull("endpoint")) {
       addBlock(connection, action("Disconnect this phone", false, () ->
           work(() -> updateConnection(command("disconnect")), this::applyWallet, true)), 6);
@@ -963,18 +951,21 @@ public final class WalletActivity extends AppCompatActivity {
         }).show();
   }
 
-  private void previewPairing(String invite) {
-    work(() -> call(command("inspect-invitation", "invitation", invite), EMPTY), info -> {
-      String caption = info.optString("address") + "\n"
-          + info.optString("network").toUpperCase(java.util.Locale.ROOT)
-          + "\n\nIdentity fingerprint\n" + info.optString("fingerprint")
-          + "\n\nOnly continue if this invitation came from a node you trust.";
-      new AlertDialog.Builder(this).setTitle("Pair this phone").setMessage(caption)
-          .setNegativeButton("Cancel", (dialog, ignored) -> {})
-          .setPositiveButton("Pair", (dialog, ignored) ->
-              work(() -> updateConnection(command("pair", "invitation", invite)), this::applyWallet, true))
-          .show();
-    }, false);
+  private void enterNodeAddress() {
+    LinearLayout fields = new LinearLayout(this);
+    fields.setOrientation(LinearLayout.VERTICAL);
+    EditText address = entry("Hostname or IP:port", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+    EditText fingerprint = entry("Certificate fingerprint (private node)", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+    fields.addView(address);
+    fields.addView(fingerprint);
+    new AlertDialog.Builder(this).setTitle("Connect to " + network + " node").setView(fields)
+        .setMessage("Use the fingerprint from the operator. Leave it blank for a publicly trusted certificate.")
+        .setNegativeButton("Cancel", null)
+        .setPositiveButton("Connect", (dialog, ignored) -> {
+          String endpoint = address.getText().toString().trim();
+          String pin = fingerprint.getText().toString().trim();
+          work(() -> updateConnection(command("connect-node", "address", endpoint, "fingerprint", pin)), this::applyWallet, true);
+        }).show();
   }
 
   private void scan(String purpose) {

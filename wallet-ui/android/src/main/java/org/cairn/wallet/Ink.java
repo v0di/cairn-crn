@@ -26,12 +26,14 @@ import java.io.IOException;
 
 final class Ink {
     // Phosphor Web 2.1.2 Fill code points. Desktop uses the same font and map.
-    static final int CONTROL_RADIUS=7, CARD_RADIUS=11, PAGE_INSET=16, SECTION_GAP=16;
+    static final int CONTROL_RADIUS=7, CARD_RADIUS=11, PAGE_INSET=16, SECTION_GAP=12, INLINE_GAP=6;
     enum Glyph {
         GRID('\ue464'), LIST('\ue3ec'), WALLET('\ue68a'), NETWORK('\uedde'),
+        LIGHTNING('\ue2de'), LIGHTNING_OFF('\ue2e0'),
+        DOWNLOAD('\ue20a'), UPLOAD('\ue4be'),
         GEAR('\ue434'), SEND('\ue522'), RECEIVE('\ue51c'), REWARD('\ue1da'), SCAN('\uebb6'),
         EYE('\ue220'), CLOSED_EYE('\ue224'), LOCK('\ue308'), LOCK_OPEN('\ue30a'),
-        COPY('\ue1ca');
+        COPY('\ue1ca'), PENCIL('\ue3b4'), BACKUP('\ue010'), TRASH('\ue4a6');
 
         final String character;
 
@@ -175,6 +177,11 @@ final class Ink {
     void expand(LinearLayout row,View child){
         row.addView(child,new LinearLayout.LayoutParams(0,-2,1));
     }
+    void adjacent(LinearLayout row,View control,boolean weighted){
+        var position=new LinearLayout.LayoutParams(weighted?0:-2,-2,weighted?1f:0f);
+        if(row.getChildCount()!=0)position.setMarginStart(dp(INLINE_GAP));
+        row.addView(control,position);
+    }
     void rule(LinearLayout parent,int margin){
         var divider=new View(context);divider.setBackgroundColor(p.line);
         var size=new LinearLayout.LayoutParams(-1,dp(1));size.topMargin=dp(margin);size.bottomMargin=dp(margin);
@@ -192,11 +199,30 @@ final class Ink {
         var icon=new SolidIcon(context,icons,glyph,color);
         return icon;
     }
+    View inlineCopy(String title,Runnable handler){
+        var slot=new FrameLayout(context);
+        var glyph=new SolidIcon(context,icons,Glyph.COPY,p.quiet);
+        glyph.followParentTint(new ColorStateList(
+            new int[][]{{android.R.attr.state_pressed},{android.R.attr.state_hovered},{android.R.attr.state_focused},{}},
+            new int[]{p.teal,p.teal,p.teal,p.quiet}));
+        slot.addView(glyph,new FrameLayout.LayoutParams(dp(14),dp(14),Gravity.CENTER));
+        slot.setLayoutParams(new LinearLayout.LayoutParams(dp(48),dp(48)));
+        slot.setContentDescription(title);
+        slot.setTooltipText(title);
+        slot.setFocusable(true);
+        slot.setDefaultFocusHighlightEnabled(false);
+        slot.setOnClickListener(ignored->handler.run());
+        return slot;
+    }
+
     View iconButton(Glyph glyph,String title,Runnable handler){
+        return iconButton(glyph,title,p.text,handler);
+    }
+    View iconButton(Glyph glyph,String title,int color,Runnable handler){
         var frame=new FrameLayout(context);
         frame.setMinimumWidth(dp(44));frame.setMinimumHeight(dp(44));
         var size=new FrameLayout.LayoutParams(dp(22),dp(22),Gravity.CENTER);
-        frame.addView(icon(glyph,p.text),size);
+        frame.addView(icon(glyph,color),size);
         clickable(frame,title,Color.TRANSPARENT,0,handler);
         return frame;
     }
@@ -208,7 +234,7 @@ final class Ink {
         control.addView(titleView,new LinearLayout.LayoutParams(-2,-2));
         if(glyph!=null){
             var geometry=new LinearLayout.LayoutParams(dp(19),dp(19));
-            geometry.setMarginEnd(dp(6));
+            geometry.setMarginEnd(dp(INLINE_GAP));
             control.addView(icon(glyph,foreground),0,geometry);
         }
         clickable(control,title,primary?p.action:p.layer,0,action);
@@ -236,6 +262,7 @@ final class SolidIcon extends View {
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.SUBPIXEL_TEXT_FLAG);
     private final Rect ink = new Rect();
     private final String character;
+    private ColorStateList stateColors;
     private float x;
     private float baseline;
     private boolean drawable;
@@ -251,6 +278,22 @@ final class SolidIcon extends View {
         paint.setTypeface(face);
         paint.setColor(color);
         setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+    }
+
+    void followParentTint(ColorStateList colors) {
+        stateColors = colors;
+        setDuplicateParentStateEnabled(true);
+        refreshDrawableState();
+    }
+
+    @Override protected void drawableStateChanged() {
+        super.drawableStateChanged();
+        if (stateColors == null) return;
+        int color = stateColors.getColorForState(getDrawableState(), stateColors.getDefaultColor());
+        if (paint.getColor() != color) {
+            paint.setColor(color);
+            invalidate();
+        }
     }
 
     @Override protected void onSizeChanged(int width, int height, int oldWidth, int oldHeight) {

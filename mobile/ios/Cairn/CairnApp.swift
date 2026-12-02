@@ -28,17 +28,29 @@ private enum WalletError: LocalizedError {
         switch self {
         case .operation(let code):
             switch code {
-            case "phone-not-paired", "phone-authentication", "phone-session-expired":
-                return "Use a fresh invitation from your node to pair again."
+            case "phone-not-paired", "phone-connection-upgrade":
+                return "Add the node again by entering its address."
+            case "phone-identity":
+                return "Node identity could not be verified. Check the address or the fingerprint from the operator."
+            case "node-trust-confirmation":
+                return "The saved trust differs. Verify these details with the node operator."
+            case "node-trust-selection":
+                return "The saved node changed. Review its connection details again."
+            case "connection-code-type", "connection-code-size", "connection-code-format", "connection-code-details":
+                return "This QR is not a supported Cairn node connection code."
+            case "phone-fingerprint":
+                return "Enter the 64-character fingerprint from the operator."
+            case "phone-protocol":
+                return "This address does not serve the current Cairn wallet protocol."
             case "phone-route-unreachable":
-                return "Your phone has no route to the node. Check your network connection."
+                return "This device has no route to the wallet endpoint. Check your network connection."
             case "phone-port-refused":
                 return "The node refused the connection. Check that its wallet listener is running."
             case "phone-resolve":
                 return "The node’s hostname could not be found."
             case "phone-connect", "phone-connect-timeout", "phone-timeout":
                 return "Could not reach the node. Check its address and wallet port."
-            case "phone-invitation-network", "wallet-format-network-kdf", "address-network":
+            case "phone-network", "wallet-format-network-kdf", "address-network":
                 return "Choose the network that matches this item."
             case "wallet-authentication-failed":
                 return "The password did not unlock this wallet."
@@ -173,6 +185,14 @@ private final class WalletModel: ObservableObject {
         } catch { show(error.localizedDescription); return nil }
     }
 
+    func previewFees(address: String, amount: String, rate: String) async -> [String: Any]? {
+        guard !busy, !self.address.isEmpty, !endpoint.isEmpty, let bridge else { return nil }
+        let stamp = revision
+        let result = try? await request(bridge, "fee-preview", fields: ["address": address, "amount": amount, "feeRate": rate])
+        guard revision == stamp, !Task.isCancelled else { return nil }
+        return result?["options"] as? [String: Any]
+    }
+
     private func request(_ bridge: RustWallet, _ op: String, fields: [String: Any],
                          password: Data = Data()) async throws -> [String: Any] {
         var payload = fields
@@ -197,10 +217,16 @@ private final class WalletModel: ObservableObject {
             guard !Task.isCancelled, started == revision else { return }
             if let update = report["balance"] as? [String: Any],
                NSDictionary(dictionary: update) != NSDictionary(dictionary: balance) { balance = update }
-            if let update = report["history"] as? [String: Any],
-               !olderHistory || update["tip"] as? String != history["tip"] as? String {
-                if NSDictionary(dictionary: update) != NSDictionary(dictionary: history) { history = update }
-                olderHistory = false
+            if let update = report["history"] as? [String: Any] {
+                if !olderHistory || (update["tip"] as? String) != (history["tip"] as? String) {
+                    if NSDictionary(dictionary: update) != NSDictionary(dictionary: history) { history = update }
+                    olderHistory = false
+                } else {
+                    let latest = update["entries"] as? [[String: Any]] ?? []
+                    let older = history["entries"] as? [[String: Any]] ?? []
+                    history["entries"] = latest.filter { ($0["confirmations"] as? Int ?? 0) == 0 }
+                        + older.filter { ($0["confirmations"] as? Int ?? 0) > 0 }
+                }
             }
             if stale { stale = false }
             if cachedAt != nil { cachedAt = nil }
@@ -208,6 +234,16 @@ private final class WalletModel: ObservableObject {
         } catch {
             if !Task.isCancelled, started == revision, !stale { stale = true }
         }
+    }
+
+    func refreshPayment(_ id: String) async -> [String: Any]? {
+        guard !busy, !refreshing, !address.isEmpty, let bridge else { return nil }
+        let started = revision
+        refreshing = true
+        defer { refreshing = false }
+        let result = try? await request(bridge, "payment-status", fields: ["txid": id])
+        guard !Task.isCancelled, started == revision else { return nil }
+        return result
     }
 
     func applyWallet(_ wallet: [String: Any]) {
@@ -399,9 +435,16 @@ private struct WalletView: View {
     @AppStorage("hideBalances") private var hide = false
     @State private var recipient = ""
     @State private var amount = ""
+    @State private var feePriority = "standard"
+    @State private var feeRate = ""
+    @State private var feeOptions: [String: Any]?
     @State private var funding: [String: Any]?
-    @State private var invitation = ""
-    @State private var reviewInvitation: Approval?
+    @State private var nodeAddress = ""
+    @State private var nodeFingerprint = ""
+    @State private var nodeError = ""
+    @State private var scanningNode = false
+    @State private var scannedNodeNetwork = ""
+    @State private var verifiedTrustChange = false
     @State private var review: Approval?
     @State private var authorizing = false
     @State private var paymentError: String?
@@ -453,6 +496,8 @@ private struct WalletView: View {
         let status = reward ? WalletTone.warning.color(colorScheme) : ink
         let txid = row["txid"] as? String ?? ""
         let count = row["confirmations"] as? Int ?? 0
+        let confirmation = count > 0 && activityStatus(row) == "Confirmed"
+            ? (count == 1 ? "1 confirmation" : "\(count) confirmations") : activityStatus(row)
         return panel {
             HStack(spacing: 8) {
                 symbol.view(18)
@@ -463,11 +508,11 @@ private struct WalletView: View {
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 8) {
                     if let height = row["height"] as? Int { Text("Block #\(height)") }
-                    Text(count == 1 ? "1 confirmation" : "\(count) confirmations")
+                    Text(confirmation)
                 }
                 VStack(alignment: .leading, spacing: 4) {
                     if let height = row["height"] as? Int { Text("Block #\(height)") }
-                    Text(count == 1 ? "1 confirmation" : "\(count) confirmations")
+                    Text(confirmation)
                 }
             }.font(.footnote).foregroundStyle(.secondary)
             if txid.count == 64 {
@@ -486,23 +531,35 @@ private struct WalletView: View {
         let net = row["net"] as? String ?? ""
         let outgoing = net.hasPrefix("-")
         let reward = row["coinbase"] as? Bool == true
-        let count = row["confirmations"] as? Int ?? 0
         let glyph: CairnGlyph = reward ? .reward : outgoing ? .send : .receive
         let title = reward ? "Mining reward" : outgoing ? "Sent CRN" : "Received CRN"
+        let tone: WalletTone = reward ? .warning : outgoing ? .error : .good
+        let status = activityStatus(row)
         return panel {
             HStack {
-                glyph.view(19).foregroundStyle(accent)
+                glyph.view(19).foregroundStyle(tone.color(colorScheme))
                 Text(title).font(.subheadline.weight(.semibold))
                 Spacer(minLength: 4)
-                Text(paymentAmount(net)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.7)
+                Text(paymentAmount(net)).font(.body.weight(.semibold)).monospacedDigit()
+                    .lineLimit(1).minimumScaleFactor(0.7)
             }
             HStack {
                 if let timestamp = row["time"] as? Double {
                     Text(Date(timeIntervalSince1970: timestamp), style: .date).font(.footnote)
                 }
                 Spacer()
-                indicator(count > 0 ? "Confirmed" : "Awaiting confirmation", count > 0 ? .good : .warning)
+                indicator(status, status == "Confirmed" ? .good : .warning)
             }
+        }
+    }
+
+    private func activityStatus(_ row: [String: Any]) -> String {
+        switch row["status"] as? String {
+        case "immature": return "Immature"
+        case "replaced": return "Replaced"
+        case "conflicting": return "Conflicting"
+        case "unknown": return "Unknown"
+        default: return (row["confirmations"] as? Int ?? 0) > 0 ? "Confirmed" : "Pending"
         }
     }
     private func fundingCard(_ result: [String: Any]) -> some View {
@@ -619,6 +676,7 @@ private struct WalletView: View {
             guard scenePhase == .active else { return }
             while !Task.isCancelled {
                 if tab == .home || tab == .activity { await wallet.refreshVisible(includeHistory: true) }
+                if tab == .send { await refreshPaymentResult() }
                 try? await Task.sleep(for: .seconds(wallet.stale ? 12 : 4))
             }
         }
@@ -705,48 +763,64 @@ private struct WalletView: View {
         .sheet(isPresented: $showEntry) {
             NavigationStack {
                 Form {
-                    TextField("Cairn invitation", text: $invitation, axis: .vertical)
-                        .lineLimit(3...8).textInputAutocapitalization(.never).autocorrectionDisabled()
-                    Button("Review invitation") {
-                        let text = invitation.trimmingCharacters(in: .whitespacesAndNewlines)
-                        invitation = ""; showEntry = false
-                        Task { await preview(text) }
+                    Text(wallet.network.capitalized)
+                    TextField("Hostname or IP:port", text: $nodeAddress)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled()
+                    TextField("Certificate fingerprint", text: $nodeFingerprint, axis: .vertical)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled()
+                    Text("Use the fingerprint from the node operator. Leave it blank for a publicly trusted certificate.")
+                    Button("Scan connection QR") { scanningNode = true }.disabled(wallet.busy)
+                    let wrongNetwork = !scannedNodeNetwork.isEmpty && scannedNodeNetwork != wallet.network
+                    let needsReview = nodeError == WalletError.operation("node-trust-confirmation").localizedDescription
+                    if !scannedNodeNetwork.isEmpty { Text("Scanned network · " + scannedNodeNetwork.capitalized) }
+                    if wrongNetwork {
+                        Text("Switch networks before using this node.").foregroundStyle(.orange)
+                        Button("Clear scan") { nodeAddress = ""; nodeFingerprint = ""; scannedNodeNetwork = "" }
                     }
-                }.navigationTitle("Pair with a node").toolbar {
-                    ToolbarItem(placement: .cancellationAction) { Button("Cancel") { invitation = ""; showEntry = false } }
-                }
-            }
-        }
-        .sheet(item: $reviewInvitation) { invite in
-            NavigationStack {
-                Form {
-                    Text(invite.payload["address"] as? String ?? "").font(.headline)
-                    Text(invite.payload["network"] as? String ?? "").textCase(.uppercase)
-                    Text("Identity fingerprint").font(.caption)
-                    Text(invite.payload["fingerprint"] as? String ?? "")
-                        .font(.system(.footnote, design: .monospaced))
-                        .textSelection(.enabled)
-                    Text("Use an invitation from a node you trust.")
-                    Button("Pair this phone") {
-                        reviewInvitation = nil
+                    if !nodeError.isEmpty { Text(nodeError).foregroundStyle(.red) }
+                    if needsReview { Toggle("I verified the new trust with the node operator", isOn: $verifiedTrustChange) }
+                    Button(wallet.busy ? "Verifying…" : needsReview ? "Update trust and connect" : "Connect") {
                         Task {
-                            if await wallet.run("pair", fields: ["invitation": invite.payload["invitation"] ?? ""]) != nil {
+                            nodeError = ""
+                            let result = await wallet.run(needsReview ? "replace-node-trust" : "connect-node", fields: [
+                                "address":nodeAddress, "fingerprint":nodeFingerprint
+                            ])
+                            if result != nil {
+                                showEntry = false
                                 await wallet.refreshWallet()
+                            } else {
+                                nodeError = wallet.notice?.text ?? "Could not connect to this node."
                             }
                         }
-                    }
-                }.navigationTitle("Review invitation").toolbar {
-                    ToolbarItem(placement: .cancellationAction) { Button("Cancel") { reviewInvitation = nil } }
-                }
+                    }.disabled(wallet.busy || wrongNetwork || (needsReview && !verifiedTrustChange)
+                        || nodeAddress.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }.onChange(of: nodeAddress) { _, _ in nodeError = ""; verifiedTrustChange = false }
+                .onChange(of: nodeFingerprint) { _, _ in nodeError = ""; verifiedTrustChange = false }
+                .navigationDestination(isPresented: $scanningNode) {
+                    CameraScanner { code in
+                        guard scanningNode else { return }
+                        scanningNode = false
+                        Task {
+                            if let view = await wallet.run("inspect-connection-code", fields: ["code":code]), showEntry {
+                                nodeAddress = view["address"] as? String ?? ""
+                                nodeFingerprint = view["fingerprint"] as? String ?? ""
+                                scannedNodeNetwork = view["network"] as? String ?? ""
+                            } else if showEntry {
+                                nodeError = wallet.notice?.text ?? "Could not read this connection QR."
+                            }
+                        }
+                    }.navigationTitle("Scan connection QR")
+                }.navigationTitle("Connect to wallet endpoint").toolbar {
+                    ToolbarItem(placement: .cancellationAction) { Button("Cancel") { showEntry = false }.disabled(wallet.busy) }
+                }.interactiveDismissDisabled(wallet.busy)
             }
         }
-        .sheet(item: $scan) { purpose in
+        .sheet(item: $scan) { _ in
             NavigationStack {
                 CameraScanner { decoded in
                     scan = nil
                     Task {
-                        if purpose == .pairing { await preview(decoded) }
-                        else if let value = await wallet.run("validate-address", fields: ["address": decoded]) {
+                        if let value = await wallet.run("validate-address", fields: ["address": decoded]) {
                             recipient = value["address"] as? String ?? ""
                         }
                     }
@@ -817,7 +891,7 @@ private struct WalletView: View {
             VStack(alignment: .trailing, spacing: 4) {
                 Text(wallet.network.capitalized).font(.subheadline.weight(.semibold))
                 if wallet.endpoint.isEmpty {
-                    indicator("No node paired", .warning)
+                    indicator("No wallet endpoint selected", .warning)
                 } else if wallet.stale {
                     indicator("Offline", .error)
                 } else if wallet.lastRefresh != nil {
@@ -910,14 +984,14 @@ private struct WalletView: View {
             }
             panel {
                 Text("Node connection").font(.headline)
-                Text(wallet.stale ? "Node unavailable. Showing the last update." : wallet.endpoint.isEmpty ? "No node paired" : wallet.endpoint)
+                Text(wallet.stale ? "Node unavailable. Showing the last update." : wallet.endpoint.isEmpty ? "No node connected" : wallet.endpoint)
                 if let cachedAt = wallet.cachedAt {
                     Text("Cached balance · \(cachedAt.formatted(date: .abbreviated, time: .shortened))")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
                 if wallet.endpoint.isEmpty {
-                    action("Pair with a node") { tab = .network }
+                    action("Connect to a wallet endpoint") { tab = .network }
                 } else if !wallet.address.isEmpty {
                     action("Refresh balance") { Task { await wallet.refreshBalance() } }
                 }
@@ -961,6 +1035,30 @@ private struct WalletView: View {
                     Text("Amount in CRN").font(.subheadline.weight(.semibold))
                     TextField("0.00", text: $amount).keyboardType(.decimalPad)
                         .padding(10).frame(minHeight: 44).overlay { RoundedRectangle(cornerRadius: 11).strokeBorder(line) }
+                    action("Use maximum") { amount = "max" }
+                    Picker("Network fee", selection: $feePriority) {
+                        ForEach(["economy", "standard", "priority", "custom"], id: \.self) { priority in
+                            Text(feeOptionTitle(priority)).tag(priority)
+                        }
+                    }
+                    .task(id: [wallet.address, wallet.endpoint, recipient, amount, feeRate]) {
+                        feeOptions = nil
+                        try? await Task.sleep(for: .milliseconds(320))
+                        guard !Task.isCancelled else { return }
+                        let options = await wallet.previewFees(
+                            address: recipient.trimmingCharacters(in: .whitespacesAndNewlines),
+                            amount: amount.trimmingCharacters(in: .whitespacesAndNewlines),
+                            rate: feeRate.trimmingCharacters(in: .whitespacesAndNewlines)
+                        )
+                        if !Task.isCancelled { feeOptions = options ?? [:] }
+                    }
+                    if feePriority == "custom" {
+                        TextField("Fee rate (grains/kB)", text: $feeRate).keyboardType(.numberPad)
+                            .padding(10).overlay { RoundedRectangle(cornerRadius: 11).strokeBorder(line) }
+                    }
+                    if !wallet.endpoint.isEmpty {
+                        Text(feeSummary).font(.footnote).foregroundStyle(.secondary)
+                    }
                     action("Review transfer", primary: true) { prepareTransfer() }
                 }
                 if let funding { fundingCard(funding) }
@@ -969,6 +1067,21 @@ private struct WalletView: View {
         .onChange(of: recipient) { _, _ in funding = nil }
         .onChange(of: amount) { _, _ in funding = nil }
         .scrollDismissesKeyboard(.interactively)
+    }
+
+    private func feeOptionTitle(_ priority: String) -> String {
+        let title = priority.capitalized
+        guard let option = feeOptions?[priority] as? [String: Any], let fee = option["fee"] as? String else { return title }
+        return title + " · " + (hide ? "••••••" : units(fee))
+    }
+
+    private var feeSummary: String {
+        guard let feeOptions else { return "Estimating network fees…" }
+        guard !feeOptions.isEmpty else { return "Could not load a fee estimate." }
+        guard let option = feeOptions[feePriority] as? [String: Any] else { return "Enter a valid custom rate." }
+        guard let fee = option["fee"] as? String else { return "Estimate unavailable for this amount and fee rate." }
+        let label = option["example"] as? Bool == true ? "Example fee (one input, two outputs)" : "Estimated network fee"
+        return label + " · " + (hide ? "••••••" : units(fee))
     }
 
     private func clearPaymentContext() {
@@ -981,6 +1094,9 @@ private struct WalletView: View {
         password = ""
         recipient = ""
         amount = ""
+        feePriority = "standard"
+        feeRate = ""
+        feeOptions = nil
         qrAddress = ""
         qrImage = nil
     }
@@ -1000,8 +1116,18 @@ private struct WalletView: View {
                 panel {
                     Text("Total debit").font(.subheadline).foregroundStyle(.secondary)
                     Text(paymentAmount(total)).font(.title.weight(.semibold)).monospacedDigit()
-                    LabeledContent("Amount", value: paymentAmount(input["amount"]))
-                    LabeledContent("Network fee", value: paymentAmount(input["fee"]))
+                    LabeledContent("Amount") { Text(paymentAmount(input["amount"])).font(.body.weight(.semibold)).monospacedDigit() }
+                    LabeledContent("Network fee") { Text(paymentAmount(input["fee"])).font(.body.weight(.semibold)).monospacedDigit() }
+                    if let selection = input["feeSelection"] as? [String: Any] {
+                        LabeledContent("Fee option", value: (selection["priority"] as? String ?? "").capitalized)
+                        if let blocks = selection["targetBlocks"] as? Int {
+                            let provisional = selection["provisional"] as? Bool ?? true
+                            LabeledContent("Confirmation target", value: "\(blocks) block(s)" + (provisional ? " · provisional" : " · estimated"))
+                        } else {
+                            LabeledContent("Confirmation target", value: "Unavailable")
+                        }
+                        if let warning = selection["warning"] as? String { indicator(warning, .warning) }
+                    }
                 }
                 panel {
                     LabeledContent("Network", value: (input["network"] as? String ?? "").capitalized)
@@ -1053,33 +1179,41 @@ private struct WalletView: View {
         return panel {
             if state == "confirmed" || state == "confirmed-pruned" {
                 indicator("Confirmed", .good)
+                if let count = result.payload["confirmations"] as? Int {
+                    Text(count == 1 ? "1 confirmation" : "\(count) confirmations").font(.footnote)
+                }
+            } else if state == "replaced" {
+                indicator("Transaction replaced", .warning)
             } else if state == "mempool" || !uncertain {
                 indicator("Awaiting confirmation", .good)
             } else {
                 indicator("Submission status unknown", .warning)
-                Text("Check this transaction before making another payment.").font(.footnote)
+                Text("The payment status updates automatically.").font(.footnote)
             }
             Text(id).font(.footnote.monospaced()).textSelection(.enabled)
             action("Copy transaction ID") {
                 UIPasteboard.general.string = id
                 wallet.show("Transaction ID copied.", tone: .good)
             }
-            action("Check status", primary: uncertain) {
-                Task {
-                    if let report = await wallet.run("intents"),
-                       let entries = report["entries"] as? [[String: Any]],
-                       let status = entries.first(where: { ($0["txid"] as? String) == id }) {
-                        var updated = result.payload
-                        updated["state"] = status["state"]
-                        paymentResult = Approval(payload: updated)
-                    } else if wallet.notice == nil {
-                        wallet.show("The selected node did not report this transaction.", tone: .warning)
-                    }
-                }
-            }
-            if !uncertain || state == "confirmed" || state == "confirmed-pruned" || state == "mempool" {
+            if !uncertain || state == "confirmed" || state == "confirmed-pruned" || state == "mempool" || state == "replaced" {
                 action("Back to payments") { paymentResult = nil }
             }
+        }
+    }
+
+    private func refreshPaymentResult() async {
+        guard let result = paymentResult, let id = result.payload["txid"] as? String,
+              let update = await wallet.refreshPayment(id),
+              tab == .send, paymentResult?.payload["txid"] as? String == id,
+              let state = update["state"] as? String else { return }
+        var updated = result.payload
+        updated["state"] = state
+        updated["confirmations"] = update["confirmations"]
+        if state == "mempool" || state.hasPrefix("confirmed") || state == "replaced" {
+            updated["uncertain"] = false
+        }
+        if NSDictionary(dictionary: updated) != NSDictionary(dictionary: result.payload) {
+            paymentResult = Approval(payload: updated)
         }
     }
     private func prepareTransfer() {
@@ -1087,7 +1221,9 @@ private struct WalletView: View {
         Task {
             if let result = await wallet.run("prepare", fields: [
                 "address": recipient.trimmingCharacters(in: .whitespacesAndNewlines),
-                "amount": amount.trimmingCharacters(in: .whitespacesAndNewlines)
+                "amount": amount.trimmingCharacters(in: .whitespacesAndNewlines),
+                "feePriority": feePriority,
+                "feeRate": feeRate.trimmingCharacters(in: .whitespacesAndNewlines)
             ]) {
                 if let issue = result["funding"] as? [String: Any] { funding = issue }
                 else if result["approval"] is String {
@@ -1134,7 +1270,10 @@ private struct WalletView: View {
                 accessCard("Unlock your wallet to view transactions.")
             } else {
                 panel {
-                    Text("Confirmed transactions").font(.headline)
+                    Text("Transactions").font(.headline)
+                    if wallet.history["pendingSupported"] as? Bool == false {
+                        indicator("Connect to a current node to see incoming pending transfers.", .warning)
+                    }
                     if wallet.stale {
                         Text("Node unavailable. Showing the last update.").foregroundStyle(WalletTone.warning.color(colorScheme))
                     }
@@ -1147,7 +1286,7 @@ private struct WalletView: View {
                 let entries = wallet.history["entries"] as? [[String: Any]] ?? []
                 if entries.isEmpty {
                     panel {
-                        Text(wallet.endpoint.isEmpty ? "Pair a node to load activity." : "No confirmed activity to display.")
+                        Text(wallet.endpoint.isEmpty ? "Connect to a wallet endpoint to load activity." : "No activity to display.")
                             .foregroundStyle(.secondary)
                     }
                 }
@@ -1174,12 +1313,14 @@ private struct WalletView: View {
             panel {
                 Text("Wallet connection").font(.headline)
                 networkPicker
-                Text(wallet.endpoint.isEmpty ? "No node paired" : wallet.endpoint)
+                Text(wallet.endpoint.isEmpty ? "No wallet endpoint selected" : wallet.endpoint)
                     .foregroundStyle((wallet.endpoint.isEmpty ? WalletTone.warning : .good).color(colorScheme))
-                action("Scan desktop QR", primary: true) { scan = .pairing }
-                action("Enter invitation") { invitation = ""; showEntry = true }
+                action("Connect to wallet endpoint", primary: true) {
+                    nodeAddress = ""; nodeFingerprint = ""; nodeError = ""
+                    scannedNodeNetwork = ""; scanningNode = false; verifiedTrustChange = false; showEntry = true
+                }
                 if !wallet.endpoint.isEmpty {
-                    action("Disconnect this phone") {
+                    action("Disconnect wallet endpoint") {
                         Task { if await wallet.run("disconnect") != nil { await wallet.refreshWallet() } }
                     }
                 }
@@ -1257,13 +1398,6 @@ private struct WalletView: View {
             }.navigationTitle(title).toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { password = ""; close() } }
             }
-        }
-    }
-
-    private func preview(_ encoded: String) async {
-        if var info = await wallet.run("inspect-invitation", fields: ["invitation": encoded]) {
-            info["invitation"] = encoded
-            reviewInvitation = Approval(payload: info)
         }
     }
 

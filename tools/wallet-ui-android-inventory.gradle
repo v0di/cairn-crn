@@ -7,7 +7,11 @@ gradle.projectsEvaluated { graph ->
                 build: project.buildscript.configurations.getByName('classpath')
             ]
             scopes.each { label, configuration ->
-                configuration.incoming.resolutionResult.allComponents.each { component ->
+                def resolution = configuration.incoming.resolutionResult
+                if (resolution.allDependencies.any { it instanceof org.gradle.api.artifacts.result.UnresolvedDependencyResult }) {
+                    throw new GradleException("Unresolved dependencies in $label")
+                }
+                resolution.allComponents.each { component ->
                     def module = component.moduleVersion
                     if (module != null && module.group && module.version != 'unspecified') {
                         println "CAIRN_DEP|${label}|${module.group}:${module.name}|${module.version}"

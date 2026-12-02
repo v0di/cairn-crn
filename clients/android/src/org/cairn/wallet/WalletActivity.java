@@ -71,9 +71,7 @@ public final class WalletActivity extends AppCompatActivity {
     private JSONObject details;
     private JSONObject review;
     private JSONObject result;
-    private JSONObject invitationInfo;
-    private String invitation = "";
-    private String inspected = "";
+    private String nodeAddress = "", fingerprint = "";
     private String network;
     private String recipient = "";
     private String amount = "";
@@ -321,7 +319,7 @@ public final class WalletActivity extends AppCompatActivity {
         authenticated = null;
         wallet = new JSONObject();
         node = new JSONObject();
-        invitation = ""; inspected = ""; invitationInfo = null;
+        nodeAddress = ""; fingerprint = "";
         wipeViews();
         network = selected;
         page = Page.HOME;
@@ -725,27 +723,17 @@ public final class WalletActivity extends AppCompatActivity {
             ui.add(card,action("Remove node",DESTRUCTIVE,()->call("remove-node",this::applyWallet,"id",row.optString("id"))),5);
             ui.add(content, card,8);
         }
-        LinearLayout pair=section("Pair a node");
-        ui.add(pair,action("Scan node QR",PRIMARY,()->startScan(ScanSurface.Mode.NODE)),6);
-        EditText title=edit(pair,"Node name",nodeName,InputType.TYPE_CLASS_TEXT, value->nodeName=value);
-        edit(pair,"Paste pairing invitation",invitation,InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_MULTI_LINE,value->invitation=value);
-        ui.add(pair,action("Review invitation",SECONDARY,this::inspectInvitation),7);
-        if(invitationInfo!=null && inspected.equals(invitation.trim())){
-            label(pair,invitationInfo.optString("address"),16,ui.p.ink(),true);
-            label(pair,invitationInfo.optString("network"),14,ui.p.muted(),false);
-            identifier(pair,"Identity fingerprint",invitationInfo.optString("fingerprint"));
-            ui.add(pair,action("Confirm pairing",PRIMARY,()->call("pair-node", value -> {
-                applyWallet(value); invitation=""; inspected=""; invitationInfo=null;notify("Node paired");
-            },"name",title.getText().toString(),"invitation",inspected)),7);
-        }
-        error(pair);
-        ui.add(content,pair,9);
-    }
-
-    private void inspectInvitation() {
-        String exact = invitation.trim();
-        call("inspect-invitation", value -> { inspected=exact; invitationInfo=value; page=Page.NETWORK; },
-                "invitation", exact);
+        LinearLayout connection=section("Connect to a node");
+        label(connection,networkTitle(),14,ui.p.muted(),false);
+        edit(connection,"Node name (optional)",nodeName,InputType.TYPE_CLASS_TEXT,value->nodeName=value);
+        edit(connection,"Hostname or IP:port",nodeAddress,InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_URI,value->nodeAddress=value);
+        edit(connection,"Certificate fingerprint",fingerprint,InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS,value->fingerprint=value);
+        label(connection,"Use the fingerprint from the node operator. Leave it blank for a publicly trusted certificate.",14,ui.p.muted(),false);
+        ui.add(connection,action("Connect",PRIMARY,()->call("connect-node",value->{
+            applyWallet(value);nodeAddress="";fingerprint="";notify("Node connected");
+        },"name",nodeName.isBlank()?"Cairn node":nodeName.trim(),"address",nodeAddress.trim(),"fingerprint",fingerprint.trim())),7);
+        error(connection);
+        ui.add(content,connection,9);
     }
 
     private void startScan(ScanSurface.Mode mode) {
@@ -779,13 +767,9 @@ public final class WalletActivity extends AppCompatActivity {
 
     private void handleScan(String value) {
         if(page!=Page.SCAN || busy || value.isBlank()) return;
-        if(scanMode==ScanSurface.Mode.NODE){
-            invitation=value.trim();inspectInvitation();
-        } else {
-            call("validate-address", response -> {
-                recipient=response.optString("address"); review=null; result=null;page=Page.SEND;
-            },"address",value.trim());
-        }
+        call("validate-address", response -> {
+            recipient=response.optString("address"); review=null; result=null;page=Page.SEND;
+        },"address",value.trim());
     }
 
     private void sendPage() {
@@ -1040,8 +1024,8 @@ public final class WalletActivity extends AppCompatActivity {
         if(key==null) return "Cairn could not complete the operation.";
         return switch(key){
             case "wallet-authentication-failed"->"That password did not unlock this wallet.";
-            case "wallet-format-network-kdf","phone-invitation-network","address-network"->"Select the network that matches this wallet, invitation or address.";
-            case "phone-invitation-expired-or-clock"->"The invitation expired. Generate a fresh invitation at the node.";
+            case "wallet-format-network-kdf","phone-network","address-network"->"Select the network that matches this wallet, node or address.";
+            case "phone-identity"->"Check the node hostname or the fingerprint from its operator.";
             case "phone-connect"->"Could not reach this node. Check its endpoint and try again.";
             case "payment-review-expired","payment-review-changed"->"Review this payment again before signing.";
             case "wallet-size","wallet-backup-format"->"Choose an encrypted Cairn wallet backup.";

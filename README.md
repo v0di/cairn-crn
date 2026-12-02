@@ -11,11 +11,11 @@ cargo build --release --locked
 cargo build --release --locked --manifest-path wallet-ui/desktop/Cargo.toml
 ```
 
-Use the Rust version in `rust-toolchain.toml`. In the Wallet 0.8.1 package, open `Windows/cairn-wallet-desktop.exe`. `Windows/cairn-rust.exe` provides the node, CLI wallet, and miner. On Windows the wallet uses the existing workspace. Mainnet and Testnet open the separate five-minute network namespaces. Node administration uses a separate authenticated loopback service. [Wallet builds and packaging](wallet-ui/README.md)
+Use the Rust version in `rust-toolchain.toml`. In the Wallet 0.8.3 package, open `Windows/cairn-wallet-desktop.exe`. `Windows/cairn-rust.exe` provides the node, CLI wallet, and miner. On Windows the wallet uses the existing workspace. Mainnet and Testnet open the separate five-minute network namespaces. Node administration uses a separate authenticated loopback service. [Wallet builds and packaging](wallet-ui/README.md)
 
 Use **Wallets** to create, open, restore, or back up a wallet. The header opens the wallet picker and lock controls. **Overview** shows available, confirmed, pending, immature and reserved amounts beside the payment actions. Select an **Activity** entry for transaction details. **Settings** offers System, Light, and Dark appearances and an auto-lock delay. The initial delay is five minutes of inactivity.
 
-In **Network**, create a node in a folder you choose, or save a running or stopped node with **Choose local profile**. Saved nodes show their network, state, and database size. Click a card for details or use **Rename** to change its saved name. Starting a node leaves the wallet network and selection alone. **Use this node** connects to a running node and opens the wallet context for its chain. **Settings → Wallet network** switches the wallet when no node is running. **Stop** and **Remove** wait for the node to release the database. Removing a saved node preserves its data folder. Every node started by the desktop app can show a phone invitation under **Pair my phone**. [Node setup and Android pairing](wallet-ui/README.md)
+In **Network → Connect to a local node**, create a node in a folder you choose, or use **Open local profile** to save a running or stopped node. Saved nodes show their network, state, and database size. Click a card for details or use **Rename** to change its saved name. Starting a node leaves the wallet network and selection alone. **Use this node** connects to a running node and opens the wallet context for its chain. **Settings → Wallet network** switches the wallet when no node is running. **Stop** and **Remove** wait for the node to release the database. Removing a saved node preserves its data folder. A running node can show its wallet address and certificate fingerprint under **Wallet connection details**. [Node setup and mobile connection](wallet-ui/README.md)
 
 The **Mining** page shows node readiness and gives you CPU or GPU selection, reward address, job size, hash rate, progress, and cancellation. GPU work is verified on the CPU before submission.
 
@@ -56,6 +56,8 @@ $bob = (& $exe wallet create --network regtest --wallet var/rust-demo/bob.wallet
 ```
 
 One hundred million grains equal 1 CRN. To add a second independent local node, use another profile and ports, and add `--peer 127.0.0.1:39771 --allow-local`. No public seed addresses are bundled. For non-Regtest mining use `mine work`, which runs PoW at that network's current difficulty. Run `mine status` with the same network and profile to see the next block's target and work.
+
+For transaction construction and transfers, choose `--priority economy|standard|priority` or supply a custom integer rate with `--fee-rate GRAINS_PER_KB`. Standard is the default. Existing scripts can specify a total fee with `--fee GRAINS`. For rate-priced payments, `--amount max` sends the maximum after fees. View node-local estimates with `cairn-rust node fee-estimates --network NETWORK --dir PROFILE`. See the [fee policy and compatibility notes](FEE_MARKET.md).
 
 ## Chain and wallet migration
 

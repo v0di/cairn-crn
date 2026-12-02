@@ -46,13 +46,11 @@ const NAV: [(Page, &str, &str); 5] = [
 enum Setup {
     Create,
     Restore,
-    Open,
 }
 
 enum Job {
     Open(String),
     Call(Value, Zeroizing<Vec<u8>>),
-    Existing(String, PathBuf, Zeroizing<Vec<u8>>),
     Restore(String, PathBuf, Zeroizing<Vec<u8>>),
     Backup(PathBuf, Zeroizing<Vec<u8>>),
     Node(String, PathBuf),
@@ -80,7 +78,6 @@ fn execute(state: &mut Option<Workspace>, base: &Path, job: Job) -> RunResult<Va
     let service = state.as_mut().ok_or("workspace-unavailable")?;
     match job {
         Job::Call(value, secret) => service.execute(value, &secret),
-        Job::Existing(name, file, secret) => service.open_file(&name, &file, &secret),
         Job::Restore(name, file, secret) => {
             let backup = rpc::bounded(&file, 4096)?;
             service.execute(
@@ -137,11 +134,8 @@ struct Cairn {
     selected_file: Option<PathBuf>,
     name: String,
     node_name: String,
-    invite: String,
-    reviewed_invite: Zeroizing<String>,
     issued_invite: Zeroizing<String>,
     invite_expires: u64,
-    referral: Value,
     recipient: String,
     amount: String,
     review: Value,
@@ -204,11 +198,8 @@ impl Cairn {
             selected_file: None,
             name: String::new(),
             node_name: String::new(),
-            invite: String::new(),
-            reviewed_invite: Zeroizing::default(),
             issued_invite: Zeroizing::default(),
             invite_expires: 0,
-            referral: Value::Null,
             recipient: String::new(),
             amount: String::new(),
             review: Value::Null,
@@ -342,7 +333,7 @@ impl Cairn {
         };
         match answer.name {
             "workspace" | "select-wallet" | "remove-wallet" | "create-wallet"
-            | "restore-wallet" | "existing" => {
+            | "restore-wallet" => {
                 self.clear_data();
                 self.wallet = value;
                 self.setup = None;
@@ -384,10 +375,7 @@ impl Cairn {
             "test-node" => {
                 self.toast = Some(("Saved node verified", Instant::now()));
             }
-            "pair-node" | "use-node" | "remove-node" | "rename-node" | "local-node" => {
-                self.referral = Value::Null;
-                self.invite.zeroize();
-                self.reviewed_invite.zeroize();
+            "use-node" | "remove-node" | "rename-node" | "local-node" => {
                 self.wallet = value;
                 self.wallet_view = Value::Null;
                 self.history = Value::Null;
@@ -398,10 +386,13 @@ impl Cairn {
                 self.next_refresh = Instant::now();
                 self.toast = Some(("Node settings updated", Instant::now()));
             }
-            "inspect-invitation" => self.referral = value,
-            "issue-invitation" => {
-                self.issued_invite = Zeroizing::new(string(&value, "invitation").to_owned());
-                self.invite_expires = value["expires"].as_u64().unwrap_or_default();
+            "phone-info" => {
+                self.issued_invite = Zeroizing::new(format!(
+                    "{}\n{}",
+                    string(&value, "address"),
+                    string(&value, "fingerprint")
+                ));
+                self.invite_expires = now().saturating_add(300);
             }
             "qr-image" => {
                 self.scan_value = string(&value, "payload").to_owned();
@@ -729,11 +720,6 @@ impl Cairn {
                         "Restore wallet",
                         "Import an encrypted Cairn wallet backup.",
                     ),
-                    (
-                        Setup::Open,
-                        "Open existing wallet",
-                        "Add an existing wallet file to your list.",
-                    ),
                 ] {
                     if design::button(
                         ui,
@@ -761,23 +747,12 @@ impl Cairn {
                 match mode {
                     Setup::Create => "Create wallet",
                     Setup::Restore => "Restore wallet",
-                    Setup::Open => "Open existing wallet",
                 },
             );
             design::hint(ui, skin, network_name(&self.network));
             design::entry(ui, "Wallet name", "e.g. Personal", &mut self.name);
             if mode != Setup::Create {
-                if design::button(
-                    ui,
-                    skin,
-                    if mode == Setup::Restore {
-                        "Choose encrypted backup"
-                    } else {
-                        "Choose wallet file"
-                    },
-                    Action::Secondary,
-                )
-                .clicked()
+                if design::button(ui, skin, "Choose encrypted backup", Action::Secondary).clicked()
                 {
                     self.selected_file = rfd::FileDialog::new()
                         .add_filter("Cairn wallet", &["wallet"])
@@ -828,9 +803,6 @@ impl Cairn {
                         ),
                         (Setup::Restore, Some(path)) => {
                             self.launch("restore-wallet", Job::Restore(name, path, pass))
-                        }
-                        (Setup::Open, Some(path)) => {
-                            self.launch("existing", Job::Existing(name, path, pass))
                         }
                         _ => {}
                     }
@@ -992,11 +964,7 @@ impl Cairn {
     fn wallets_page(&mut self, ui: &mut Ui, skin: Skin) {
         design::dialog_heading(ui, "Wallets");
         ui.horizontal_wrapped(|ui| {
-            for (kind, label) in [
-                (Setup::Create, "Create"),
-                (Setup::Restore, "Restore"),
-                (Setup::Open, "Open existing"),
-            ] {
+            for (kind, label) in [(Setup::Create, "Create"), (Setup::Restore, "Restore")] {
                 if design::button(ui, skin, label, Action::Secondary).clicked() {
                     self.begin_setup(kind);
                 }
@@ -1113,9 +1081,9 @@ impl Cairn {
             if entries(&self.wallet, "nodes")
                 .iter()
                 .any(|row| row["active"] == true && row["local"] == true)
-                && design::button(ui, skin, "Pair my phone", Action::Secondary).clicked()
+                && design::button(ui, skin, "Phone connection", Action::Secondary).clicked()
             {
-                self.call("issue-invitation", json!({"op":"issue-invitation"}));
+                self.call("phone-info", json!({"op":"phone-info"}));
             }
         });
         if !self.issued_invite.is_empty() {
@@ -1124,14 +1092,14 @@ impl Cairn {
                 self.issued_invite.zeroize();
             } else {
                 design::card(ui, skin, |ui| {
-                    ui.label(design::title("Pair my phone", 20.));
+                    ui.label(design::title("Phone connection", 20.));
                     design::hint(
                         ui,
                         skin,
-                        format!("Scan in Cairn on your phone. Expires in {remaining} seconds."),
+                        "Enter these details in the phone wallet’s node connection form.",
                     );
-                    ui.vertical_centered(|ui| design::qr(ui, self.issued_invite.as_str()));
-                    if design::button(ui, skin, "Hide code", Action::Quiet).clicked() {
+                    ui.label(RichText::new(self.issued_invite.as_str()).monospace());
+                    if design::button(ui, skin, "Hide details", Action::Quiet).clicked() {
                         self.issued_invite.zeroize();
                     }
                 });
@@ -1178,28 +1146,6 @@ impl Cairn {
                     self.node_name.clone()
                 };
                 self.launch("local-node", Job::Node(name, path));
-            }
-            design::entry(
-                ui,
-                "Pairing invitation",
-                "Paste the code from your node",
-                &mut self.invite,
-            );
-            if design::button(ui, skin, "Inspect invitation", Action::Secondary).clicked() {
-                self.inspect_invitation();
-            }
-            if self.referral.is_object() && self.invite.trim() == self.reviewed_invite.as_str() {
-                design::data_label(ui, skin, "Endpoint", string(&self.referral, "address"));
-                design::data_label(
-                    ui,
-                    skin,
-                    "Identity fingerprint",
-                    string(&self.referral, "fingerprint"),
-                );
-                design::hint(ui, skin, string(&self.referral, "network"));
-                if design::button(ui, skin, "Confirm pairing", Action::Primary).clicked() {
-                    self.call("pair-node", json!({"op":"pair-node","name":self.node_name,"invitation":self.reviewed_invite.as_str()}));
-                }
             }
             self.errors(ui, skin);
         });
@@ -1357,11 +1303,7 @@ impl Cairn {
     fn scan(&mut self, ui: &mut Ui, skin: Skin) {
         design::dialog_heading(ui, "Read a QR code");
         design::card(ui, skin, |ui| {
-            design::hint(
-                ui,
-                skin,
-                "Open a QR image or paste a Cairn address or node invitation.",
-            );
+            design::hint(ui, skin, "Open a QR image or paste a Cairn address.");
             if design::button(ui, skin, "Open QR image", Action::Secondary).clicked()
                 && self.busy.is_none()
                 && let Some(file) = rfd::FileDialog::new()
@@ -1370,37 +1312,15 @@ impl Cairn {
             {
                 self.launch("qr-image", Job::QrImage(file));
             }
-            design::entry(
-                ui,
-                "Decoded text",
-                "Cairn address or node invitation",
-                &mut self.scan_value,
-            );
+            design::entry(ui, "Decoded text", "Cairn address", &mut self.scan_value);
             if design::button(ui, skin, "Use as recipient", Action::Primary).clicked() {
                 self.call(
                     "validate-address",
                     json!({"op":"validate-address","address":self.scan_value.trim()}),
                 );
             }
-            if design::button(ui, skin, "Review node invitation", Action::Secondary).clicked() {
-                self.invite = self.scan_value.trim().to_owned();
-                self.page = Page::Network;
-                self.inspect_invitation();
-                self.scan_value.zeroize();
-            }
             self.errors(ui, skin);
         });
-    }
-
-    fn inspect_invitation(&mut self) {
-        if self.busy.is_none() {
-            self.reviewed_invite = Zeroizing::new(self.invite.trim().to_owned());
-            self.referral = Value::Null;
-            self.call(
-                "inspect-invitation",
-                json!({"op":"inspect-invitation","invitation":self.reviewed_invite.as_str()}),
-            );
-        }
     }
 
     fn activity(&mut self, ui: &mut Ui, skin: Skin, recent: bool) {
@@ -1593,7 +1513,6 @@ impl Drop for Cairn {
     fn drop(&mut self) {
         self.password.zeroize();
         self.scan_value.zeroize();
-        self.invite.zeroize();
     }
 }
 

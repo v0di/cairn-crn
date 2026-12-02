@@ -1,5 +1,91 @@
 # Cairn validation
 
+## Wallet connection, network list, and transfer indicators
+
+The Desktop source was based on `f8d26cb92aaf6d484ad5c121fe8b70520aaf53ac` with existing local changes. A pre-edit manifest captured 244 source and documentation files. The previous release baseline recorded 46 core and 28 desktop tests. The current test host reported Microsoft Windows 10.0.26200, x64, with eight logical processors. Rust is pinned to 1.100.0. Android uses JDK 21 and NDK r30.
+
+### Implementation and coverage
+
+| Area | Code and verification |
+| --- | --- |
+| Measurement boundary | `src/traffic.rs` counts successful TCP reads and writes. Tests match both directions against independently read loopback bytes, exercise short I/O across eight threads, check monotonic epochs and resets, and verify shared wallet-watch meters. |
+| Trust and selection | `tests/phone.rs` exercises TLS identity rejection, delayed handshakes, network mismatch, QR preview, connection persistence, competing writers, and wallet-only payment. Counter tests check fresh rates after node switches and cover the external node's separation from administrative traffic. |
+| Catalog and storage | Local nodes use the same stack icon under full and pruned storage policies. A workspace regression saves both and checks that listing them preserves their database bytes. It also checks that truncated metadata is rejected by the storage reader. |
+| Desktop | `wallet-ui/desktop/src/node_view.rs` checks that a selected endpoint stays pinned outside the filters and other endpoints follow local profiles. The desktop operator tests cover creating, selecting and shutting down independent nodes. |
+| Android | The network list shows wallet endpoints across networks. An inactive endpoint uses the last explicit test result for filtering. Existing status updates supply traffic samples. JVM tests exercise filter combinations and formatting. |
+| Terminology | The previous CLI command `phone info` remains accepted. `wallet-endpoint info` describes the same operation. The connection QR format and TLS allowlist carry forward. |
+
+### Baseline and observed workloads
+
+The comparison used `tools/test-peer-stability.ps1 -Exe <build> -Seconds 120` with two mutually configured Regtest nodes. Both runs used disposable loopback profiles. The test sampled the two peers and deliberately restarted one. Both builds had both peers present in every sample during the steady-state window. The timings came from a Windows host running other build work, so the samples describe these specific runs.
+
+| Measurement | Previous release | Metered node |
+| --- | ---: | ---: |
+| Steady-state duration | 120.26 s | 121.18 s |
+| Samples missing a peer | 0 of 109 | 0 of 38 |
+| First connection | 205 ms | 2,081 ms |
+| Reconnection after restart | 109 ms | 2,391 ms |
+| Combined private memory at final sample | 2,490,368 B | 2,469,888 B |
+| Combined handles at final sample | 229 | 228 |
+| Disk footprint | 147,458 B | 147,458 B |
+
+A mixed-version run with the previous package and the current release node observed both peers in all 41 samples over 45.72 seconds. Initial connection took 173 ms and the deliberate restart recovered in 88 ms. Both nodes shut down cleanly. It used `tools/test-peer-stability.ps1 -Exe <current> -PeerExe <previous> -Seconds 45`.
+
+Windows denied replacing a Cargo test binary held by three existing processes. The complete suite was moved to an isolated build output. The first Android compilation caught a duplicate Java local variable in the node list. The final source separates the card status from the connection summary status.
+
+- `cargo test --release --locked --offline --no-fail-fast` passed 51 core tests in the isolated output. The system suite exercised six-process discovery, signed transfer propagation, bootstrap loss, abrupt restart, replay, and partition recovery. All 14 endpoint tests and eight wallet workspace tests passed. Core formatting and strict Clippy passed.
+- `cargo test --release --locked --offline --manifest-path mobile/rust/Cargo.toml` passed both host bridge tests.
+- `cargo test --release --locked --offline --manifest-path wallet-ui/desktop/Cargo.toml` passed 27 tests. The separate `operator::tests -- --ignored` pass ran both operator lifecycle cases against the release node. Desktop formatting and strict Clippy with `--all-targets --features visual-fixtures` passed. The optional Activity render benchmark and physical GPU comparison were outside the run.
+- `gradlew.bat --offline --no-daemon --max-workers=2 assembleLiveDebug assemblePreviewDebug bundleLiveRelease testLiveDebugUnitTest lintLiveRelease` passed ten Android JVM tests, release lint, and package builds. Both ARM64 and x86-64 compiled. The APK passed signature, 16 KiB alignment, and payload checks. Bundletool validated the unsigned bundle.
+- The seeded stateful/parser run with `fuzz.exe 15 NEW-DIRECTORY` processed 492,537 mutations in 15.0 seconds, including 98,663 connection codes. It completed without a crash. Decode of the dark Windows fixture QR with ZXing 3.5.3 matched the synthetic endpoint, network, and fingerprint.
+- The desktop glyphs use the bundled [Phosphor Fill 2.1.2 mapping](https://raw.githubusercontent.com/phosphor-icons/web/v2.1.2/src/fill/style.css). The narrowed desktop fixture shows the transfer details in a centered dialog with the two header indicators still present.
+- The first fixture exposed a vertical offset in the copy icon beside a single-line address. The final icon anchors to the first text line in its interaction slot. The first compile of that adjustment caught an unresolved position helper. The final code uses the existing position type. Recaptured light and dark fixtures show the icons beside the full address or wrapped fingerprint.
+- The packaged Windows wallet opened and exited with a disposable profile and no node executable alongside it. `tools/test-address-listener.ps1` exercised the two CLI names and verified restart, port reuse, and certificate reuse on isolated Mainnet, Testnet, and Regtest. The package privacy scan reported zero findings. All 737 checksums matched at `dist/Cairn-Wallet-0.8.8-Network`.
+- Physical Android and emulator runtime checks were unavailable. ADB showed zero authorized devices and four offline entries. The APK signer differed from the previous installation. The Windows host supplied no Xcode. Packet-loss injection, hard disk exhaustion, sanitizer and race-detector instrumentation, and prolonged device or WAN resource measurements remain unverified. Native thread and process stress tests ran as listed above.
+
+Raw Windows test logs are named `cairn-traffic-core-clean-target.log`, `cairn-traffic-desktop-verified.log`, and `cairn-traffic-android-final.log` in the test workspace. The loopback measurements are in `cairn-traffic-peer-{before,after,mixed}.json`. The final Windows captures are in `cairn-traffic-screenshots`. Android package checks and three-network Windows smoke results are included in the candidate's `Validation` folder.
+
+
+## Desktop external nodes and mobile connection QR
+
+The starting revision was `f8d26cb` with the existing Desktop working tree edits. Verification used Windows x86-64, Rust 1.100.0, disposable local profiles and synthetic wallets. Android builds used JDK 21 and NDK 30. The shared wallet transport remains TLS 1.3 with Cairn ALPN. This change added no dependencies.
+
+| Area | Implementation | Verification |
+| --- | --- | --- |
+| External wallet operations | `src/wallet_client.rs`, `src/phone.rs` | `tests/phone.rs` exercises an exact desktop payment with a separate wallet directory, a remote-only connection, and no local blockchain. It checks fees, history, operator isolation and reconnect. |
+| QR decoding and trust | `src/phone.rs`, `src/phone_wallet.rs`, Android connection form and iOS sources | The QR parser checks encoding bounds and canonical representation. Integration tests check desktop, Android workspace and iOS single-wallet previews without connections or saved changes. TLS identity, wrong chain, delayed handshake and ALPN have dedicated tests. |
+| Settings durability and compatibility | `src/wallet_client.rs` | Tests check competing writers, lock contention, malformed saved trust, restoration of a legacy external connection, and unchanged settings after failed verification. Removing an external entry leaves the remote node running. |
+| Local and external UI | `wallet-ui/desktop/src/{main,model,routes,dialogs,operator,statement}.rs` and Android `Controls.java`, `WalletActivity.java`, `WalletPane.java` | Desktop UI testing exercises active external selection and the local profile workflows. Android scanner, payment and receive sources are verified with Gradle. Native camera and clipboard behavior need a device. |
+| Consensus and node operation | Existing chain and P2P modules | This change preserves consensus, wallet encryption and database formats. The core suite includes chain replay, cumulative-work fork choice, independent ledger accounting and isolated multi-process tests. |
+
+The initial core suite caught a late-start regression. The default profile reservation now supports detecting a CLI node that starts after the app, while the saved-node catalog hides the unused profile. The follow-up suite caught an unused reservation masking a legacy external connection and persisting in an external-only workspace. Initialization and external saves now keep the reservation only where appropriate. The initial desktop run also caught a rename fixture that used the pre-transition Testnet directory. It now creates its fixture under the active Testnet storage path and retains the rename and persistence assertions. The Android compiler caught invalid screen references introduced for the scanner. The final source uses the existing screen enum.
+
+The two-node Regtest stability probe sampled both healthy peers 53 times over 120.19 seconds and found both present in all samples. Initial connection took 261 ms. Connection after a deliberate restart took 5,231 ms. The processes used 2.62 and 2.47 MB of private memory at the measured point. The session log records duplicate handling, shutdown and errors around the deliberate restart. This is a local smoke and recovery workload.
+
+The initial seeded 15-second parser and stateful validation run processed 754,594 mutations, including 150,864 connection QR inputs. The final 15-second run with `fuzz.exe 15 NEW-DIRECTORY` processed 1,133,828 mutations without a crash, including 226,495 connection QR inputs. A repeat that reused an existing fixture directory stopped before the campaign, as intended.
+
+Five Windows fixture screenshots covered Network, Connect by address, Phone connection with copy icons, the optional QR, and Receive. A host-side test decoded the actual dark-theme QR screenshot with ZXing 3.5.3 and compared all three fields with independent fixture values. This exercised the same QR decoder as Android without a camera.
+
+- `cargo test --release --offline --locked --no-fail-fast` passed all 46 core tests, including all 14 wallet connection tests, seven workspace tests, and the six-process discovery and recovery case. Core formatting and `cargo clippy --offline --locked --all-targets -- -D warnings` passed.
+- `cargo test --release --offline --locked --manifest-path wallet-ui/desktop/Cargo.toml` passed 26 tests. The separate `operator::tests -- --ignored` run passed both local operator cases against the release CLI. An earlier run caught a stale node selection that could open wallet setup for a missing node. The final code verifies the saved node before offering setup. Release desktop Clippy passed with `-D warnings`. Physical GPU comparison and the optional Activity render benchmark were outside this run.
+- `cargo test --release --offline --locked --manifest-path mobile/rust/Cargo.toml` passed both host bridge tests. The Android build compiled ARM64 and x86-64. `gradlew.bat --offline --no-daemon --max-workers=2 assembleLiveDebug assemblePreviewDebug bundleLiveRelease testLiveDebugUnitTest lintLiveRelease` passed nine JVM tests, release lint, and packaging. The APK signature, Android native-library and container alignment, payload privacy scan, and bundletool validation passed.
+- The Android APK uses a different signing certificate from the last verified installation. The phone's installation was preserved. Camera, clipboard, live Wi-Fi and cellular behavior were outside the device checks because ADB had no authorized device. Xcode compilation, WAN testing, and sanitizer runs remain unverified for this candidate.
+- The exact Windows release wallet opened and exited cleanly with a disposable profile and no node executable beside it. `tools/test-address-listener.ps1` verified graceful stop, restart and reuse of the wallet port and certificate on isolated Mainnet, Testnet and Regtest profiles.
+- `tools/package-wallet-ui.ps1` produced `dist/Cairn-Wallet-0.8.8-External`. Privacy inspection reported zero findings and all 737 file checksums matched after the Desktop copy. The package contains the matching node and wallet executables, the Android test APK, an unsigned Android bundle, locked dependency metadata, licences and validation records.
+
+## Wallet 0.8.3 pending Activity and fee previews
+
+The three older running node processes shut down through authenticated local commands. This included two Mainnet nodes and one Testnet node. The follow-up inspection found none still running.
+
+Isolated Regtest exercised pending outgoing and incoming activity, pagination while the transfer remained in the mempool, and the transition to Confirmed. The paired workspace test also compared the preview with the exact reviewed fee, checked a maximum-send preview, and sent successfully using the same approval after refreshing the preview. The legacy recovery path is bounded to eight recent signed intents and verifies amounts against earlier transaction proofs. Incoming pending transfers require the selected node to report its mempool activity.
+
+The run passed 34 core tests, 17 desktop tests, and 5 Android JVM tests. Core and desktop strict Clippy and Android release lint passed. Both Android native ABIs were built. The APK signer matches 0.8.2. The iOS 0.5.3 archive passed source and checksum checks. Mobile runtime and iOS compilation were outside this run.
+
+The release includes the matching wallet and node executables. All 732 package checksums matched. The packaged Windows wallet opened and closed with a disposable profile, and the shortcut targets 0.8.3. The release came from the active working checkout, which already included the prior fee-market and wallet edits.
+
+[Core tests](var/activity-fees-083/core-tests.log) · [Desktop tests](var/activity-fees-083/desktop-tests.log) · [Android checks](var/activity-fees-083/android-gradle-083.log) · [Delivery](var/activity-fees-083/release-delivery.json)
+
+
 ## Focused wallet states 0.8.1 and iOS 0.5.1
 
 The Windows lock status and password entry use separate centered prompts over the rendered Cairn page. The wallet clears balances, transaction history, receive data, and in-progress payments before composing the backdrop. Desktop uses bounded, frame-local GL renderbuffers with no CPU readback in the production blur. The OpenGL calls are limited to backdrop.rs and restore the framebuffer bindings before the dialog is drawn. Android uses RenderEffect where available and a downsampled cleared view on older supported versions. iOS layers a centered SwiftUI prompt over its blurred view. Public navigation remains available when the prompt is dismissed.
@@ -535,3 +621,150 @@ Android release lint first rejected the hard-coded unlock progress message. The 
 ## Chain height label update
 
 - Revision 8bb51d2 passed desktop formatting, release compilation, and an isolated launch and shutdown. Android passed five JVM tests, release lint, both 64-bit ABI checks, APK signing, 16 KiB alignment and bundle validation. The package privacy scan reported zero matches and all 733 hashes matched. ADB found no authorized phone. Raw results are in var/height-label-074.
+
+## Android 0.8.4 saved nodes and connection feedback
+
+Verified on Windows on 2026-11-27 from the Desktop working tree at base revision f8d26cb with local Android changes. The Android package reuses the core library from the verified 0.8.3 release. The connection test still uses the existing Rust workspace's authenticated status request.
+
+| Check | Observed result |
+| --- | --- |
+| wallet-ui/android/gradlew.bat -p wallet-ui/android --offline --no-daemon --max-workers=1 assembleLiveDebug assemblePreviewDebug testLiveDebugUnitTest lintLiveRelease bundleLiveRelease | Passed. Five JVM tests passed. The initial build caught a screen enum reference resolving to an icon enum. The explicit screen qualifier fixed it. See gradle-initial.log and gradle.log under var/android-network-084. |
+| cargo test --release --locked --offline --test phone | Ten passed in 65.87 s, including saved-node testing through an isolated authenticated gateway. See var/android-network-084/rust-phone.log. |
+| tools/verify-android.ps1 -Ndk ANDROID_NDK -Directory dist/Cairn-Android-0.8.4 -BundleTool BUNDLETOOL_JAR -Evidence var/android-network-084/artifacts.json | Passed APK signature, ARM64 and x86-64 payload review, 16 KiB alignment, and bundle validation. Both SHA-256 entries matched on recheck. The APK signer matched 0.8.3. |
+| git diff --check -- wallet-ui/android wallet-ui/README.md wallet-release.json | Passed. |
+| Physical Android preview, synthetic Testnet nodes | The collapsed view was captured in var/android-network-084/network-collapsed-light.png. The completed pinned-error and scroll assertions, narrow dark capture, and live build installation are pending until the phone can reconnect. |
+
+From the Desktop Cairn repository, resume the isolated physical UI check with:
+
+    pwsh -NoProfile -File var/android-network-084/test-phone-fixture.ps1
+
+The test uses synthetic saved nodes and checks their collapsed and expanded states. It also checks that a simulated failure is immediately visible above the tabs and preserves the position of the scrolled list. If it passes, resume with the authorized connected Android phone and the existing wallet installation:
+
+    adb -s DEVICE_SERIAL install -r dist/Cairn-Android-0.8.4/Cairn-Wallet-rustdev.apk
+    adb -s DEVICE_SERIAL shell dumpsys package org.cairn.wallet.rustdev
+    adb -s DEVICE_SERIAL shell am start -W -n org.cairn.wallet.rustdev/org.cairn.wallet.WalletActivity
+    adb -s DEVICE_SERIAL shell pidof org.cairn.wallet.rustdev
+
+Confirm versionName 0.8.4, versionCode 38, a successful launch, and a running process after the launch settles. If Android rejects the signing identity, preserve the installed wallet app and data. The preview contains no real wallet or node data.
+
+## Production hardening pass, 2026-11-27
+
+The branch and exact commands are recorded in AUDIT_2026-11-27.md. The audited working tree passed 37 Windows core tests and isolated Mainnet, Testnet and Regtest replay. The five-node run completed 12 transfers, restored the encrypted wallet and replayed all profiles. Wallet reply regressions failed before the fix and passed after it.
+
+The primary Windows wallet passed 14 standard and three operator and GPU tests. The compatibility desktop passed all 22 tests after repairing the harness's asynchronous readiness assumption. The Windows bridge passed its two tests. Android passed five JVM tests, strict lint, complete Maven advisory resolution, and local test package verification for ARM64 and x86-64 including native library digests and APK signing identity.
+
+The original Linux archive passed hash checks, a loopback transfer and backup restore, and an isolated full-disk recovery test. The physical Android update is paused. Apple execution and ThreadSanitizer were unavailable on the host. See the audit record for current-source tool results, raw evidence and performance scope.
+
+The audit also rebuilt the current Linux x86-64 CLI twice. Both executable hashes matched. The exact rebuilt archive passed offline installation, transfer, replay, backup restoration and disk-full recovery. The audited Windows CLI separately passed the backup recovery matrix for valid, wrong-password, wrong-network, truncated and corrupted inputs.
+
+## Interruption recovery audit, 2026-11-27
+
+The audit compared the Desktop Cairn working tree on wallet-interface-0.6.0 at base revision f8d26cb92aaf6d484ad5c121fe8b70520aaf53ac to the prior completed audit. All 106 audited source and build-input hashes matched. The Windows wallet and live node were running from the existing 0.8.3 package. Git reported 38 tracked edits and no staged changes before this documentation update. The Git object check and both diff checks passed. No interrupted Git operation, stale audit process, or partial Cairn write was found in the inspected repository and profile locations. Five workspace metadata indexes loaded with consistent references. No interruption-related repair was needed.
+
+| Check | Observed result and evidence |
+| --- | --- |
+| `git diff --check`, `git diff --cached --check`, `git fsck --full --no-dangling` | Passed. See git-receipt.json and operation-receipt.json. |
+| `cargo fmt --all --check`, `cargo clippy --release --locked --offline --all-targets -- -D warnings`, `cargo test --release --locked --offline`, `cargo build --release --locked --offline` | Passed on Windows GNU Rust 1.100.0. All 37 core tests passed, including abrupt process recovery, partition and replay, corruption rejection, interrupted broadcast, and pending fee policy. See core-*.log. |
+| Windows desktop and Rust mobile bridge | 17 primary desktop, 22 compatibility desktop, three workspace desktop, and two bridge tests passed. Primary desktop formatting and strict lint passed. The bridge passed strict Clippy. See desktop-*, compatibility-desktop-tests.log, workspace-desktop-tests.log, and bridge-*.log. |
+| Android `testLiveDebugUnitTest --rerun lintAnalyzeLiveRelease --rerun lintReportLiveRelease --rerun lintLiveRelease` | Five JVM tests passed. The analyzer and report tasks executed, and release lint passed. The offline dependency inventory resolved 177 Maven coordinates. See android-rerun.log and android-summary.json. |
+| Release and dependency checks | All 732 shipped Windows entries, both audited Android files, the audited Linux archive, and the iOS 0.5.3 source archive matched their saved hashes. The Android signature, both ABIs, 16 KiB alignment, privacy scan, and bundle validation passed. Cargo dependency inventories and lockfile hashes matched the audited Linux core, Android bridge, and macOS desktop inventories. See checksums.json, android-package.json, ios-source-reconciliation.json, and dependency-reconciliation.json. |
+| `tools/test-linux-vm.ps1` with the previous audited archive, `-KernelOptions noapic -TestDiskFull -TimeoutSeconds 420` | Offline Alpine x86-64 guest exited successfully. It checked all 298 package hashes, installed as UID 65534, completed a 1 CRN transfer, restored the backup, and replayed both nodes. A full 8 MiB test mount rejected writes and preserved the original database and wallet. See linux-runtime.log and the VM serial console. |
+| `chain integrity` and `chain verify` on hash-checked offline copies | All 23 previous isolated audit databases replayed. Legacy Mainnet replayed 242 blocks and legacy Testnet replayed 1,051 blocks using the checked Windows 0.6.9 CLI. The current Testnet copy passed structural checks and replayed all 7,394 retained blocks. See audit-database-replays.json, legacy-replays.json, and the Testnet receipts. |
+| Read-only Mainnet `node status` and `node block-fees --block TIP` | Local API responded at height 5,899 with 5,900 stored headers and bodies. The stored tip body and undo digest matched. The running node kept the file locked, so this is a selected-tip check. The active node and wallet were left untouched. See live-mainnet.json. |
+| Synthetic wallet `create`, `backup`, and `restore` | Restore reproduced the address. Wrong credentials, wrong network, truncation, malformed records, and tampered ciphertext were rejected without creating a wallet. Original hashes matched. See wallet-backup-recovery.json and wallet-ciphertext-recovery.json. |
+
+The first legacy verifier run reached structural success and then failed to open replay scratch under the restricted runner. Retrying on an isolated copy with normal local file access completed. Android's first artifact verifier run used an absolute report path where the tool expects a repository-relative one. Rerunning with a valid report path emitted the proof and matched the previous result. These retries required no source or production data changes.
+
+Raw results are in the local Codex workspace under var/cairn-interruption-recovery. The prior physical Android walkthrough and installation remain paused. Apple runtime, Linux desktop, and GNU ThreadSanitizer were outside the available environment. The checks preserved the working edits, installed versions, and original wallets and node databases.
+
+## Android 0.8.4 physical device validation, 2026-11-28
+
+- Rebuilt the separate preview against the previously audited native libraries. On the physical Samsung, the fixture verified collapsed saved nodes, expansion, a simulated connection failure, scroll preservation during the test, and a message fixed near the bottom during subsequent scrolling. A narrow dark layout was captured. All fixture data was synthetic.
+- The audited APK SHA-256 was cf2674cde8f82a2b557d50289678e0c33d733a28a8fcc7f28d2b645594de49eb. The package identity, signature, and 16 KiB alignment passed a fresh check.
+- `adb install -r` upgraded the live wallet from 0.8.3 build 37 to 0.8.4 build 38. Android reported the same credential and device storage directory markers. The first launch check used an array comparison that incorrectly rejected the multiline response. The corrected check verified `Status: ok`, the resumed wallet activity, and the same running process after five seconds. No real wallet was unlocked.
+- `installed.json`, `phone-fixture.json`, the screenshots, and build and launch logs are in the local Codex evidence directory `var/cairn-android-update-084`.
+
+## Activity and Network update 0.8.5, 2026-11-28
+
+Tested the working tree on base revision f8d26cb92aaf6d484ad5c121fe8b70520aaf53ac with its existing local edits. The targeted changes cover the primary Windows and Android wallets. All 26 audited shared core and bridge source and test hashes matched the prior audit.
+
+| Check | Observed result |
+| --- | --- |
+| `cargo test --manifest-path wallet-ui/desktop/Cargo.toml --release --locked --offline --features visual-fixtures -- --include-ignored --test-threads=1` | 21 passed. The Activity tests cover appending without duplicating rows, retaining pending updates, invalidating stale tip and cursor state, and rendering at row 250 with 5,000 entries loaded. GPU and operator fixtures passed. |
+| `cargo clippy --manifest-path wallet-ui/desktop/Cargo.toml --release --locked --offline --features visual-fixtures --all-targets -- -D warnings` and `cargo fmt --manifest-path wallet-ui/desktop/Cargo.toml --all --check` | Passed. |
+| `cargo test --release --locked --offline` | 37 shared-core tests passed. The nine compiled suites also ran directly and passed in a second execution. |
+| `wallet-ui/android/gradlew.bat --offline --no-daemon --no-build-cache --max-workers=1 testLiveDebugUnitTest lintLiveRelease assembleLiveDebug bundleLiveRelease assemblePreviewDebug` from the Android project | Seven JVM tests passed. Strict lint and the actual APK, bundle, and preview builds passed. Initial lint rejected an API 34 collection call for the API 29 minimum. Replacing that call and rerunning the suite resolved the failure. |
+| `tools/verify-android.ps1` with the local NDK and bundletool | Signature, both ABIs, 16 KiB alignment, bundle validation, and package privacy checks passed. Build 39 uses the same signing certificate as the installed 0.8.4 APK. |
+| Windows and combined package | The initial package scan rejected embedded build paths in the reused node executable. A fresh remapped CLI build passed privacy and Regtest genesis smoke checks. The final package passed privacy and all 737 manifest checks. The installed copy launched with a disposable profile, stayed open, and closed normally. The user's Start menu shortcut points to the verified 0.8.5 Windows executable. |
+
+### Measured Windows rendering
+
+Measured the Activity renderer in a headless 1024 × 720 viewport on Windows build 26200, Core i5-8265U, and 19.9 GiB RAM. Each run excluded 20 warm-up frames per dataset, then timed 100 frames. The table uses the median of three alternating before and after runs under shared workstation load. The measurement covers CPU layout and shape generation, excluding phone rendering, node I/O, and GPU presentation.
+
+| Loaded transactions | Baseline p50 / p95 | Updated p50 / p95 | Shapes before / after |
+| --- | --- | --- | --- |
+| 50 | 2.741 / 5.023 ms | 0.456 / 0.742 ms | 225 / 109 |
+| 100 | 5.869 / 7.919 ms | 0.419 / 0.668 ms | 375 / 109 |
+| 1,000 | 7.656 / 10.644 ms | 0.656 / 0.723 ms | 375 / 109 |
+
+The separate 5,000-row test alternated Overview and Activity and changed the scroll offset over 3,000 frames. It completed in 11.94 seconds with 48 process samples. After 1.5 seconds, private bytes stayed at 8,601,600, peak working set was 18,935,808 bytes, and handle counts stayed between 149 and 150. This is a short renderer stress result.
+
+Reproduce the render test with `cargo test --release --locked --offline --manifest-path wallet-ui/desktop/Cargo.toml activity_render_measurement -- --ignored --nocapture`. Setting `CAIRN_ACTIVITY_STRESS=1` extends `activity_deep_scroll_renders_later_rows_with_bounded_paint_work` to the 3,000-frame workload.
+
+The Android emulator lacked hardware acceleration. The original AVD referenced a retired SDK path, and a separate software AVD with the corrected path failed to complete boot within 165 seconds. With the phone unavailable, installation, visual interaction, frame-time, and on-device heap measurements remain pending for 0.8.5.
+
+Raw benchmark samples, test logs, artifact metadata, and delivery receipts are in the local Codex evidence directory `var/cairn-activity-085`. The release files and checksums are in `dist/Cairn-Wallet-0.8.5`.
+
+## Wallet setup before network switches, 2026-11-28
+
+Cairn 0.8.6 on Windows and Android prompts before switching to a network that has no saved wallet. The desktop worker opens and provisions a candidate workspace before replacing the current one. Android checks the destination again immediately before adopting its workspace and saves the network preference after activation. When a destination node cannot be reached after setup, the saved wallet is available for a future attempt and the current selection stays in place.
+
+| Check | Observed result |
+| --- | --- |
+| `cargo test --manifest-path wallet-ui/desktop/Cargo.toml --release --locked --offline --features visual-fixtures -- --include-ignored --test-threads=1` | 22 passed. Regressions cover the empty destination prompt, preserved unlocked session, invalid password, valid restore, return to an existing wallet, running-node selection, and a saved destination wallet with an unavailable node. |
+| `cargo clippy --manifest-path wallet-ui/desktop/Cargo.toml --release --locked --offline --features visual-fixtures --all-targets -- -D warnings` and desktop formatting | Passed. |
+| `cargo test --release --locked --offline` | 37 passed. All 26 previously audited shared core, test and bridge source hashes matched. |
+| Android `testLiveDebugUnitTest lintLiveRelease assembleLiveDebug bundleLiveRelease` using the offline Gradle wrapper | Eight JVM tests passed. The network requirement regression distinguishes an empty destination, an existing destination wallet, and a same-network startup. Release lint and both package builds passed. |
+| Android artifact and Windows installer verification | APK 0.8.6 build 40 matches the previous APK signing identity. Signature, native libraries, alignment and the unsigned bundle passed verification. The combined package passed its privacy and checksum checks. The Windows executable opened and exited normally with an isolated profile. |
+
+The Windows renderer captured the modal in light mode at 1280 × 820 and dark mode at 820 × 760 using synthetic wallets and nodes. The physical Android walkthrough and installation remain pending because no authorized phone was connected. The local Codex evidence directory is `var/cairn-network-086`.
+
+
+## Windows wallet setup recovery, 2026-11-29
+
+The Windows working checkout was based on `f8d26cb92aaf6d484ad5c121fe8b70520aaf53ac` with existing local changes. The prior release lost the setup flow when the destination's selected wallet pointed to a file no longer at the registered path. A test with disposable Testnet and Mainnet workspaces reproduced `wallet-file-missing` before the fix. Windows 0.8.7 displays the destination wallet choices in that case, checks the chosen file before selecting it, and waits for a successful node connection before replacing the current workspace. Registered wallet paths, unlocked secrets, and the recovery file are not included in the prompt or test output.
+
+| Command | Observed result |
+| --- | --- |
+| `cargo test --release --locked --offline --manifest-path wallet-ui/desktop/Cargo.toml missing_destination_wallet_opens_options_without_changing_the_current_session -- --nocapture` | Before the fix, reproduced the error in the node selection path. |
+| `cargo test --manifest-path wallet-ui/desktop/Cargo.toml --release --locked --offline --features visual-fixtures -- --include-ignored --test-threads=1` | All 24 passed on the final source. Covered saving a stopped local profile despite a missing wallet file, creating nodes without wallets, node selection, an active unlocked Testnet session surviving setup, and unlocking a recovered Mainnet selection to its expected address. |
+| `cargo fmt --all -- --check` and `cargo fmt --manifest-path wallet-ui/desktop/Cargo.toml --all -- --check` | Both passed. |
+
+Choosing a local profile and launching a node use the same destination-wallet options after the node operation succeeds. Saving the node can proceed with a missing wallet file. The prompt can be dismissed without undoing the node operation, and provisioning a wallet from that prompt preserves the active network and node selection.
+
+The core command `cargo test --release --locked --offline` passed all 37 tests with the changed shared wallet code. This included the wallet workspace persistence and encrypted backup cases, six-process discovery and recovery, and the shorter higher-work partition case.
+
+Strict desktop Clippy passed with `cargo clippy --manifest-path wallet-ui/desktop/Cargo.toml --release --locked --offline --features visual-fixtures --all-targets -- -D warnings`. The Windows release build used Rust 1.100.0 x86-64 GNU with locked offline dependencies. The package contains 733 checksum entries. The independent privacy scan of the completed package counted 734 files including the checksum manifest and reported zero findings. The package reuses the checksum-verified node executable and Android 0.8.6 artifacts from the previous release.
+
+The initial smoke probe picked up a startup window before the main wallet window appeared. The revised probe waited for the CAIRN Wallet window, confirmed it opened and exited cleanly with a separate disposable profile, and verified that the installed Start menu shortcut resolves to the exact packaged executable. The Windows wallet SHA-256 is `476c75c0f3c26814e760d6a3b30d8d0015373abe1f82c8667bfec1879bccefe2`.
+
+The local evidence directory is `var/cairn-node-wallet-087` in the Codex execution workspace. `source-files.json` records the hashes of the changed sources and version files. `desktop-final-tests.log` and `core-tests.log` record the passing suites, and `installed.json` records the package launch and shortcut verification.
+
+## Network connection actions and icons, 2026-12-02
+
+This Windows and Android UI update builds on revision `f8d26cb` plus the existing Desktop working-tree changes. It groups local-node actions on desktop and applies connection-status symbols in the saved-node list. It uses the existing local-profile save command, connection validation, and QR payload. The icon code points come from [Phosphor Fill 2.1.2](https://raw.githubusercontent.com/phosphor-icons/web/v2.1.2/src/fill/style.css).
+
+| Check | Observed result |
+| --- | --- |
+| `cargo fmt --check --manifest-path wallet-ui/desktop/Cargo.toml` | Passed |
+| `cargo test --release --locked --offline --manifest-path wallet-ui/desktop/Cargo.toml --features visual-fixtures` | 28 passed and four opt-in checks skipped in this run |
+| Same Cargo test command with `--bin cairn-wallet-desktop operator::tests::starts_ -- --ignored --test-threads=1` and `CAIRN_TEST_BIN` set to the release CLI | Two passed on isolated loopback. The remaining opt-in render benchmark and physical GPU check were outside this UI change. |
+| `cargo clippy --release --locked --offline --manifest-path wallet-ui/desktop/Cargo.toml --features visual-fixtures --all-targets -- -D warnings` | Passed |
+| `cargo build --release --locked --offline --manifest-path wallet-ui/desktop/Cargo.toml` | Windows x86-64 GNU release built with Rust 1.100.0 |
+| `gradlew.bat --offline --no-daemon --max-workers=2 assembleLiveDebug assemblePreviewDebug bundleLiveRelease testLiveDebugUnitTest lintLiveRelease` | Build and lint passed. 11 JVM tests passed. |
+| Android package inspection | APK signature, 16 KiB alignment, native libraries for arm64-v8a and x86_64, and AAB validation passed. The APK signer differed from the last recorded handset installation. |
+| Windows exact-binary smoke and release checks | Wallet opened and exited on a disposable profile. The node retained its wallet port and certificate fingerprint across restart on Mainnet, Testnet, and Regtest. All 737 distributed files matched the manifest. |
+
+Six actual Windows fixture screenshots with synthetic data show both themes, 455 px stacked controls, a centered local-node chooser, and online and offline endpoint cards. The screenshots are under `cairn-node-icons-screenshots` in the execution workspace. The Desktop release artifacts are under `dist/Cairn-Wallet-0.8.8-NodeIcons`. The iOS terminology changes were source-only on this Windows machine. No physical Android device was available for visual or installation verification.
+
+The Android 36 x86-64 emulator was attempted with hardware acceleration disabled after the SDK reported no available hypervisor driver. The isolated process did not register a usable ADB device, so Android visual checks were unavailable. Build, unit test, lint, and package checks were completed.

@@ -1,5 +1,12 @@
 # Rust cutover plan
 
+## Wallet connection and network header verification
+
+1. Verify wallet endpoint terminology and confirm that both CLI names return the same details.
+2. Run the core, desktop operator and Android suites against disposable profiles. Measure directional TCP payload counters and check that switching endpoints resets rate sampling.
+3. Check prior and current node compatibility on loopback. Inspect representative Windows light, dark and compact fixtures.
+4. Smoke-test the release binaries and verify package checksums before updating the Desktop source. Record device and platform limitations in [Validation](VALIDATION_REPORT.md).
+
 1. Share the protocol codec and transaction validation between an offline replay verifier and disk-backed chain.
 2. Add durable archival and pruned state, recovery, import/export and reindex tooling.
 3. Add bounded multi-peer TCP sync, authenticated administrative API, mempool, standalone mining and backup-compatible local wallets.
@@ -91,6 +98,12 @@
 - Exercise the shared phone wallet state with cargo test --locked --release --test phone. Build, lint and package the native Android app through tools/build-android.ps1. Exercise lock, unlock, backup and restore on an isolated Android installation.
 - Build iOS with Xcode and the pinned Rust toolchain using mobile/README.md. Record archive and runtime validation separately.
 # Wallet workspace candidate
+
+## Desktop remote wallet and connection QR
+
+1. Reuse wallet TLS and node selection beneath both clients. Keep local process operations behind explicit local profile checks. Commit endpoint and trust together.
+2. Add desktop remote entries and the optional connection QR. Decode in the shared Rust layer. A scan fills the mobile form and requires separate confirmation.
+3. Verify from empty profiles with signed payments, trust changes, corrupt or failed writes, stale concurrent sessions, and real node restart. Run the core, operator and mobile suites, parser campaign, and available app captures before packaging.
 
 1. Validate old wallet envelope discovery, backup recovery, node interoperability, and authorization. Run `cargo test --locked --release --test wallet_workspace --test phone`.
 2. Validate desktop formatting, strict lint, amount presentation, layout and PNG input. Run `cargo fmt --manifest-path clients/desktop/Cargo.toml --check` and `cargo test --locked --release --manifest-path clients/desktop/Cargo.toml`.
