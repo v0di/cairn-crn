@@ -768,3 +768,21 @@ This Windows and Android UI update builds on revision `f8d26cb` plus the existin
 Six actual Windows fixture screenshots with synthetic data show both themes, 455 px stacked controls, a centered local-node chooser, and online and offline endpoint cards. The screenshots are under `cairn-node-icons-screenshots` in the execution workspace. The Desktop release artifacts are under `dist/Cairn-Wallet-0.8.8-NodeIcons`. The iOS terminology changes were source-only on this Windows machine. No physical Android device was available for visual or installation verification.
 
 The Android 36 x86-64 emulator was attempted with hardware acceleration disabled after the SDK reported no available hypervisor driver. The isolated process did not register a usable ADB device, so Android visual checks were unavailable. Build, unit test, lint, and package checks were completed.
+
+## Wallet header and distribution, 2026-12-02
+
+The binaries in `dist/Cairn-Wallet-0.8.8-Distribution` were built from the source recorded in the package's `SOURCE-REVISION`. The header now uses the same network and lightning symbols as the Network screen. Endpoint and fingerprint copy controls use a foreground color change and retain their accessibility labels and hit targets.
+
+| Check | Observed result |
+| --- | --- |
+| `cargo fmt --check --manifest-path wallet-ui/desktop/Cargo.toml` | Passed |
+| `cargo test --release --locked --offline --manifest-path wallet-ui/desktop/Cargo.toml --features visual-fixtures` | 28 passed and four opt-in tests skipped |
+| `cargo clippy --release --locked --offline --manifest-path wallet-ui/desktop/Cargo.toml --features visual-fixtures --all-targets -- -D warnings` | Passed |
+| `cargo build --release --locked --offline --manifest-path wallet-ui/desktop/Cargo.toml` | Windows release built with Rust 1.100.0 |
+| Android live APK, preview APK, and unsigned release AAB | Built offline. 11 JVM tests passed and release lint passed. |
+| Physical Android installation | The device received the verified APK and confirmed its checksum. The replacement installation launched and stayed running. |
+| Windows release smoke | The packaged wallet opened and shut down on a disposable profile. Wallet ports and certificate fingerprints survived restart on all three disposable networks. |
+| Package verification | 739 release files passed checksum verification. The Android APK and AAB were scanned after decompressing their 454 and 461 entries. The APK signature, 16 KiB alignment, and bundle validation passed. |
+| Source and Git history review | Scanned 372 distributable files and 1,335 blobs reachable from the fetched GitHub branches and tags. No operator-specific paths, wallet files, private keys, or known-format credentials were detected. Email-like matches were image filenames, package coordinates, or synthetic identifiers. The existing non-relay commit address was a placeholder. |
+
+The package contains a locally signed debug APK for Android and an unsigned release AAB. These checks covered the rebuilt Windows and Android clients. The nested archive and source scans checked for identifiable patterns and release files with sensitive extensions.
