@@ -101,17 +101,21 @@ pub fn private_directory(path: &Path) -> RunResult<()> {
 }
 
 pub fn write_new(path: &Path, bytes: &[u8]) -> RunResult<()> {
-    publish_private(path, bytes, |staged, destination| {
-        // Android apps may rename their own files, but SELinux denies hard links.
-        #[cfg(target_os = "android")]
-        {
-            use rustix::fs::{CWD, RenameFlags, renameat_with};
-            renameat_with(CWD, staged, CWD, destination, RenameFlags::NOREPLACE)?;
-            Ok(())
-        }
-        #[cfg(not(target_os = "android"))]
-        fs::hard_link(staged, destination)
-    })
+    publish_private(path, bytes, publish_new_file)
+}
+
+/// Publish a staged file without replacing an existing destination.
+/// The caller may remove the staging path afterward if it still exists.
+pub(crate) fn publish_new_file(staged: &Path, destination: &Path) -> std::io::Result<()> {
+    // Android apps may rename their own files, but SELinux denies hard links.
+    #[cfg(target_os = "android")]
+    {
+        use rustix::fs::{CWD, RenameFlags, renameat_with};
+        renameat_with(CWD, staged, CWD, destination, RenameFlags::NOREPLACE)?;
+        Ok(())
+    }
+    #[cfg(not(target_os = "android"))]
+    fs::hard_link(staged, destination)
 }
 
 fn publish_private(
@@ -1319,6 +1323,35 @@ fn tip_id(meta: &impl ReadableTable<&'static str, &'static [u8]>) -> RunResult<I
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn staged_recovery_preserves_both_files_on_conflict() -> RunResult<()> {
+        let dir = std::env::temp_dir().join(format!(
+            "cairn-publish-{}",
+            hex::encode(crate::wallet::random::<12>()?)
+        ));
+        private_directory(&dir)?;
+        let staged = dir.join("pending");
+        let destination = dir.join("wallet");
+        write_new(&staged, b"staged wallet bytes")?;
+        write_new(&destination, b"existing wallet bytes")?;
+        assert_eq!(
+            publish_new_file(&staged, &destination).unwrap_err().kind(),
+            std::io::ErrorKind::AlreadyExists
+        );
+        assert_eq!(fs::read(&staged)?, b"staged wallet bytes");
+        assert_eq!(fs::read(&destination)?, b"existing wallet bytes");
+
+        fs::remove_file(&destination)?;
+        publish_new_file(&staged, &destination)?;
+        assert_eq!(fs::read(&destination)?, b"staged wallet bytes");
+        if staged.exists() {
+            fs::remove_file(&staged)?;
+        }
+        fs::remove_file(&destination)?;
+        fs::remove_dir(&dir)?;
+        Ok(())
+    }
 
     #[test]
     fn profile_lease_releases_when_another_descriptor_is_still_open() -> RunResult<()> {

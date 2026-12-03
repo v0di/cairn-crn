@@ -1,5 +1,6 @@
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
+    io,
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream},
     sync::{
         Arc, Mutex,
@@ -942,6 +943,24 @@ impl RetryPeer {
     }
 }
 
+fn peer_error_reason(error: &(dyn std::error::Error + 'static)) -> String {
+    if let Some(error) = error.downcast_ref::<io::Error>() {
+        return match error.kind() {
+            io::ErrorKind::ConnectionRefused => "peer-refused",
+            io::ErrorKind::ConnectionReset | io::ErrorKind::ConnectionAborted => "peer-reset",
+            io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock => "peer-timeout",
+            io::ErrorKind::UnexpectedEof | io::ErrorKind::BrokenPipe => "peer-closed",
+            _ => "peer-io",
+        }
+        .to_owned();
+    }
+    let text = error.to_string();
+    match crate::wallet_client::public_error(&text) {
+        "wallet-operation-failed" => "peer-operation-failed".to_owned(),
+        code => code.to_owned(),
+    }
+}
+
 fn spawn_peer(
     engine: Arc<Engine>,
     options: Arc<PeerOptions>,
@@ -962,7 +981,7 @@ fn spawn_peer(
                     Ok(stream) => stream,
                     Err(error) => {
                         if std::env::var_os("CAIRN_LOG_PEER_ERRORS").is_some() {
-                            eprintln!("{}", json!({"event":"peer-dial-failed","reason":crate::wallet_client::public_error(&error.to_string()),"durationMs":started.elapsed().as_millis()}));
+                            eprintln!("{}", json!({"event":"peer-dial-failed","reason":peer_error_reason(error.as_ref()),"durationMs":started.elapsed().as_millis()}));
                         }
                         return;
                     }
@@ -970,11 +989,11 @@ fn spawn_peer(
             };
             let result = session(&engine, &options, address, stream, listen, nonce, outbound);
             if std::env::var_os("CAIRN_LOG_PEER_ERRORS").is_some() {
-                let reason = result.as_ref().err().map(|error| error.to_string());
+                let reason = result.as_ref().err().map(|error| peer_error_reason(error.as_ref()));
                 eprintln!("{}", json!({
                     "event":"peer-session-ended", "outbound":outbound,
                     "durationMs":started.elapsed().as_millis(),
-                    "reason":reason.as_deref().map(crate::wallet_client::public_error).unwrap_or("shutdown")
+                    "reason":reason.as_deref().unwrap_or("shutdown")
                 }));
             }
         })?;
@@ -1566,6 +1585,26 @@ fn session(
 #[cfg(test)]
 mod peer_lifecycle_tests {
     use super::*;
+
+    #[test]
+    fn peer_failure_labels_distinguish_network_errors_and_hide_details() {
+        for (kind, label) in [
+            (io::ErrorKind::ConnectionRefused, "peer-refused"),
+            (io::ErrorKind::ConnectionReset, "peer-reset"),
+            (io::ErrorKind::TimedOut, "peer-timeout"),
+            (io::ErrorKind::BrokenPipe, "peer-closed"),
+            (io::ErrorKind::Other, "peer-io"),
+        ] {
+            assert_eq!(
+                peer_error_reason(&io::Error::new(kind, "operator-specific detail")),
+                label
+            );
+        }
+        let protocol: Box<dyn std::error::Error> = "duplicate-peer".into();
+        assert_eq!(peer_error_reason(protocol.as_ref()), "duplicate-peer");
+        let unknown: Box<dyn std::error::Error> = "Unexpected remote diagnostic".into();
+        assert_eq!(peer_error_reason(unknown.as_ref()), "peer-operation-failed");
+    }
 
     #[test]
     fn preferred_crossed_connection_survives_stale_session_cleanup() -> RunResult<()> {

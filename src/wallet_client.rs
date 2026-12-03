@@ -1361,7 +1361,7 @@ fn remove_authenticated_file(file: &Path, net: Network, snapshot: &[u8]) -> RunR
     };
     if let Err(error) = result {
         // Recover without replacing a new file the user put at the original path.
-        if fs::hard_link(&pending, file).is_err() {
+        if store::publish_new_file(&pending, file).is_err() {
             return Err("wallet-delete-recovery-required".into());
         }
         let _ = fs::remove_file(&pending);

@@ -91,7 +91,7 @@ jobs:
           ./tools/build-android.ps1 -Ndk $ndk
           ./tools/verify-android.ps1 -Ndk $ndk
           $env:CAIRN_ANDROID_LIBS = Join-Path $PWD 'var/android-jni'
-          ./wallet-ui/android/gradlew.bat -p wallet-ui/android --no-daemon assemblePreviewDebug assembleLiveDebug testLiveDebugUnitTest lintLiveRelease bundleLiveRelease
+          ./wallet-ui/android/gradlew.bat -p wallet-ui/android --no-daemon assemblePreviewDebug assembleLiveDebug testLiveDebugUnitTest testPreviewDebugUnitTest lintLiveRelease bundleLiveRelease
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
   ios:
     runs-on: macos-latest

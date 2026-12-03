@@ -132,31 +132,10 @@ impl Worker {
         write_frame(&mut self.input, request).map_err(|_| "mining-gpu-worker".into())
     }
 
-    fn receive(&self, job: &Job, timeout: Duration) -> RunResult<Value> {
-        let deadline = Instant::now() + timeout;
-        loop {
-            if job.stopping() {
-                return Err("mining-stopped".into());
-            }
-            let left = deadline.saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                return Err("mining-gpu-timeout".into());
-            }
-            match self
-                .replies
-                .recv_timeout(left.min(Duration::from_millis(40)))
-            {
-                Ok(value) => return Ok(value),
-                Err(RecvTimeoutError::Timeout) => {}
-                Err(RecvTimeoutError::Disconnected) => return Err("mining-gpu-worker".into()),
-            }
-        }
-    }
-
     pub(super) fn open(selected: Option<&Adapter>, job: &Job) -> RunResult<Self> {
         let mut worker = Self::spawn()?;
         worker.send_request(json!({"open": selected.map(Adapter::encode)}))?;
-        if worker.receive(job, START_LIMIT)? != true {
+        if receive_reply(&worker.replies, job, START_LIMIT)? != true {
             return Err("mining-gpu-unavailable".into());
         }
         Ok(worker)
@@ -169,7 +148,7 @@ impl Worker {
         job: &Job,
     ) -> RunResult<Option<u64>> {
         self.send_request(json!({"header": hex::encode(header.encode()), "count": count}))?;
-        let result = self.receive(job, SCAN_LIMIT)?;
+        let result = receive_reply(&self.replies, job, SCAN_LIMIT)?;
         if let Some(error) = result.get("error") {
             return Err(match error.as_str() {
                 Some("invalid-result") => "mining-gpu-result",
@@ -185,6 +164,24 @@ impl Worker {
     }
 }
 
+fn receive_reply(replies: &Receiver<Value>, job: &Job, timeout: Duration) -> RunResult<Value> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if job.stopping() {
+            return Err("mining-stopped".into());
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err("mining-gpu-timeout".into());
+        }
+        match replies.recv_timeout(left.min(Duration::from_millis(40))) {
+            Ok(value) => return Ok(value),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return Err("mining-gpu-worker".into()),
+        }
+    }
+}
+
 impl Drop for Worker {
     fn drop(&mut self) {
         let _ = self.child.kill();
@@ -196,7 +193,7 @@ impl Drop for Worker {
 pub(in super::super) fn discover() -> RunResult<Vec<Adapter>> {
     let mut worker = Worker::spawn()?;
     worker.send_request(json!({"list":true}))?;
-    let list = worker.receive(&Job::default(), START_LIMIT)?;
+    let list = receive_reply(&worker.replies, &Job::default(), START_LIMIT)?;
     list.as_array()
         .ok_or_else(|| "mining-gpu-worker".into())
         .and_then(|list| {
@@ -275,39 +272,53 @@ mod tests {
 
     #[test]
     fn supervisor_handles_exit_timeout_and_stop() -> RunResult<()> {
-        #[cfg(windows)]
-        fn command(exits: bool) -> Command {
-            let mut command = Command::new("cmd.exe");
-            command.args(["/d", "/c", if exits { "exit 9" } else { "set /p input=" }]);
-            command
-        }
-        #[cfg(not(windows))]
-        fn command(exits: bool) -> Command {
-            let mut command = Command::new("/bin/sh");
-            command.args(["-c", if exits { "exit 9" } else { "read input" }]);
-            command
-        }
         let job = Job::default();
-        let worker = Worker::start(command(true))?;
+        let (send, replies) = mpsc::sync_channel(1);
+        send.send(json!(true))?;
+        assert_eq!(receive_reply(&replies, &job, START_LIMIT)?, true);
         assert_eq!(
-            worker
-                .receive(&job, Duration::from_secs(2))
-                .unwrap_err()
-                .to_string(),
-            "mining-gpu-worker"
-        );
-        let worker = Worker::start(command(false))?;
-        assert_eq!(
-            worker
-                .receive(&job, Duration::from_millis(70))
+            receive_reply(&replies, &job, Duration::from_millis(70))
                 .unwrap_err()
                 .to_string(),
             "mining-gpu-timeout"
         );
+        drop(send);
+        assert_eq!(
+            receive_reply(&replies, &job, START_LIMIT)
+                .unwrap_err()
+                .to_string(),
+            "mining-gpu-worker"
+        );
         job.stop();
         assert_eq!(
-            worker.receive(&job, START_LIMIT).unwrap_err().to_string(),
+            receive_reply(&replies, &job, START_LIMIT)
+                .unwrap_err()
+                .to_string(),
             "mining-stopped"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn child_exit_closes_reply_pipe() -> RunResult<()> {
+        #[cfg(windows)]
+        let command = {
+            let mut command = Command::new("cmd.exe");
+            command.args(["/d", "/c", "exit 9"]);
+            command
+        };
+        #[cfg(not(windows))]
+        let command = {
+            let mut command = Command::new("/bin/sh");
+            command.args(["-c", "exit 9"]);
+            command
+        };
+        let worker = Worker::start(command)?;
+        assert_eq!(
+            receive_reply(&worker.replies, &Job::default(), START_LIMIT)
+                .unwrap_err()
+                .to_string(),
+            "mining-gpu-worker"
         );
         Ok(())
     }
