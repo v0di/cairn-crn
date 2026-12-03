@@ -22,7 +22,7 @@ pub(super) fn sync_label(node: &Value) -> Option<&'static str> {
         "stalled" => Some("Sync stalled"),
         "checking" => Some("Checking chain"),
         "caught-up" => Some("Peers checked"),
-        "offline" => Some("Offline"),
+        "offline" => Some("Chain offline"),
         _ => None,
     }
 }

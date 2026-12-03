@@ -57,7 +57,8 @@ public final class FixtureActivity extends Activity {
             "network".equals(screen)?WalletPane.Screen.NETWORK:WalletPane.Screen.HOME;
         setContentView(pane.build(page));
         pane.setWalletEndpoint(true);
-        JSONObject status=networkStatus(offline);
+        String phase=getIntent().getStringExtra("sync-phase");
+        JSONObject status=networkStatus(offline,phase==null?"downloading":phase);
         pane.updateNetworkHeader(status);
         pane.updateTransfers(status);
         if(locked||"password".equals(screen)){
@@ -73,12 +74,12 @@ public final class FixtureActivity extends Activity {
         }
     }
 
-    private static JSONObject networkStatus(boolean offline){
+    private static JSONObject networkStatus(boolean offline,String phase){
         try{
             return new JSONObject(offline?"{\"state\":\"disconnected\"}":"""
-                {"state":"connected","chain":{"sync":{"phase":"downloading"}},
+                {"state":"connected","chain":{"sync":{"phase":%s}},
                 "traffic":{"downRate":428000,"upRate":18000,"downloaded":2500000,"uploaded":83000}}
-                """);
+                """.formatted(JSONObject.quote(phase)));
         }catch(JSONException error){
             throw new IllegalStateException("Invalid synthetic node status",error);
         }

@@ -360,7 +360,7 @@ final class WalletPane {
         if(state==headerState)return;
         headerState=state;
         int color=switch(state){
-            case CONNECTED,SYNCING->ui.p.green();
+            case CONNECTED,SYNCING,WAITING,STALLED,CHECKING_CHAIN,CHAIN_OFFLINE,BEHIND->ui.p.green();
             case OFFLINE->ui.p.red();
             case NO_NODE->ui.p.quiet();
             default->ui.p.amber();

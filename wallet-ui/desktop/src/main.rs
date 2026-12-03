@@ -807,11 +807,13 @@ impl Wallet {
                     });
                 }
                 let (status, color) = match self.node["state"].as_str() {
-                    Some("connected") => match node_view::sync_label(&self.node) {
-                        Some(label) if label != "Peers checked" => (label, theme.amber),
-                        _ => ("Connected", theme.green),
-                    },
-                    Some("behind") => ("Node behind", theme.amber),
+                    Some("connected") => (
+                        node_view::sync_label(&self.node)
+                            .filter(|label| *label != "Peers checked")
+                            .unwrap_or("Connected"),
+                        theme.green,
+                    ),
+                    Some("behind") => ("Node behind", theme.green),
                     Some("disconnected") => ("Offline", theme.red),
                     _ if self.active_node().is_some() => ("Checking", theme.amber),
                     _ => ("No node", theme.quiet),
