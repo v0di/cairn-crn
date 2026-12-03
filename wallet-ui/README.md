@@ -29,7 +29,7 @@ CLI operators can print the address and fingerprint with `cairn-rust phone info 
 
 Use JDK 21, Android SDK 37 with Build Tools 36.0.0, and the Rust bridge compiled for both supported Android ABIs. Set `CAIRN_ANDROID_LIBS` to the folder containing the ARM64 and x86-64 libraries. The repository's [Android tooling](../tools/build-android.ps1) builds the native library.
 
-The wallet uses its own Gradle 9.9.2 wrapper with a pinned distribution checksum and Android Gradle Plugin 9.5.2. Its advisory-fixed dependency overrides apply to Gradle's build classpath. [Android Gradle Plugin compatibility](https://developer.android.com/build/releases/agp-9-5-0-release-notes)
+The wallet uses its own Gradle 9.9.3 wrapper with a pinned distribution checksum and Android Gradle Plugin 9.5.3. Its advisory-fixed dependency overrides apply to Gradle's build classpath. [Android Gradle Plugin compatibility](https://developer.android.com/build/releases/agp-9-5-0-release-notes) · [Gradle distribution checksum](https://downloads.gradle.org/distributions/gradle-9.9.3-bin.zip.sha256)
 
 On Android 17, pairing with a local node can prompt for local network permission. The Network screen also offers **Allow local network access** for a node whose hostname resolves to a private address. [Android local network permission](https://developer.android.com/privacy-and-security/local-network-permission)
 
