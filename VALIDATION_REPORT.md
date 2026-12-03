@@ -1,5 +1,9 @@
 # Cairn validation
 
+## Current production engineering audit
+
+The [audit index](docs/audit/AUDIT_REPORT.md) links the current test evidence, peer and wallet measurements, arithmetic verification, and distribution status. The 37 million CRN reports below document the prior release and protocol baseline.
+
 ## Exact 37 million CRN candidate
 
 The baseline was `936d09bc17b8e2bba59538acd9571066dd3aeedd`. The Desktop source was clean. The economic study was committed before editing consensus. The original tracked tree included 18 core source files, multiple native client trees, CI and release tooling, protocol and storage documents, and 126 historical evidence files. The impact review covered old amount constants and identity assumptions across those areas. [Study](docs/ISSUANCE_37M.md) · [Reset record](docs/NETWORK_RESET_37M.md) · [Findings](REVIEW.md)

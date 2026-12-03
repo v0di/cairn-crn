@@ -25,6 +25,8 @@ See [Linux CLI setup](LINUX.md) for the x86-64 archive. The CLI package runs dir
 
 See [Validation](VALIDATION_REPORT.md), [Economics](ECONOMICS.md), and the [release checklist](RELEASE_CHECKLIST.md) for platform and public-operation evidence.
 
+The [production engineering audit](docs/audit/AUDIT_REPORT.md) records the latest peer synchronization, wallet refresh, arithmetic, and release checks. `node status` includes a local synchronization phase. Wallets show **Peers checked** when connected peers have replied at the current local tip.
+
 ## Local demo
 
 From PowerShell 7 in the project directory, run the two-node Regtest demo. It mines, relays a payment, restores the receiver’s backup, checks the exact balance, and verifies both chains.

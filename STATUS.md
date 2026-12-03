@@ -1,5 +1,13 @@
 # Rust cutover status
 
+## Production engineering audit
+
+- Local synchronization status is available over the CLI, administrative RPC, and TLS wallet connection. Desktop and Android render it with the existing refresh cadence. iOS implements the same status in source.
+- Peers share bounded block reservations. An unfulfilled request is released for another peer while a responsive connection continues. The archive measurement compares delivered bytes separately from convergence time.
+- Android applies routine status results to visible widgets in place. The shared wallet connection bounds history amounts and rows before they reach client rendering.
+- The final Windows core passed 59 tests. The locally staged Linux executable reproduced across two same-host clean builds and passed the offline recovery and disk-full test. Android updated in place and cold-started twice on a physical Samsung. The audit records the limits of platform and long-running validation.
+- See [the audit index](docs/audit/AUDIT_REPORT.md), [test evidence](docs/audit/TEST_REPORT.md), and [distribution](docs/audit/DISTRIBUTION_REPORT.md) for measured results and remaining qualification checks.
+
 ## 37 million CRN candidate
 
 - Economic comparison and annual issuance series are recorded in [the monetary policy study](docs/ISSUANCE_37M.md). Mainnet and Testnet keep a 300-second target. The schedule begins at 50 CRN and all three networks have fresh genesis, signing and storage domains.

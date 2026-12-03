@@ -1,0 +1,11 @@
+# Security and release boundaries
+
+This audit preserves the current protocol encodings, genesis IDs, Ed25519 verification, encrypted wallets, and exact issuance schedule. Added block reservations affect which peer is asked for an object. Consensus, wallet signing authority, and the inbound frame budget still decide what is accepted. Branch selection remains based on validated cumulative work. The wallet endpoint receives aggregate synchronization status and no administrative authority or peer addresses from this field.
+
+External history replies now receive bounded signed-grain, ID and cursor validation before they reach desktop or mobile rendering. The response does not establish ownership or confirmation independently of the endpoint. Wallet signing still verifies the relevant transaction and input data through the existing workflow.
+
+The 2026-12-03 Linux OSV inventory retained one advisory for `curve25519-dalek` 4.1.3. RustSec limits it to the AVX-512 backend. The Linux release builder explicitly fixes the backend to `serial`; this exact advisory and version are evaluated against that enforced configuration. Other matching advisories still stop packaging. The pinned stable desktop and Android builds also fall outside the 4.x nightly condition. [RustSec RUSTSEC-2026-0620](https://rustsec.org/advisories/RUSTSEC-2026-0620.html)
+
+The 2026-12-03 Maven query checked 177 exact coordinates and returned zero matches, including the active Android runtime configuration. Package checks rely on declared and resolved dependencies and current advisory data. Application-layer safeguards remain in the threat model for remote peer manipulation, invalid data, kernel and GPU driver faults, and compromised wallet endpoints.
+
+Fresh Rust inventories resolved 98 Windows node packages, 241 desktop packages, 112 Android arm64 packages, and 113 Android x86-64 packages. Each returned only the same RustSec advisory. The repository scan checked tracked content for operator paths, common hosted source tokens, cloud access keys and private-key markers. A Git diff history scan checked the key and token patterns across local refs. Neither scan reported a match. The pattern checks do not cover every possible credential encoding.
