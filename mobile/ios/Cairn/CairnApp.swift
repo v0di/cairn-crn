@@ -22,6 +22,24 @@ private struct WalletNotice: Identifiable {
     let tone: WalletTone
 }
 
+private struct ChainStatus: Equatable {
+    let height: Int?
+    let peers: Int?
+    let phase: String
+
+    var label: String {
+        switch phase {
+        case "downloading": return "Syncing"
+        case "waiting-peers": return "Waiting for peers"
+        case "checking": return "Checking chain"
+        case "stalled": return "Sync stalled"
+        case "caught-up": return "Peers checked"
+        case "offline": return "Offline"
+        default: return "Sync unavailable"
+        }
+    }
+}
+
 private enum WalletError: LocalizedError {
     case operation(String)
     var errorDescription: String? {
@@ -134,11 +152,13 @@ private final class WalletModel: ObservableObject {
     @Published var stale = false
     @Published var cachedAt: Date?
     @Published var lastRefresh: Date?
+    @Published var chainStatus: ChainStatus?
     private var bridge: RustWallet?
     private var root: URL?
     private var revision: UInt64 = 0
     private var refreshing = false
     private var olderHistory = false
+    private var lastNodeProbe = -Double.infinity
 
     func show(_ text: String, tone: WalletTone = .error) {
         notice = WalletNotice(text: text, tone: tone)
@@ -153,6 +173,8 @@ private final class WalletModel: ObservableObject {
         hasWallet = false
         address = ""
         endpoint = ""
+        chainStatus = nil
+        lastNodeProbe = -Double.infinity
         balance = [:]
         history = [:]
         stale = false
@@ -236,6 +258,22 @@ private final class WalletModel: ObservableObject {
         }
     }
 
+    func refreshNodeStatus() async {
+        let now = ProcessInfo.processInfo.systemUptime
+        guard !busy, !refreshing, !endpoint.isEmpty, now - lastNodeProbe >= 10, let bridge else { return }
+        lastNodeProbe = now
+        let started = revision
+        refreshing = true
+        defer { refreshing = false }
+        let report = try? await request(bridge, "node-status", fields: [:])
+        guard !Task.isCancelled, started == revision else { return }
+        let chain = report?["chain"] as? [String: Any]
+        let sync = chain?["sync"] as? [String: Any]
+        let phase = report?["state"] as? String == "connected" ? (sync?["phase"] as? String ?? "") : "offline"
+        let next = ChainStatus(height: chain?["height"] as? Int, peers: sync?["peers"] as? Int, phase: phase)
+        if chainStatus != next { chainStatus = next }
+    }
+
     func refreshPayment(_ id: String) async -> [String: Any]? {
         guard !busy, !refreshing, !address.isEmpty, let bridge else { return nil }
         let started = revision
@@ -250,7 +288,12 @@ private final class WalletModel: ObservableObject {
         let nextAddress = wallet["address"] as? String ?? ""
         hasWallet = wallet["hasWallet"] as? Bool == true
         address = nextAddress
-        endpoint = wallet["endpoint"] as? String ?? ""
+        let selectedEndpoint = wallet["endpoint"] as? String ?? ""
+        if endpoint != selectedEndpoint {
+            endpoint = selectedEndpoint
+            chainStatus = nil
+            lastNodeProbe = -Double.infinity
+        }
 
         let cached = nextAddress.isEmpty ? nil : wallet["cachedView"] as? [String: Any]
         balance = cached?["balance"] as? [String: Any] ?? [:]
@@ -675,6 +718,7 @@ private struct WalletView: View {
         .task(id: scenePhase) {
             guard scenePhase == .active else { return }
             while !Task.isCancelled {
+                await wallet.refreshNodeStatus()
                 if tab == .home || tab == .activity { await wallet.refreshVisible(includeHistory: true) }
                 if tab == .send { await refreshPaymentResult() }
                 try? await Task.sleep(for: .seconds(wallet.stale ? 12 : 4))
@@ -892,6 +936,10 @@ private struct WalletView: View {
                 Text(wallet.network.capitalized).font(.subheadline.weight(.semibold))
                 if wallet.endpoint.isEmpty {
                     indicator("No wallet endpoint selected", .warning)
+                } else if let status = wallet.chainStatus {
+                    Button { tab = .network } label: {
+                        indicator(status.label, status.phase == "offline" ? .error : status.phase == "caught-up" ? .good : .warning)
+                    }.buttonStyle(.plain).accessibilityHint("Opens chain synchronization details")
                 } else if wallet.stale {
                     indicator("Offline", .error)
                 } else if wallet.lastRefresh != nil {
@@ -1315,6 +1363,12 @@ private struct WalletView: View {
                 networkPicker
                 Text(wallet.endpoint.isEmpty ? "No wallet endpoint selected" : wallet.endpoint)
                     .foregroundStyle((wallet.endpoint.isEmpty ? WalletTone.warning : .good).color(colorScheme))
+                if let status = wallet.chainStatus {
+                    Text(status.label).font(.subheadline.weight(.semibold))
+                    if let height = status.height { Text("Local height \(height.formatted())") }
+                    if let peers = status.peers { Text("Connected peers \(peers.formatted())") }
+                    if status.phase == "caught-up" { Text("Connected peers offered no further blocks.").font(.footnote) }
+                }
                 action("Connect to wallet endpoint", primary: true) {
                     nodeAddress = ""; nodeFingerprint = ""; nodeError = ""
                     scannedNodeNetwork = ""; scanningNode = false; verifiedTrustChange = false; showEntry = true

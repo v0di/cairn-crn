@@ -12,6 +12,21 @@ pub(super) fn node_type(kind: &str) -> (&'static str, Icon) {
     }
 }
 
+pub(super) fn sync_label(node: &Value) -> Option<&'static str> {
+    if node["state"] != "connected" {
+        return None;
+    }
+    match node["chain"]["sync"]["phase"].as_str()? {
+        "downloading" => Some("Syncing"),
+        "waiting-peers" => Some("Waiting for peers"),
+        "stalled" => Some("Sync stalled"),
+        "checking" => Some("Checking chain"),
+        "caught-up" => Some("Peers checked"),
+        "offline" => Some("Offline"),
+        _ => None,
+    }
+}
+
 #[derive(Default)]
 pub(super) struct NodeFilters {
     network: usize,

@@ -28,8 +28,18 @@ if (!(Test-Path -LiteralPath $lld -PathType Leaf)) { throw 'Rust LLD is unavaila
 
 $proof = Get-Content -LiteralPath $inventoryPath -Raw | ConvertFrom-Json
 $lockHash = (Get-FileHash -LiteralPath (Join-Path $root 'Cargo.lock')).Hash.ToLowerInvariant()
-if (!$proof.auditedAt -or $proof.target -cne $target -or $proof.lockSha256 -cne $lockHash -or $proof.advisories.Count) {
+if (!$proof.auditedAt -or $null -eq $proof.advisories -or $proof.advisoryDatabase -cne 'OSV' -or
+    $proof.target -cne $target -or $proof.lockSha256 -cne $lockHash) {
     throw 'A Linux advisory inventory matching the current lockfile is required'
+}
+$applicable = @($proof.advisories | Where-Object {
+    # The release flags below force the serial backend. RustSec lists that
+    # backend as unaffected for this exact dependency and advisory.
+    $_.id -cne 'RUSTSEC-2026-0620' -or $_.name -cne 'curve25519-dalek' -or $_.version -cne '4.1.3'
+})
+if ($applicable.Count) { throw 'The Linux inventory contains an applicable or unresolved advisory' }
+if ($proof.advisories.Count) {
+    Write-Host 'RUSTSEC-2026-0620 remains recorded. The Linux release explicitly selects the unaffected serial backend.'
 }
 $metadata = (& $Cargo metadata --manifest-path (Join-Path $root 'Cargo.toml') --locked --offline --format-version 1 --filter-platform $target | Out-String)
 if ($LASTEXITCODE -ne 0) { throw 'Cannot resolve the Linux dependency graph' }
@@ -38,6 +48,14 @@ $selected = @($graph.packages | Where-Object source)
 $registryRoots = @($selected | ForEach-Object { Split-Path -Parent (Split-Path -Parent $_.manifest_path) } | Sort-Object -Unique)
 $scratch = Join-Path $root ('var/l-' + [Guid]::NewGuid().ToString('N').Substring(0,8))
 $sourceEntries = @('src','Cargo.toml','Cargo.lock','rust-toolchain.toml')
+$sourceSnapshot = Join-Path $scratch 'source'
+New-Item -ItemType Directory -Path $sourceSnapshot -Force | Out-Null
+foreach ($item in $sourceEntries) {
+    Copy-Item -LiteralPath (Join-Path $root $item) -Destination $sourceSnapshot -Recurse
+}
+if ((Get-FileHash -LiteralPath (Join-Path $sourceSnapshot 'Cargo.lock')).Hash -ine $lockHash) {
+    throw 'The source snapshot does not match the audited lockfile'
+}
 $saved = @{}
 foreach ($variable in @('CARGO_ENCODED_RUSTFLAGS','CARGO_TARGET_DIR','CARGO_INCREMENTAL','SOURCE_DATE_EPOCH')) {
     $saved[$variable] = [Environment]::GetEnvironmentVariable($variable)
@@ -47,10 +65,10 @@ function New-LinuxExecutable([string]$Folder) {
     $checkout = Join-Path $scratch $Folder
     New-Item -ItemType Directory -Path $checkout -Force | Out-Null
     foreach ($item in $sourceEntries) {
-        Copy-Item -LiteralPath (Join-Path $root $item) -Destination $checkout -Recurse
+        Copy-Item -LiteralPath (Join-Path $sourceSnapshot $item) -Destination $checkout -Recurse
     }
     $flags = @('-C','strip=symbols','-C','target-feature=+crt-static','-C','link-self-contained=yes',
-               '-C','linker-flavor=ld.lld','-C',("linker=$lld"))
+               '-C','linker-flavor=ld.lld','-C',("linker=$lld"),'--cfg=curve25519_dalek_backend="serial"')
     foreach ($path in @($checkout) + $registryRoots) {
         $mapped = if ($path -ceq $checkout) { '/cairn' } else { '/registry' }
         foreach ($form in @($path,$path.Replace('\','/')) | Sort-Object -Unique) {

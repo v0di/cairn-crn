@@ -26,13 +26,6 @@ final class SavedNodeCard {
         title.setEllipsize(TextUtils.TruncateAt.END);
         ui.add(identity,title,0);
         var type=ui.row();
-        Ink.Glyph glyph=statusIcon(state);
-        int color=switch(state){
-            case "connected","reachable"->ui.p.green();
-            case "disconnected","unreachable"->ui.p.red();
-            default->ui.p.quiet();
-        };
-        type.addView(ui.icon(glyph,color),new LinearLayout.LayoutParams(ui.dp(12),ui.dp(12)));
         var kind=ui.label("Wallet endpoint",11,ui.p.quiet(),false);
         var kindSize=new LinearLayout.LayoutParams(-2,-2);kindSize.setMarginStart(ui.dp(4));
         type.addView(kind,kindSize);ui.add(identity,type,3);
@@ -41,15 +34,8 @@ final class SavedNodeCard {
         caption.setMaxLines(1);
         caption.setEllipsize(TextUtils.TruncateAt.END);
         ui.add(identity,caption,3);
-        String status=switch(state){
-            case "connected"->"Connected";
-            case "disconnected"->"Offline";
-            case "reachable"->"Last test reached the endpoint";
-            case "unreachable"->"Last test could not reach the endpoint";
-            case "retrying","connecting"->"Checking connection";
-            default->"Not tested";
-        };
-        ui.add(identity,ui.signal(status,color,11),3);
+        var status=ui.signal("",ui.p.quiet(),11);
+        ui.add(identity,status,3);
         ui.expand(header,identity);
         var disclosure=ui.label("",12,ui.p.teal(),true);
         var disclosureSize=new LinearLayout.LayoutParams(-2,-2);
@@ -72,14 +58,43 @@ final class SavedNodeCard {
         ui.add(details,ui.button("Remove node",null,false,remove),6);
         ui.add(card,details,0);
 
-        String accessibleName=name+(active?", selected, ":", ")+status;
         showDetails(details,disclosure,header,expanded);
-        ui.clickable(header,accessibleName,fill,0,()->{
+        ui.clickable(header,name,fill,0,()->{
             boolean open=details.getVisibility()!=View.VISIBLE;
             showDetails(details,disclosure,header,open);
             changed.accept(open);
         });
+        Consumer<String> bind=next->{
+            String label=switch(next){
+                case "connected"->"Connected";
+                case "disconnected"->"Offline";
+                case "reachable"->"Last test reached the endpoint";
+                case "unreachable"->"Last test could not reach the endpoint";
+                case "retrying","connecting"->"Checking connection";
+                default->"Not tested";
+            };
+            var text=(TextView)status.getChildAt(1);
+            if(label.contentEquals(text.getText()))return;
+            int color=switch(next){
+                case "connected","reachable"->ui.p.green();
+                case "disconnected","unreachable"->ui.p.red();
+                default->ui.p.quiet();
+            };
+            if(type.getChildCount()>1)type.removeViewAt(0);
+            type.addView(ui.icon(statusIcon(next),color),0,new LinearLayout.LayoutParams(ui.dp(12),ui.dp(12)));
+            status.getChildAt(0).setBackground(ui.surface(color,10,0));
+            text.setText(label);
+            header.setContentDescription(name+(active?", selected, ":", ")+label);
+        };
+        card.setTag(new StatusBinding(bind));
+        bind.accept(state);
         return card;
+    }
+
+    private record StatusBinding(Consumer<String> update) {}
+
+    static void updateStatus(LinearLayout card,String state){
+        if(card!=null&&card.getTag() instanceof StatusBinding binding)binding.update.accept(state);
     }
 
     static Ink.Glyph statusIcon(String state){

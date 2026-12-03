@@ -1,16 +1,17 @@
 use std::{
     fs,
     io::{BufRead, BufReader, Write},
-    net::{SocketAddr, TcpStream},
+    net::{SocketAddr, TcpListener, TcpStream},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
+    sync::mpsc,
     thread,
     time::{Duration, Instant},
 };
 
 use cairn_rust::{
     RunResult,
-    codec::{Block, Header, Output, encode_block, encode_tx},
+    codec::{Block, HEADER_BYTES, Header, Output, encode_block, encode_tx},
     consensus::{GENESIS_TIME, Network, asert, block_id, merkle, scan, subsidy, tx_id},
     store::{DEFAULT_DISK, Store},
     wallet, wire,
@@ -555,6 +556,105 @@ fn transport_rejects_wrong_authentication_and_malformed_frames() -> RunResult<()
     }
     assert_eq!(wire::decode(b"{\"a\":1}")?["a"], 1);
     node.stop()?;
+    Ok(())
+}
+
+#[test]
+fn slow_block_delivery_keeps_transport_and_recovers_without_reconnect() -> RunResult<()> {
+    let area = Temp::new()?;
+    let net = Network::named("regtest")?;
+    let genesis = net.genesis();
+    let owner = SigningKey::from_bytes(&[29; 32]).verifying_key().to_bytes();
+    let raw = make_block(net, &genesis, GENESIS_TIME + 10, owner, subsidy(1))?;
+    let id = hex::encode(block_id(&Header::decode(&raw[..HEADER_BYTES])?));
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    listener.set_nonblocking(true)?;
+    let port = listener.local_addr()?.port();
+    let (release, delayed) = mpsc::channel();
+    let mut node = Node::start(&area.0.join("slow-block-follower"), &[port], false)?;
+    // This fixture offers a valid block and continues its session while the body is delayed.
+    let fixture = {
+        let id = id.clone();
+        thread::spawn(move || -> RunResult<()> {
+            let (mut socket, _) = wait("follower-dial", || match listener.accept() {
+                Ok(peer) => Ok(Some(peer)),
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => Ok(None),
+                Err(error) => Err(error.into()),
+            })?;
+            wire::configure(&socket)?;
+            let mut budget = wire::Budget::default();
+            wait("follower-greeting", || {
+                wire::read(&mut socket, wire::PEER_MAGIC, 512, &mut budget)
+            })?;
+            wire::write(
+                &mut socket,
+                wire::PEER_MAGIC,
+                &json!({"t":"hello", "network":net.id,
+                "genesis":hex::encode(block_id(&genesis)), "listen":port, "version":1, "nonce":"ab".repeat(16)}),
+            )?;
+            let clock = Instant::now();
+            let mut sent = false;
+            let mut pulse = clock;
+            while clock.elapsed() < Duration::from_secs(65) {
+                match delayed.try_recv() {
+                    Ok(()) => {
+                        wire::write(
+                            &mut socket,
+                            wire::PEER_MAGIC,
+                            &json!({"t":"object","kind":"b","id":id,"data":hex::encode(&raw)}),
+                        )?;
+                        sent = true;
+                    }
+                    Err(mpsc::TryRecvError::Disconnected) => return Ok(()),
+                    Err(mpsc::TryRecvError::Empty) => {}
+                }
+                let frame = wire::read(&mut socket, wire::PEER_MAGIC, wire::LIMIT, &mut budget)?;
+                if frame.as_ref().is_some_and(|frame| frame["t"] == "sync") {
+                    let ids = if sent { Vec::new() } else { vec![&id] };
+                    wire::write(
+                        &mut socket,
+                        wire::PEER_MAGIC,
+                        &json!({"t":"inv","kind":"b","ids":ids}),
+                    )?;
+                }
+                if pulse.elapsed() >= Duration::from_secs(2) {
+                    wire::write(
+                        &mut socket,
+                        wire::PEER_MAGIC,
+                        &json!({"t":"addr","addresses":[]}),
+                    )?;
+                    pulse = Instant::now();
+                }
+            }
+            Err("slow-peer-fixture-deadline".into())
+        })
+    };
+    let result = (|| -> RunResult<()> {
+        wait("downloading", || {
+            let status = node.cli(&["node", "status"], false)?;
+            Ok((status["sync"]["phase"] == "downloading").then_some(()))
+        })?;
+        let stalled = wait("stalled-download", || {
+            let status = node.cli(&["node", "status"], false)?;
+            Ok((status["sync"]["phase"] == "stalled").then_some(status))
+        })?;
+        assert_eq!(stalled["connections"], 1);
+        assert_eq!(stalled["sync"]["pendingBlocks"], 0);
+        release.send(())?;
+        let recovered = wait("recovered-sync", || {
+            let status = node.cli(&["node", "status"], false)?;
+            Ok((status["tip"] == id && status["sync"]["phase"] == "caught-up").then_some(status))
+        })?;
+        assert_eq!(recovered["connections"], 1);
+        assert!(recovered["sync"]["lastProgress"].is_u64());
+        Ok(())
+    })();
+    drop(release);
+    let peer_result = fixture.join().map_err(|_| "slow-peer-fixture-panicked")?;
+    result?;
+    peer_result?;
+    node.stop()?;
+    assert_eq!(node.cli(&["chain", "verify"], false)?["verified"], true);
     Ok(())
 }
 

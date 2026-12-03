@@ -27,7 +27,10 @@ use crate::{
 const RPC_FILE: &str = "rust-rpc.token";
 
 fn response_amount(value: &Value, key: &str) -> RunResult<u64> {
-    let raw = wire::text(value, key)?;
+    response_grains(wire::text(value, key)?)
+}
+
+fn response_grains(raw: &str) -> RunResult<u64> {
     if raw.is_empty()
         || raw.len() > MAX_MONEY.ilog10() as usize + 1
         || (raw.len() > 1 && raw.starts_with('0'))
@@ -40,6 +43,33 @@ fn response_amount(value: &Value, key: &str) -> RunResult<u64> {
         return Err("wallet-response-amount".into());
     }
     Ok(amount)
+}
+
+fn validate_history(value: &Value) -> RunResult<()> {
+    let tip = wire::text(value, "tip")?;
+    hex_array::<32>(tip)?;
+    if let Some(cursor) = value["cursor"].as_str() {
+        hex_array::<6>(cursor)?;
+    } else if !value["cursor"].is_null() {
+        return Err("wallet-history-response".into());
+    }
+    // A response carries at most 50 confirmed and 50 unconfirmed records.
+    let rows = value["entries"]
+        .as_array()
+        .filter(|rows| rows.len() <= 100)
+        .ok_or("wallet-history-response")?;
+    let mut ids = BTreeSet::new();
+    for row in rows {
+        if !ids.insert(hex_array::<32>(wire::text(row, "txid")?)?) {
+            return Err("wallet-history-response".into());
+        }
+        let net = wire::text(row, "net")?;
+        response_grains(net.strip_prefix('-').unwrap_or(net))?;
+        if net == "-0" || (!row["time"].is_null() && !row["time"].is_u64()) {
+            return Err("wallet-history-response".into());
+        }
+    }
+    Ok(())
 }
 
 /// Read the local listener's declared network without contacting it.
@@ -219,10 +249,12 @@ impl Endpoint {
         cursor: Option<&str>,
         tip: Option<&str>,
     ) -> RunResult<Value> {
-        self.call(
+        let history = self.call(
             "history",
             json!({"address":address,"cursor":cursor,"tip":tip}),
-        )
+        )?;
+        validate_history(&history)?;
+        Ok(history)
     }
 
     pub fn balance(&self, address: &str) -> RunResult<Value> {
@@ -276,6 +308,9 @@ impl Endpoint {
                     != Some(spendable)
                 {
                     return Err("wallet-view-breakdown".into());
+                }
+                if include_history {
+                    validate_history(&view["history"])?;
                 }
                 Ok(view)
             }
@@ -869,5 +904,33 @@ pub(crate) fn dispatch(engine: &Engine, method: &str, params: &Value) -> RunResu
             Ok(json!({"raw":hex::encode(engine.template(owner,time)?)}))
         }
         _ => Err("rpc-method".into()),
+    }
+}
+
+#[cfg(test)]
+mod history_response_tests {
+    use super::*;
+
+    #[test]
+    fn history_amounts_and_page_structure_are_bounded() -> RunResult<()> {
+        let mut history = json!({"tip":"11".repeat(32), "cursor":null,
+            "entries":[{"txid":"22".repeat(32),"net":format!("-{MAX_MONEY}"), "time":42}]});
+        validate_history(&history)?;
+        let row = history["entries"][0].clone();
+        for bad in [
+            (MAX_MONEY + 1).to_string(),
+            "-0".into(),
+            "00".into(),
+            "1".repeat(180),
+        ] {
+            history["entries"][0]["net"] = json!(bad);
+            assert!(validate_history(&history).is_err());
+        }
+        history["entries"] = json!([row.clone(), row.clone()]);
+        assert!(validate_history(&history).is_err());
+        history["entries"] = json!([row]);
+        history["cursor"] = json!("ab".repeat(5));
+        assert!(validate_history(&history).is_err());
+        Ok(())
     }
 }

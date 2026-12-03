@@ -129,6 +129,30 @@ impl Wallet {
             self.node_rename_dialog(ctx, t);
         } else if self.node_detail.is_some() {
             self.node_detail_dialog(ctx, t);
+        } else if self.sync_open {
+            let response = style::dialog(ctx, t, "chain-synchronization", 355., |ui| {
+                ui.label(heading("Chain synchronization", 22., t.ink));
+                self.connection_details(ui, t);
+                let phase = super::node_view::sync_label(&self.node);
+                if phase == Some("Peers checked") {
+                    ui.label("Connected peers offered no further blocks.");
+                } else if phase.is_none() {
+                    ui.label("Synchronization information is unavailable.");
+                }
+                if let Some(progress) = self.node["chain"]["sync"]["lastProgress"].as_u64() {
+                    self.data_row(
+                        ui,
+                        t,
+                        "Last chain progress",
+                        &super::model::last_contact(Some(progress)),
+                        false,
+                    );
+                }
+                action(ui, t, "Close", None, false, vec2(92., 36.)).clicked()
+            });
+            if response.inner || response.should_close() {
+                self.sync_open = false;
+            }
         } else if self.traffic_open {
             let response = style::dialog(ctx, t, "transfer-activity", 300., |ui| {
                 ui.label(heading("Transfer activity", 22., t.ink));

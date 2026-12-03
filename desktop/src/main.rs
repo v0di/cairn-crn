@@ -1265,6 +1265,20 @@ impl Cairn {
                 t,
                 "New mining rewards must mature before you can spend them.",
             );
+            if let Some(job) = &self.mining {
+                if job.waiting_for_time() {
+                    theme::caption(ui, t, "Waiting for the next valid block time.");
+                }
+                theme::caption(
+                    ui,
+                    t,
+                    format!(
+                        "{} templates checked · {} unselected solutions",
+                        job.templates(),
+                        job.stale()
+                    ),
+                );
+            }
             ui.add_space(6.0);
             let unit = if self.count == 1 { "block" } else { "blocks" };
             if theme::action(ui, t, &format!("Mine {} {unit}", self.count), true).clicked() {

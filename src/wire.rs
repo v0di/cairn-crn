@@ -32,6 +32,21 @@ impl Default for Budget {
 
 impl Budget {
     pub fn admit(&mut self, size: usize, at: Instant) -> bool {
+        self.admit_with_reserve(size, at, 0, 0)
+    }
+
+    pub(crate) fn admit_bulk(&mut self, size: usize, at: Instant) -> bool {
+        // Keep room for locator, inventory, and discovery frames during body transfers.
+        self.admit_with_reserve(size, at, 16, 16 * 1024)
+    }
+
+    fn admit_with_reserve(
+        &mut self,
+        size: usize,
+        at: Instant,
+        frames: usize,
+        bytes: usize,
+    ) -> bool {
         while self
             .events
             .front()
@@ -41,7 +56,9 @@ impl Budget {
                 self.bytes -= size;
             }
         }
-        if self.events.len() >= MAX_FRAMES || self.bytes.saturating_add(size) > MAX_BYTES {
+        if self.events.len() >= MAX_FRAMES - frames
+            || self.bytes.saturating_add(size) > MAX_BYTES - bytes
+        {
             return false;
         }
         self.bytes += size;
@@ -269,4 +286,21 @@ mod socket_tests {
         assert!(start.elapsed() >= Duration::from_millis(100));
         Ok(())
     }
+}
+#[test]
+fn bulk_limit_leaves_control_capacity_without_increasing_ingress_allowance() {
+    let at = Instant::now();
+    let mut rate = Budget::default();
+    for _ in 0..(MAX_FRAMES - 16) {
+        assert!(rate.admit_bulk(1, at));
+    }
+    assert!(!rate.admit_bulk(1, at));
+    for _ in 0..16 {
+        assert!(rate.admit(1, at));
+    }
+    assert!(!rate.admit(1, at));
+    assert!(rate.admit_bulk(MAX_BYTES - 16 * 1024, at + WINDOW));
+    assert!(!rate.admit_bulk(1, at + WINDOW));
+    assert!(rate.admit(16 * 1024, at + WINDOW));
+    assert!(!rate.admit(1, at + WINDOW));
 }

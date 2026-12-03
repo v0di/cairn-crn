@@ -1,9 +1,9 @@
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     thread::{self, JoinHandle},
     time::{Duration, Instant},
@@ -19,7 +19,7 @@ use crate::{
     consensus::{Network, asert, block_id, merkle, subsidy, tx_id},
     fees::{self, FeeRate},
     hex_array, now,
-    store::{Admission, Store},
+    store::{Admission, BLOCKS_PER_LOCATOR, Store},
     traffic::{Metered, Traffic},
     wallet::{DUST, random},
     wire::{self, Budget, PEER_MAGIC},
@@ -31,6 +31,9 @@ const MAX_PEERS: usize = 16;
 const MAX_OUTBOUND: usize = 8;
 const INBOUND_RETRY: Duration = Duration::from_secs(6);
 const SYNC_INTERVAL: Duration = Duration::from_secs(3);
+const BLOCK_PROGRESS_TIMEOUT: Duration = Duration::from_secs(25);
+const STALL_COOLDOWN: Duration = Duration::from_secs(9);
+const RESPONSE_QUEUE: usize = 64;
 
 fn record_timing(stage: &str, started: Instant) {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -374,6 +377,7 @@ pub struct Engine {
     fee_history: Mutex<Option<(Id, Vec<u64>)>>,
     connected: Mutex<BTreeMap<SocketAddr, PeerSession>>,
     peer_sequence: std::sync::atomic::AtomicU64,
+    last_sync_progress: AtomicU64,
     updates: crate::wallet_updates::Updates,
     discovery: Mutex<()>,
     pub stop: AtomicBool,
@@ -390,6 +394,7 @@ impl Engine {
             fee_history: Mutex::default(),
             connected: Mutex::default(),
             peer_sequence: std::sync::atomic::AtomicU64::new(0),
+            last_sync_progress: AtomicU64::new(0),
             updates: Default::default(),
             discovery: Mutex::default(),
             stop: AtomicBool::new(false),
@@ -529,8 +534,43 @@ impl Engine {
         let mut status = self.store.status()?;
         status["mempool"] = json!(pool.entries.len());
         status["mempoolBytes"] = json!(pool.bytes);
-        status["connections"] = json!(self.connected.lock().map_err(|_| "node-state")?.len());
+        let tip = hex_array(wire::text(&status, "tip")?)?;
+        let sync = self.sync_status(tip)?;
+        status["connections"] = sync["peers"].clone();
+        status["sync"] = sync;
         Ok(status)
+    }
+
+    pub(crate) fn sync_status(&self, tip: Id) -> RunResult<Value> {
+        let peers = self.connected.lock().map_err(|_| "node-state")?;
+        let pending: usize = peers.values().map(|peer| peer.sync.requested.len()).sum();
+        let stalled = peers.values().filter(|peer| peer.sync.stalled).count();
+        let ready = peers
+            .values()
+            .filter(|peer| {
+                peer.sync
+                    .answer
+                    .is_some_and(|(id, at)| id == tip && at.elapsed() <= 3 * SYNC_INTERVAL)
+            })
+            .count();
+        let phase = if !self.running() {
+            "offline"
+        } else if peers.is_empty() {
+            "waiting-peers"
+        } else if pending > 0 {
+            "downloading"
+        } else if stalled > 0 {
+            "stalled"
+        } else if ready == peers.len() {
+            "caught-up"
+        } else {
+            "checking"
+        };
+        let progress = self.last_sync_progress.load(Ordering::Relaxed);
+        Ok(
+            json!({"phase":phase, "peers":peers.len(), "respondingAtTip":ready,
+            "pendingBlocks":pending, "lastProgress":(progress != 0).then_some(progress)}),
+        )
     }
 
     pub fn fee_estimates(&self) -> RunResult<Value> {
@@ -781,6 +821,14 @@ struct PeerSession {
     nonce: [u8; 16],
     outbound: bool,
     stream: TcpStream,
+    sync: PeerSync,
+}
+
+#[derive(Default)]
+struct PeerSync {
+    requested: BTreeSet<Id>,
+    answer: Option<(Id, Instant)>,
+    stalled: bool,
 }
 
 struct PeerRegistration<'a> {
@@ -802,6 +850,47 @@ impl Drop for PeerRegistration<'_> {
 }
 
 impl Engine {
+    fn active_peer(
+        &self,
+        address: SocketAddr,
+        session: u64,
+        update: impl FnOnce(&mut PeerSync),
+    ) -> RunResult<()> {
+        let mut sessions = self.connected.lock().map_err(|_| "node-state")?;
+        if let Some(active) = sessions.get_mut(&address).filter(|peer| peer.id == session) {
+            update(&mut active.sync);
+        }
+        Ok(())
+    }
+
+    fn reserve_blocks(
+        &self,
+        address: SocketAddr,
+        session: u64,
+        candidates: &[Id],
+    ) -> RunResult<BTreeSet<Id>> {
+        let mut sessions = self.connected.lock().map_err(|_| "node-state")?;
+        let reserved = candidates
+            .iter()
+            .copied()
+            .take_while(|id| {
+                !sessions
+                    .values()
+                    .any(|peer| peer.id != session && peer.sync.requested.contains(id))
+            })
+            .collect::<BTreeSet<_>>();
+        // Preserve locator order when forming the wire request. The set is for ownership only.
+        if let Some(peer) = sessions.get_mut(&address).filter(|peer| peer.id == session) {
+            peer.sync.requested.clone_from(&reserved);
+            peer.sync.answer = None;
+            if !reserved.is_empty() {
+                peer.sync.stalled = false;
+            }
+            return Ok(reserved);
+        }
+        Ok(BTreeSet::new())
+    }
+
     fn register_peer(
         &self,
         address: SocketAddr,
@@ -1037,9 +1126,15 @@ struct Peer<'a> {
     ingress: Budget,
     egress: Budget,
     cursor: Option<Id>,
-    blocks: BTreeMap<Id, Instant>,
+    registration: Option<(SocketAddr, u64)>,
+    query: Option<(Id, Instant)>,
+    blocks: BTreeSet<Id>,
+    last_block_response: Instant,
+    late_blocks: VecDeque<Id>,
     block_retry: Instant,
     txs: BTreeMap<Id, Instant>,
+    responses: VecDeque<(bool, Id)>,
+    sending: Option<Vec<u8>>,
 }
 
 impl Peer<'_> {
@@ -1056,17 +1151,79 @@ impl Peer<'_> {
     }
 
     fn sync(&mut self) -> RunResult<()> {
-        if Instant::now() < self.block_retry {
+        if Instant::now() < self.block_retry
+            || self
+                .query
+                .is_some_and(|(_, at)| at.elapsed() < 2 * SYNC_INTERVAL)
+        {
             return Ok(());
         }
-        let locator = self
-            .engine
-            .store
-            .locator(self.cursor)?
-            .into_iter()
-            .map(hex::encode)
-            .collect::<Vec<_>>();
-        self.send(json!({"t":"sync", "locator": locator}))
+        let locator = self.engine.store.locator(self.cursor)?;
+        let anchor = *locator.first().ok_or("empty-local-locator")?;
+        let encoded = locator.into_iter().map(hex::encode).collect::<Vec<_>>();
+        self.send(json!({"t":"sync", "locator": encoded}))?;
+        self.query = Some((anchor, Instant::now()));
+        Ok(())
+    }
+
+    fn release_stalled_download(&mut self) -> RunResult<()> {
+        if !self.blocks.is_empty() && self.last_block_response.elapsed() >= BLOCK_PROGRESS_TIMEOUT {
+            let stalled = self.blocks.len();
+            self.late_blocks.retain(|id| !self.blocks.contains(id));
+            self.late_blocks.extend(std::mem::take(&mut self.blocks));
+            while self.late_blocks.len() > 2 * BLOCKS_PER_LOCATOR {
+                self.late_blocks.pop_front();
+            }
+            self.block_retry = Instant::now() + STALL_COOLDOWN;
+            if let Some((address, session)) = self.registration {
+                self.engine.active_peer(address, session, |sync| {
+                    sync.requested.clear();
+                    sync.answer = None;
+                    sync.stalled = true;
+                })?;
+            }
+            if std::env::var_os("CAIRN_LOG_PEER_ERRORS").is_some() {
+                eprintln!(
+                    "{}",
+                    json!({"event":"peer-sync-stalled", "reason":"block-no-progress", "pendingBlocks":stalled})
+                );
+            }
+        }
+        Ok(())
+    }
+
+    fn flush_responses(&mut self) -> RunResult<()> {
+        for _ in 0..BLOCKS_PER_LOCATOR {
+            if self.sending.is_none() {
+                let Some((block, id)) = self.responses.pop_front() else {
+                    break;
+                };
+                let raw = if block {
+                    self.engine.store.body(&id)?
+                } else {
+                    self.engine
+                        .pool()?
+                        .entries
+                        .get(&id)
+                        .map(|entry| entry.raw.clone())
+                };
+                let Some(raw) = raw else {
+                    continue;
+                };
+                let kind = if block { "b" } else { "t" };
+                self.sending = Some(serde_json::to_vec(&json!({"t":"object", "kind":kind,
+                    "id":hex::encode(id), "data":hex::encode(raw)}))?);
+            }
+            let Some(bytes) = self.sending.as_ref() else {
+                break;
+            };
+            if !self.egress.admit_bulk(bytes.len(), Instant::now()) {
+                break;
+            }
+            wire::write_encoded(&mut self.stream, PEER_MAGIC, bytes)?;
+            self.sending = None;
+        }
+        Ok(())
     }
 
     fn message(&mut self, msg: Value) -> RunResult<()> {
@@ -1107,20 +1264,12 @@ impl Peer<'_> {
                 if !matches!(kind, "b" | "t") {
                     return Err("object-kind".into());
                 }
-                for id in wire::hashes(&msg["ids"], 32)? {
-                    let raw = if kind == "b" {
-                        self.engine.store.body(&id)?
-                    } else {
-                        self.engine
-                            .pool()?
-                            .entries
-                            .get(&id)
-                            .map(|entry| entry.raw.clone())
-                    };
-                    if let Some(raw) = raw {
-                        self.send(json!({"t":"object", "kind":kind, "id":hex::encode(id), "data":hex::encode(raw)}))?;
-                    }
+                let ids = wire::hashes(&msg["ids"], 32)?;
+                if self.responses.len() + ids.len() > RESPONSE_QUEUE {
+                    return Err("response-backlog".into());
                 }
+                self.responses
+                    .extend(ids.into_iter().map(|id| (kind == "b", id)));
                 Ok(())
             }
             "inv" => self.inventory(msg),
@@ -1136,21 +1285,52 @@ impl Peer<'_> {
         let mut request = Vec::new();
         match kind {
             "b" if self.blocks.is_empty() && Instant::now() >= self.block_retry => {
+                let query = self.query.take();
+                let registration = self.registration.ok_or("peer-not-registered")?;
+                let mut unknown = Vec::new();
                 for id in &ids {
                     if !self.engine.store.contains(id)? {
-                        self.blocks.insert(*id, Instant::now());
-                        request.push(hex::encode(id));
-                        if request.len() == 4 {
+                        unknown.push(*id);
+                        if unknown.len() == BLOCKS_PER_LOCATOR {
                             break;
                         }
                     }
                 }
-                if request.is_empty()
+                if unknown.is_empty() && ids.is_empty() {
+                    if let Some((anchor, _)) = query {
+                        let mut settled = true;
+                        for late in &self.late_blocks {
+                            if !self.engine.store.contains(late)? {
+                                settled = false;
+                                break;
+                            }
+                        }
+                        self.engine
+                            .active_peer(registration.0, registration.1, |sync| {
+                                if settled {
+                                    sync.stalled = false;
+                                    sync.answer = Some((anchor, Instant::now()));
+                                }
+                            })?;
+                    }
+                } else if unknown.is_empty()
                     && let Some(&last) = ids.last()
                     && self.cursor != Some(last)
                 {
                     self.cursor = Some(last);
                     return self.sync();
+                }
+                if !unknown.is_empty() {
+                    self.blocks =
+                        self.engine
+                            .reserve_blocks(registration.0, registration.1, &unknown)?;
+                    self.last_block_response = Instant::now();
+                    request.extend(
+                        unknown
+                            .into_iter()
+                            .filter(|id| self.blocks.contains(id))
+                            .map(hex::encode),
+                    );
                 }
             }
             "b" => {}
@@ -1182,14 +1362,21 @@ impl Peer<'_> {
         let kind = wire::text(&msg, "kind")?;
         let id = hex_array(wire::text(&msg, "id")?)?;
         match kind {
-            "b" if self.blocks.remove(&id).is_some() => {
+            "b" if self.blocks.contains(&id) || self.late_blocks.contains(&id) => {
                 let raw = wire::from_hex(&msg, "data", MAX_BLOCK)?;
                 let header = Header::decode(raw.get(..HEADER_BYTES).ok_or("block-header")?)?;
                 if block_id(&header) != id {
                     return Err("object-id".into());
                 }
                 match self.engine.submit_block(&raw) {
-                    Ok(_) => self.cursor = Some(id),
+                    Ok(admission) => {
+                        self.cursor = Some(id);
+                        if admission.selected {
+                            self.engine
+                                .last_sync_progress
+                                .store(now(), Ordering::Relaxed);
+                        }
+                    }
                     Err(error)
                         if matches!(
                             error.to_string().as_str(),
@@ -1201,6 +1388,15 @@ impl Peer<'_> {
                     }
                     Err(error) => return Err(error),
                 }
+                if self.blocks.remove(&id) {
+                    self.last_block_response = Instant::now();
+                    if let Some((address, session)) = self.registration {
+                        self.engine.active_peer(address, session, |sync| {
+                            sync.requested.remove(&id);
+                        })?;
+                    }
+                }
+                self.late_blocks.retain(|old| *old != id);
                 if self.blocks.is_empty() {
                     self.sync()?;
                 }
@@ -1235,9 +1431,15 @@ fn session(
         ingress: Budget::default(),
         egress: Budget::default(),
         cursor: None,
-        blocks: BTreeMap::new(),
+        registration: None,
+        query: None,
+        blocks: BTreeSet::new(),
+        last_block_response: Instant::now(),
+        late_blocks: VecDeque::new(),
         block_retry: Instant::now(),
         txs: BTreeMap::new(),
+        responses: VecDeque::new(),
+        sending: None,
     };
     let Network { id, .. } = engine.store.net;
     let genesis = hex::encode(block_id(&engine.store.net.genesis()));
@@ -1281,8 +1483,10 @@ fn session(
             nonce: remote_nonce,
             outbound,
             stream: peer.stream.0.try_clone()?,
+            sync: PeerSync::default(),
         },
     )?;
+    peer.registration = Some((address, registration.id));
     if std::env::var_os("CAIRN_LOG_PEER_ERRORS").is_some() {
         eprintln!(
             "{}",
@@ -1305,13 +1509,8 @@ fn session(
         if last.elapsed() > Duration::from_secs(30) {
             return Err("peer-idle".into());
         }
-        if peer
-            .blocks
-            .values()
-            .any(|t| t.elapsed() > Duration::from_secs(45))
-        {
-            return Err("block-timeout".into());
-        }
+        peer.release_stalled_download()?;
+        peer.flush_responses()?;
         peer.txs
             .retain(|_, t| t.elapsed() <= Duration::from_secs(15));
         let fresh = engine.updates.recent_transactions(announced)?;
@@ -1387,6 +1586,7 @@ mod peer_lifecycle_tests {
             nonce,
             outbound,
             stream,
+            sync: PeerSync::default(),
         };
         let weak = engine.register_peer(address, [0; 16], peer(incoming, false, [1; 16]))?;
         let strong = engine.register_peer(address, [0; 16], peer(outgoing, true, [1; 16]))?;
@@ -1399,8 +1599,68 @@ mod peer_lifecycle_tests {
                 .register_peer(address, [0; 16], peer(different, true, [2; 16]))
                 .is_err()
         );
+        let (tip, _) = engine.store.tip()?;
+        let other_address = SocketAddr::from((Ipv4Addr::LOCALHOST, 1));
+        let other_stream = TcpStream::connect(address)?;
+        let (_, _) = listener.accept()?;
+        let other =
+            engine.register_peer(other_address, [0; 16], peer(other_stream, true, [3; 16]))?;
+        let first = [11; 32];
+        let second = [22; 32];
+        assert_eq!(engine.sync_status(tip)?["phase"], "checking");
+        assert_eq!(
+            engine.reserve_blocks(address, strong.id, &[first, second])?,
+            BTreeSet::from([first, second])
+        );
+        assert!(
+            engine
+                .reserve_blocks(other_address, other.id, &[first, second])?
+                .is_empty()
+        );
+        assert_eq!(engine.sync_status(tip)?["pendingBlocks"], 2);
+
+        let waiting_stream = TcpStream::connect(address)?;
+        let (_, _) = listener.accept()?;
+        let options = PeerOptions {
+            seeds: Vec::new(),
+            allow_local: true,
+            connect_only: false,
+        };
+        let mut stalled = Peer {
+            engine: &engine,
+            options: &options,
+            stream: Metered(waiting_stream, &engine.peer_traffic),
+            ingress: Budget::default(),
+            egress: Budget::default(),
+            cursor: None,
+            registration: Some((address, strong.id)),
+            query: None,
+            blocks: BTreeSet::from([first, second]),
+            last_block_response: Instant::now(),
+            late_blocks: VecDeque::new(),
+            block_retry: Instant::now(),
+            txs: BTreeMap::new(),
+            responses: VecDeque::new(),
+            sending: None,
+        };
+        stalled.release_stalled_download()?;
+        assert_eq!(engine.sync_status(tip)?["phase"], "downloading");
+        stalled.last_block_response -= BLOCK_PROGRESS_TIMEOUT;
+        stalled.release_stalled_download()?;
+        assert_eq!(engine.sync_status(tip)?["phase"], "stalled");
+        assert_eq!(stalled.late_blocks.len(), 2);
+        assert_eq!(
+            engine
+                .reserve_blocks(other_address, other.id, &[first, second])?
+                .len(),
+            2
+        );
+        assert_eq!(engine.sync_status(tip)?["phase"], "downloading");
+        drop(stalled);
+        drop(other);
         drop(strong);
         assert!(engine.peers()?["connected"].as_array().unwrap().is_empty());
+        assert_eq!(engine.sync_status(tip)?["phase"], "waiting-peers");
         drop(engine);
         std::fs::remove_dir_all(path)?;
         Ok(())

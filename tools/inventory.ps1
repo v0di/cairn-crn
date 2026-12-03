@@ -3,9 +3,11 @@ param(
     [string]$Manifest = 'Cargo.toml',
     [string]$Target = '',
     [string]$Output = 'evidence/dependencies.json',
-    [switch]$Audit
+    [switch]$Audit,
+    [switch]$RecordAdvisories
 )
 $ErrorActionPreference = 'Stop'
+if ($RecordAdvisories -and !$Audit) { throw 'Recording advisories requires an OSV audit' }
 $arguments = @('metadata','--manifest-path',$Manifest,'--locked','--offline','--format-version','1')
 if ($Target) { $arguments += @('--filter-platform',$Target) }
 $metadata = (& $Cargo @arguments | Out-String)
@@ -51,4 +53,4 @@ if ($parent) { New-Item -ItemType Directory -Force -Path $parent | Out-Null }
 ConvertTo-Json -InputObject $record -Depth 8 | Set-Content -Encoding utf8 $Output
 [ordered]@{packages=$packages.Count; advisoryMatches=$advisories.Count; output=$Output} |
     ConvertTo-Json -Compress
-if ($advisories.Count -gt 0) { throw 'Unresolved Rust advisory results are recorded in the inventory' }
+if ($advisories.Count -gt 0 -and !$RecordAdvisories) { throw 'Unresolved Rust advisory results are recorded in the inventory' }

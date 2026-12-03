@@ -26,6 +26,7 @@ final class Controls {
     private final WalletActivity owner;
     private final Set<String> expandedNodes=new HashSet<>();
     private final HashMap<String,String> testedNodes=new HashMap<>();
+    private LinearLayout selectedNodeCard;
     private int networkFilter,typeFilter,statusFilter;
     private static final List<String> NODE_NETWORKS=List.of("All networks","Mainnet","Testnet","Regtest");
     private static final List<String> NODE_TYPES=List.of("All types","Wallet endpoints");
@@ -206,11 +207,9 @@ final class Controls {
     }
 
     private void network(Ink ui,WalletPane pane,LinearLayout body){
+        selectedNodeCard=null;
         ui.add(body,ui.sectionTitle("Network",22),0);
         var summary=pane.connection(false);
-        String state=owner.node.optString("state");
-        String issue=owner.node.optString("problem");
-        if(state.equals("disconnected")&&!issue.isEmpty())description(ui,summary,WalletActivity.message(issue));
         if(owner.needsLocalNetworkPermission()){
             button(ui,summary,"Allow local network access",NETWORK,false,()->owner.allowLocalNetwork(()->owner.requestStatus(true)));
         }
@@ -259,6 +258,7 @@ final class Controls {
                         else expandedNodes.remove(key);
                     },()->owner.nodeAction("test-node",row),()->owner.nodeAction("use-node",row),
                     ()->owner.rename(row,false),()->owner.nodeAction("remove-node",row));
+                if(row.optBoolean("active"))selectedNodeCard=card;
                 ui.add(body,card,6);
             }
             if(visible.size()==(selected==null?0:1)&&(networkFilter!=0||typeFilter!=0||statusFilter!=0))
@@ -269,6 +269,10 @@ final class Controls {
         var panel=box(ui,body,"Add a node");
         button(ui,panel,"Connect to wallet endpoint",LIGHTNING,true,owner::showNodeForm);
     }
+
+    void updateNodeStatus(String state){SavedNodeCard.updateStatus(selectedNodeCard,state);}
+
+    void clearNodeStatusView(){selectedNodeCard=null;}
 
     static boolean matchesNode(String network,String kind,String state,int networkFilter,int typeFilter,int statusFilter){
         return (networkFilter==0||network.equals(switch(networkFilter){case 1->"mainnet";case 2->"testnet";default->"regtest";}))

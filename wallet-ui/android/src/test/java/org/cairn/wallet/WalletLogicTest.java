@@ -28,6 +28,16 @@ public final class WalletLogicTest {
         assertEquals("−0.00000001",WalletPane.money("-1"));
         assertEquals("425,073.18649275",WalletPane.money("42507318649275"));
         assertEquals("37,000,000.00",WalletPane.money("3700000000000000"));
+        assertEquals("−37,000,000.00",WalletPane.money("-3700000000000000"));
+        assertEquals("—",WalletPane.money("9".repeat(1000)));
+    }
+
+    @Test public void syncLabelsDistinguishProgressAndUnknownEvidence(){
+        assertEquals("Waiting for peers",WalletPane.syncLabel("waiting-peers"));
+        assertEquals("Syncing",WalletPane.syncLabel("downloading"));
+        assertEquals("Sync stalled",WalletPane.syncLabel("stalled"));
+        assertEquals("Peers checked",WalletPane.syncLabel("caught-up"));
+        assertEquals("Sync unavailable",WalletPane.syncLabel(""));
     }
 
     @Test public void lockedAndEmptyWalletsAllowNavigationWithoutDisclosingWalletData() {

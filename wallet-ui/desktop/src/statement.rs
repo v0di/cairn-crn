@@ -41,6 +41,10 @@ impl Wallet {
                 }
             } else if self.showing_snapshot || self.node["state"] != "connected" {
                 format!("Cached balance · {}", model::last_contact(self.contact))
+            } else if let Some(phase) =
+                node_view::sync_label(&self.node).filter(|phase| *phase != "Peers checked")
+            {
+                format!("Local chain balance · {phase}")
             } else {
                 format!("Updated {}", model::last_contact(self.contact))
             };

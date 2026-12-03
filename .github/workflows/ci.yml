@@ -34,7 +34,7 @@ jobs:
       - run: cargo +1.100.0 fetch --locked --target x86_64-unknown-linux-musl
       - shell: pwsh
         run: |
-          ./tools/inventory.ps1 -Target x86_64-unknown-linux-musl -Audit -Output evidence/m27-linux-dependencies.json
+          ./tools/inventory.ps1 -Target x86_64-unknown-linux-musl -Audit -RecordAdvisories -Output evidence/m27-linux-dependencies.json
           ./tools/package-linux.ps1
       - shell: bash
         run: |

@@ -141,6 +141,7 @@ struct Wallet {
     saved_nodes: Value,
     node_filters: node_view::NodeFilters,
     traffic_open: bool,
+    sync_open: bool,
     node_page: usize,
     node_detail: Option<Value>,
     node_rename: Option<routes::NodeRename>,
@@ -235,6 +236,7 @@ impl Wallet {
             saved_nodes: Value::Null,
             node_filters: node_view::NodeFilters::default(),
             traffic_open: false,
+            sync_open: false,
             node_page: 0,
             node_detail: None,
             node_rename: None,
@@ -805,7 +807,10 @@ impl Wallet {
                     });
                 }
                 let (status, color) = match self.node["state"].as_str() {
-                    Some("connected") => ("Connected", theme.green),
+                    Some("connected") => match node_view::sync_label(&self.node) {
+                        Some(label) if label != "Peers checked" => (label, theme.amber),
+                        _ => ("Connected", theme.green),
+                    },
                     Some("behind") => ("Node behind", theme.amber),
                     Some("disconnected") => ("Offline", theme.red),
                     _ if self.active_node().is_some() => ("Checking", theme.amber),
@@ -826,11 +831,11 @@ impl Wallet {
                             .unwrap_or("unknown")
                     }
                 });
-                let (bounds, info) = ui.allocate_exact_size(vec2(109., 46.), egui::Sense::hover());
+                let (bounds, info) = ui.allocate_exact_size(vec2(109., 46.), egui::Sense::click());
                 let network = network_name(&self.network);
                 info.widget_info(|| {
                     egui::WidgetInfo::labeled(
-                        egui::Role::Label,
+                        egui::Role::Button,
                         true,
                         kind.map_or_else(
                             || format!("{network}, {status}"),
@@ -840,6 +845,19 @@ impl Wallet {
                         ),
                     )
                 });
+                if info.hovered() || info.has_focus() {
+                    ui.painter().rect_filled(
+                        bounds,
+                        style::CONTROL_RADIUS,
+                        theme.hover_fill(theme.fill),
+                    );
+                }
+                if info
+                    .on_hover_text("Chain synchronization details")
+                    .clicked()
+                {
+                    self.sync_open = true;
+                }
                 let left = bounds.left() + 4.;
                 let indicator = left + 6.;
                 let label_left = left + 16.;
@@ -1037,8 +1055,20 @@ impl Wallet {
         );
         {
             let chain = &self.node["chain"];
-            if let Some(peers) = chain["connections"].as_u64() {
+            if let Some(peers) = chain["sync"]["peers"]
+                .as_u64()
+                .or_else(|| chain["connections"].as_u64())
+            {
                 self.data_row(ui, theme, "Connected peers", &peers.to_string(), true);
+            }
+            if let Some(phase) = node_view::sync_label(&self.node) {
+                self.data_row(ui, theme, "Synchronization", phase, false);
+                if let Some(blocks) = chain["sync"]["pendingBlocks"]
+                    .as_u64()
+                    .filter(|count| *count != 0)
+                {
+                    self.data_row(ui, theme, "Blocks requested", &blocks.to_string(), true);
+                }
             }
             if let Some(bytes) = chain["bytes"].as_u64() {
                 self.data_row(

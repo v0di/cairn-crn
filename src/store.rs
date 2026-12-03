@@ -36,6 +36,7 @@ const COIN_BYTES: usize = 45;
 const ENTRY_BYTES: usize = HEADER_BYTES + 36 + 64;
 pub const MAX_GRAPH: u64 = 2_000_000;
 pub const DEFAULT_DISK: u64 = 8 * 1024 * 1024 * 1024;
+pub(crate) const BLOCKS_PER_LOCATOR: usize = 16;
 
 pub struct Store {
     db: Database,
@@ -1012,7 +1013,7 @@ impl Store {
                 let mut result = Vec::new();
                 for item in active
                     .range((record.header.height.saturating_add(1))..)?
-                    .take(16)
+                    .take(BLOCKS_PER_LOCATOR)
                 {
                     let (_, key) = item?;
                     if bodies.get(key.value())?.is_none() {

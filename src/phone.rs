@@ -420,7 +420,10 @@ fn cross_device_request(engine: &Engine, net: Network, request: &Value) -> RunRe
         "status" => {
             wire::fields(params, &[])?;
             let (id, header) = engine.store.tip()?;
-            Ok(json!({"network":net.name(),"tip":hex::encode(id),"height":header.height}))
+            Ok(
+                json!({"network":net.name(),"tip":hex::encode(id),"height":header.height,
+                "sync":engine.sync_status(id)?}),
+            )
         }
         "utxos" | "wallet-view" | "wallet-change" | "history" | "transaction" | "submit-tx"
         | "fee-estimates" => rpc::dispatch(engine, method, params),
