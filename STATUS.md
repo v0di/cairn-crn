@@ -1,5 +1,11 @@
 # Rust cutover status
 
+## December 3 engineering review
+
+- The review corrected Android staged wallet recovery, peer error classification, a flaky GPU-supervisor test and missing Android preview-suite CI coverage.
+- Proof of work, the 37 million CRN issuance schedule, the five-minute target, genesis identities and wallet formats carry forward.
+- See the [engineering report](docs/audit/COMPREHENSIVE_ENGINEERING_2026-12-03.md) for the baseline, harness corrections, workload measurements, release checks and the scope of validation.
+
 ## Production engineering audit
 
 - Local synchronization status is available over the CLI, administrative RPC, and TLS wallet connection. Desktop and Android render it with the existing refresh cadence. iOS implements the same status in source.

@@ -1,6 +1,6 @@
-# CAIRN Wallet 0.5.0 candidate
+# Cairn Wallet 0.5.0 compatibility workspace
 
-This is the new desktop and mobile presentation. Each platform has its own native view tree. Wallet files, signing, amount validation, node authentication, and the ledger remain in the shared Rust core. The current install and launch defaults remain in service while this candidate is being qualified.
+This tree preserves the 0.5.0 workspace clients and their build paths for compatibility checks. The active Windows and Android wallets are in [wallet-ui](../wallet-ui/README.md), and the current iOS source is in [mobile/ios](../mobile/README.md). Wallet files, signing, amount validation, node authentication and ledger validation use the shared Rust core.
 
 ## Build and launch
 

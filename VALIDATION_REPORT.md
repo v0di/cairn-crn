@@ -1,6 +1,10 @@
 # Cairn validation
 
-## Current production engineering audit
+## December 3 engineering review
+
+The [current engineering report](docs/audit/COMPREHENSIVE_ENGINEERING_2026-12-03.md) records the audited source, regression tests, workloads, artifact verification and outstanding platform checks for the wallet recovery and peer diagnostics fixes.
+
+## Earlier production engineering audit
 
 The [audit index](docs/audit/AUDIT_REPORT.md) links the current test evidence, peer and wallet measurements, arithmetic verification, and distribution status. The 37 million CRN reports below document the prior release and protocol baseline.
 
