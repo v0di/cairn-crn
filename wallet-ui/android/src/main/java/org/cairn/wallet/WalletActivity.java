@@ -336,9 +336,8 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
         if(pane==null)return;
         String state=node.optString("state");
         String label=connectionLabel(state);
-        pane.updateConnection(label);
+        pane.updateNetworkHeader(node);
         pane.updateTransfers(node);
-        pane.updateSync(node);
         if(screen==NETWORK||screen==HOME){
             var chain=node.optJSONObject("chain");
             String issue=node.optString("problem");

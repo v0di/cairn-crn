@@ -72,13 +72,14 @@ final class WalletPane {
     private View notice;
     private final boolean busy;
     private LinearLayout headerNetwork;
-    private View headerStatus;
+    private View headerDot;
+    private TextView headerStatus;
     private View headerType;
     private LinearLayout transferChip;
     private TextView downRate, upRate;
-    private String shownConnection;
+    private HeaderState headerState=HeaderState.NO_NODE;
     private TextView availableValue, freshnessLabel, confirmedValue, pendingValue, immatureValue, reservedValue;
-    private TextView connectionNode, connectionHeight, connectionContact, connectionProblem, headerSync;
+    private TextView connectionNode, connectionHeight, connectionContact, connectionProblem;
     private LinearLayout connectionPanel, connectionSignal, recentList;
     private boolean optionalConnection;
     private final List<ActivityRow> recentRows=new ArrayList<>();
@@ -186,8 +187,10 @@ final class WalletPane {
     }
 
     private void header() {
-        var bar=ui.row();bar.setPadding(ui.dp(Ink.PAGE_INSET),ui.dp(8),ui.dp(Ink.PAGE_INSET),ui.dp(8));
-        bar.setBackgroundColor(ui.p.paper());
+        var header=ui.column();
+        header.setPadding(ui.dp(Ink.PAGE_INSET),ui.dp(8),ui.dp(Ink.PAGE_INSET),ui.dp(8));
+        header.setBackgroundColor(ui.p.paper());
+        var bar=ui.row();
         var account=ui.row();
         account.setMinimumHeight(ui.dp(48));
         account.addView(ui.mark(),new LinearLayout.LayoutParams(ui.dp(34),ui.dp(32)));
@@ -200,54 +203,76 @@ final class WalletPane {
 
         ui.clickable(account,"Choose wallet. "+a.name,ui.p.paper(),0,()->input.action("wallet-picker"));
         ui.expand(bar,account);
-        var chip=new LinearLayout.LayoutParams(-2,-2);
-        chip.setMarginStart(ui.dp(8));chip.setMarginEnd(ui.dp(7));
-        headerNetwork=ui.column();
-        ui.add(headerNetwork,ui.label(a.network,12,ui.p.text(),true),0);
-        updateConnection(a.connection);
-        headerSync=ui.label("",10,ui.p.quiet(),true);
-        headerSync.setVisibility(View.GONE);
-        ui.clickable(headerSync,"Synchronization details",ui.p.canvas(),0,()->input.action("sync-details"));
-        ui.add(headerNetwork,headerSync,0);
-        bar.addView(headerNetwork,chip);
-        transferChip=ui.column();transferChip.setMinimumHeight(ui.dp(48));
+        var configuration=activity.getResources().getConfiguration();
+        int width=widthCap>0?Math.min(widthCap,configuration.screenWidthDp):configuration.screenWidthDp;
+        boolean separateTransfers=width<350||configuration.fontScale>1.3f;
+        transferChip=ui.column();
+        transferChip.setMinimumHeight(ui.dp(separateTransfers?44:48));
         transferChip.setGravity(Gravity.CENTER);
-        boolean showRates=activity.getResources().getConfiguration().screenWidthDp>=400;
-        downRate=transferLine(DOWNLOAD,showRates);
-        upRate=transferLine(UPLOAD,showRates);
+        downRate=transferLine(DOWNLOAD);
+        upRate=transferLine(UPLOAD);
+        if(separateTransfers){
+            int pairWidth=ui.dp(56)+2*downRate.getLayoutParams().width;
+            if(pairWidth<=ui.dp(width-2*Ink.PAGE_INSET)){
+                transferChip.setOrientation(LinearLayout.HORIZONTAL);
+                ((LinearLayout.LayoutParams)transferChip.getChildAt(1).getLayoutParams()).setMarginStart(ui.dp(12));
+            }
+        }
         ui.clickable(transferChip,"Transfer activity",ui.p.paper(),Ink.CONTROL_RADIUS,()->input.action("transfer-activity"));
-        bar.addView(transferChip,new LinearLayout.LayoutParams(ui.dp(showRates?95:48),-2));
-        ui.add(root,bar,0);ui.rule(root,0);
+        if(!separateTransfers)bar.addView(transferChip,new LinearLayout.LayoutParams(-2,-2));
+
+        var chip=new LinearLayout.LayoutParams(-2,-2);
+        chip.setMarginStart(ui.dp(4));
+        headerNetwork=ui.column();
+        headerNetwork.setPadding(ui.dp(4),0,ui.dp(4),0);
+        headerNetwork.setMinimumHeight(ui.dp(48));
+        headerNetwork.setGravity(Gravity.CENTER_VERTICAL);
+        ui.add(headerNetwork,ui.label(a.network,12,ui.p.text(),true),0);
+        headerDot=new View(activity);
+        headerDot.setBackground(ui.surface(ui.p.quiet(),10,0));
+        headerDot.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        headerStatus=ui.label(headerState.label,11,ui.p.text(),false);
+        ui.add(headerNetwork,headerIndicator(headerDot,7,headerStatus),3);
+        headerType=headerIndicator(ui.icon(LIGHTNING,ui.p.quiet()),12,
+            ui.label("Wallet endpoint",10,ui.p.quiet(),false));
+        headerType.setVisibility(View.GONE);
+        ui.add(headerNetwork,headerType,2);
+        ui.clickable(headerNetwork,"Chain synchronization details",ui.p.paper(),0,()->input.action("sync-details"));
+        describeHeaderNetwork();
+        bar.addView(headerNetwork,chip);
+        ui.add(header,bar,0);
+        if(separateTransfers)ui.add(header,transferChip,3);
+        ui.add(root,header,0);ui.rule(root,0);
     }
 
-    private TextView transferLine(Ink.Glyph glyph,boolean showRate){
+    private TextView transferLine(Ink.Glyph glyph){
         var line=ui.row();
         line.addView(ui.icon(glyph,ui.p.quiet()),new LinearLayout.LayoutParams(ui.dp(14),ui.dp(14)));
         var value=ui.label("—",10,ui.p.text(),false);
         value.setTypeface(android.graphics.Typeface.MONOSPACE);
         value.setSingleLine(true);
-        if(showRate){
-            var width=new LinearLayout.LayoutParams(ui.dp(70),-2);
-            width.setMarginStart(ui.dp(4));
-            line.addView(value,width);
-        }
-        ui.add(transferChip,line,2);
+        // Rounding just below a unit boundary can produce a four-digit rate.
+        var width=new LinearLayout.LayoutParams((int)Math.ceil(value.getPaint().measureText("1000.0 KB/s")), -2);
+        width.setMarginStart(ui.dp(4));
+        line.addView(value,width);
+        var lineSize=new LinearLayout.LayoutParams(-2,-2);
+        lineSize.topMargin=ui.dp(2);
+        transferChip.addView(line,lineSize);
         return value;
     }
 
     void setWalletEndpoint(boolean present){
-        if(headerNetwork==null||!present||headerType!=null)return;
-        headerType=headerIndicator(ui.icon(LIGHTNING,ui.p.quiet()),12,"Wallet endpoint",10,ui.p.quiet());
-        ui.add(headerNetwork,headerType,3);
+        setVisible(headerType,present);
+        describeHeaderNetwork();
     }
 
-    private LinearLayout headerIndicator(View mark,int extent,String text,int textSize,int color){
+    private LinearLayout headerIndicator(View mark,int extent,TextView label){
         var row=ui.row();
         var slot=new FrameLayout(activity);
         slot.addView(mark,new FrameLayout.LayoutParams(ui.dp(extent),ui.dp(extent),Gravity.CENTER));
         row.addView(slot,new LinearLayout.LayoutParams(ui.dp(14),ui.dp(14)));
         var size=new LinearLayout.LayoutParams(-2,-2);size.setMarginStart(ui.dp(4));
-        row.addView(ui.label(text,textSize,color,false),size);
+        row.addView(label,size);
         return row;
     }
 
@@ -302,10 +327,56 @@ final class WalletPane {
         return sync==null?"":sync.optString("phase");
     }
 
-    void updateSync(JSONObject status){
-        if(headerSync==null)return;
-        setText(headerSync,syncLabel(syncPhase(status)));
-        setVisible(headerSync,"connected".equals(status.optString("state")));
+    enum HeaderState {
+        CONNECTED("Connected"), SYNCING("Syncing"), WAITING("Waiting for peers"),
+        STALLED("Sync stalled"), CHECKING_CHAIN("Checking chain"), CHAIN_OFFLINE("Chain offline"),
+        OFFLINE("Offline"), RETRYING("Reconnecting"), BEHIND("Node behind"),
+        CHECKING("Checking"), NO_NODE("No node");
+
+        final String label;
+        HeaderState(String label){this.label=label;}
+    }
+
+    static HeaderState networkHeaderState(String connection,String phase,boolean hasEndpoint){
+        return switch(connection){
+            case "connected"->switch(phase){
+                case "downloading"->HeaderState.SYNCING;
+                case "waiting-peers"->HeaderState.WAITING;
+                case "stalled"->HeaderState.STALLED;
+                case "checking"->HeaderState.CHECKING_CHAIN;
+                case "offline"->HeaderState.CHAIN_OFFLINE;
+                default->HeaderState.CONNECTED;
+            };
+            case "behind"->HeaderState.BEHIND;
+            case "disconnected"->HeaderState.OFFLINE;
+            case "retrying"->HeaderState.RETRYING;
+            default->hasEndpoint?HeaderState.CHECKING:HeaderState.NO_NODE;
+        };
+    }
+
+    void updateNetworkHeader(JSONObject status){
+        if(headerNetwork==null)return;
+        HeaderState state=networkHeaderState(status.optString("state"),syncPhase(status),hasHeaderEndpoint());
+        if(state==headerState)return;
+        headerState=state;
+        int color=switch(state){
+            case CONNECTED,SYNCING->ui.p.green();
+            case OFFLINE->ui.p.red();
+            case NO_NODE->ui.p.quiet();
+            default->ui.p.amber();
+        };
+        headerDot.setBackground(ui.surface(color,10,0));
+        headerStatus.setText(state.label);
+        describeHeaderNetwork();
+    }
+
+    private boolean hasHeaderEndpoint(){
+        return headerType!=null&&headerType.getVisibility()==View.VISIBLE;
+    }
+
+    private void describeHeaderNetwork(){
+        if(headerNetwork!=null)headerNetwork.setContentDescription(a.network+", "+headerState.label+
+            (hasHeaderEndpoint()?", Wallet endpoint":"")+". Chain synchronization details");
     }
 
     static void setText(TextView view,String value){
@@ -316,34 +387,6 @@ final class WalletPane {
         if(view==null)return;
         int state=visible?View.VISIBLE:View.GONE;
         if(view.getVisibility()!=state)view.setVisibility(state);
-    }
-
-    void updateConnection(String connection){
-        if(headerNetwork==null||connection.equals(shownConnection))return;
-        shownConnection=connection;
-        String state=switch(connection){
-            case "Connected"->"Connected";
-            case "Connection lost"->"Offline";
-            case "Reconnecting"->"Reconnecting";
-            case "Node is behind"->"Node behind";
-            default->"No node";
-        };
-        int color=switch(state){
-            case "Connected"->ui.p.green();
-            case "Offline"->ui.p.red();
-            case "Node behind","Reconnecting"->ui.p.amber();
-            default->ui.p.quiet();
-        };
-        if(headerStatus!=null)headerNetwork.removeView(headerStatus);
-        var dot=new View(activity);
-        dot.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        dot.setBackground(ui.surface(color,10,0));
-        headerStatus=headerIndicator(dot,7,state,11,ui.p.text());
-        if(headerType!=null)headerNetwork.removeView(headerType);
-        if(headerSync!=null)headerNetwork.removeView(headerSync);
-        ui.add(headerNetwork,headerStatus,4);
-        if(headerType!=null)ui.add(headerNetwork,headerType,3);
-        if(headerSync!=null)ui.add(headerNetwork,headerSync,0);
     }
 
     private void tabs(Screen selected){

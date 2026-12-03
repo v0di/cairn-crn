@@ -40,6 +40,20 @@ public final class WalletLogicTest {
         assertEquals("Sync unavailable",WalletPane.syncLabel(""));
     }
 
+    @Test public void networkHeaderDistinguishesSyncWarningsFromTransportFailures(){
+        assertEquals(WalletPane.HeaderState.SYNCING,WalletPane.networkHeaderState("connected","downloading",true));
+        assertEquals(WalletPane.HeaderState.WAITING,WalletPane.networkHeaderState("connected","waiting-peers",true));
+        assertEquals(WalletPane.HeaderState.STALLED,WalletPane.networkHeaderState("connected","stalled",true));
+        assertEquals(WalletPane.HeaderState.CHECKING_CHAIN,WalletPane.networkHeaderState("connected","checking",true));
+        assertEquals(WalletPane.HeaderState.CHAIN_OFFLINE,WalletPane.networkHeaderState("connected","offline",true));
+        assertEquals(WalletPane.HeaderState.CONNECTED,WalletPane.networkHeaderState("connected","caught-up",true));
+        assertEquals(WalletPane.HeaderState.CONNECTED,WalletPane.networkHeaderState("connected","",true));
+        assertEquals(WalletPane.HeaderState.OFFLINE,WalletPane.networkHeaderState("disconnected","downloading",true));
+        assertEquals(WalletPane.HeaderState.RETRYING,WalletPane.networkHeaderState("retrying","caught-up",true));
+        assertEquals(WalletPane.HeaderState.CHECKING,WalletPane.networkHeaderState("","",true));
+        assertEquals(WalletPane.HeaderState.NO_NODE,WalletPane.networkHeaderState("","",false));
+    }
+
     @Test public void lockedAndEmptyWalletsAllowNavigationWithoutDisclosingWalletData() {
         var home=WalletPane.Screen.HOME;
         var activity=WalletPane.Screen.ACTIVITY;
