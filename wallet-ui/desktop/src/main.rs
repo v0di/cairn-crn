@@ -1059,7 +1059,12 @@ impl Wallet {
                 .as_u64()
                 .or_else(|| chain["connections"].as_u64())
             {
-                self.data_row(ui, theme, "Connected peers", &peers.to_string(), true);
+                let label = if state == "connected" {
+                    "Connected peers"
+                } else {
+                    "Last known peer count"
+                };
+                self.data_row(ui, theme, label, &peers.to_string(), true);
             }
             if let Some(phase) = node_view::sync_label(&self.node) {
                 self.data_row(ui, theme, "Synchronization", phase, false);
@@ -1079,7 +1084,9 @@ impl Wallet {
                     true,
                 );
             }
-            if let Some(work) = chain["nextBlockWork"].as_str() {
+            if state == "connected"
+                && let Some(work) = chain["nextBlockWork"].as_str()
+            {
                 self.data_row(ui, theme, "Next block work", work, true);
             }
             if let Some(endpoint) = active
