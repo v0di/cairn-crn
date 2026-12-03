@@ -6,7 +6,8 @@
     "LegacyWalletRejected": true,
     "LegacyArchiveRejected": true,
     "ReplacementReplayed": true,
-    "LegacyDataStillReadable": true
+    "LegacyDataStillReadable": true,
+    "LegacyPeerRejected": true
   },
   {
     "Network": "testnet",
@@ -15,7 +16,8 @@
     "LegacyWalletRejected": true,
     "LegacyArchiveRejected": true,
     "ReplacementReplayed": true,
-    "LegacyDataStillReadable": true
+    "LegacyDataStillReadable": true,
+    "LegacyPeerRejected": true
   },
   {
     "Network": "regtest",
@@ -24,6 +26,7 @@
     "LegacyWalletRejected": true,
     "LegacyArchiveRejected": true,
     "ReplacementReplayed": true,
-    "LegacyDataStillReadable": true
+    "LegacyDataStillReadable": true,
+    "LegacyPeerRejected": true
   }
 ]

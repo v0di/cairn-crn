@@ -1,37 +1,37 @@
 {
-  "seconds": 120.84,
+  "seconds": 120.06,
   "mutuallyConfiguredPeers": 2,
   "mixedBinaries": false,
-  "connectionSamples": 61,
+  "connectionSamples": 105,
   "samplesWithoutBothPeers": 0,
-  "firstConnectMs": 2455.0,
-  "restartConnectMs": 554.0,
+  "firstConnectMs": 164.0,
+  "restartConnectMs": 108.0,
   "shutdownObserved": true,
   "resources": [
     {
-      "cpuMs": 156.25,
-      "privateBytes": 2572288,
+      "cpuMs": 62.5,
+      "privateBytes": 2686976,
       "handles": 228
     },
     {
-      "cpuMs": 1359.375,
-      "privateBytes": 2457600,
+      "cpuMs": 1953.125,
+      "privateBytes": 2490368,
       "handles": 228
     }
   ],
   "diskBytes": 147458.0,
   "sessionLog": [
-    "{\"event\":\"peer-established\",\"outbound\":true,\"session\":0}",
-    "{\"event\":\"peer-established\",\"outbound\":false,\"session\":1}",
-    "{\"durationMs\":412,\"event\":\"peer-session-ended\",\"outbound\":true,\"reason\":\"peer-closed\"}",
-    "{\"durationMs\":123246,\"event\":\"peer-session-ended\",\"outbound\":false,\"reason\":\"shutdown\"}",
-    "{\"event\":\"peer-established\",\"outbound\":true,\"session\":0}",
-    "{\"durationMs\":879,\"event\":\"peer-session-ended\",\"outbound\":true,\"reason\":\"peer-closed\"}",
     "{\"event\":\"peer-established\",\"outbound\":false,\"session\":0}",
     "{\"event\":\"peer-established\",\"outbound\":true,\"session\":1}",
-    "{\"durationMs\":388,\"event\":\"peer-session-ended\",\"outbound\":false,\"reason\":\"peer-closed\"}",
-    "{\"durationMs\":123816,\"event\":\"peer-session-ended\",\"outbound\":true,\"reason\":\"peer-closed\"}",
+    "{\"durationMs\":15,\"event\":\"peer-session-ended\",\"outbound\":false,\"reason\":\"peer-closed\"}",
+    "{\"durationMs\":120447,\"event\":\"peer-session-ended\",\"outbound\":true,\"reason\":\"shutdown\"}",
+    "{\"event\":\"peer-established\",\"outbound\":true,\"session\":0}",
+    "{\"durationMs\":230,\"event\":\"peer-session-ended\",\"outbound\":true,\"reason\":\"wallet-operation-failed\"}",
+    "{\"event\":\"peer-established\",\"outbound\":true,\"session\":0}",
+    "{\"event\":\"peer-established\",\"outbound\":false,\"session\":1}",
+    "{\"durationMs\":26,\"event\":\"peer-session-ended\",\"outbound\":true,\"reason\":\"peer-closed\"}",
+    "{\"durationMs\":120432,\"event\":\"peer-session-ended\",\"outbound\":false,\"reason\":\"peer-closed\"}",
     "{\"event\":\"peer-established\",\"outbound\":false,\"session\":2}",
-    "{\"durationMs\":850,\"event\":\"peer-session-ended\",\"outbound\":false,\"reason\":\"shutdown\"}"
+    "{\"durationMs\":205,\"event\":\"peer-session-ended\",\"outbound\":false,\"reason\":\"shutdown\"}"
   ]
 }

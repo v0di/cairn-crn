@@ -1,0 +1,10 @@
+{
+  "blocks": 5,
+  "verified": true,
+  "legacyProfileReadProtected": false,
+  "existingProfileReplayed": true,
+  "walletAddressMatches": true,
+  "confirmedHistory": 4,
+  "spendableGrains": "10000000000",
+  "cliWalletEndpoint": true
+}

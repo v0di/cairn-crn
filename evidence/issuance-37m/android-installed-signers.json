@@ -1,0 +1,12 @@
+[
+  {
+    "App": "live",
+    "SameSigner": false,
+    "CandidateSha256": "d816f80e23945105db1c6036ae3e272b278c5f5f1bbed7fcf1564275877613b6"
+  },
+  {
+    "App": "preview",
+    "SameSigner": false,
+    "CandidateSha256": "3227c271fb0e6b9dbd05c126cbf9bb5f9aae3d803db0cfd1315eeae8c862fd31"
+  }
+]

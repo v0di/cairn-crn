@@ -513,13 +513,14 @@ fn fork_pruning_corruption_and_format_guard() -> RunResult<()> {
 #[test]
 fn transport_rejects_wrong_authentication_and_malformed_frames() -> RunResult<()> {
     let area = Temp::new()?;
+    let net = Network::named("regtest")?;
     let mut node = Node::start(&area.0.join("node"), &[], false)?;
     let rpc: SocketAddr = format!("127.0.0.1:{}", node.rpc).parse()?;
     let mut stream = wire::connect(rpc)?;
     wire::write(
         &mut stream,
         wire::ADMIN_MAGIC,
-        &json!({"method":"shutdown","params":{},"token":"00".repeat(32),"network":Network::named("regtest").unwrap().id,"version":1}),
+        &json!({"method":"shutdown","params":{},"token":"00".repeat(32),"network":net.id,"version":1}),
     )?;
     let mut budget = wire::Budget::default();
     let response = wait("auth-response", || {
@@ -533,7 +534,7 @@ fn transport_rejects_wrong_authentication_and_malformed_frames() -> RunResult<()
     let hello = wait("peer-hello", || {
         wire::read(&mut wire_peer, wire::PEER_MAGIC, 512, &mut ingress)
     })?;
-    assert_eq!(hello["network"], 3);
+    assert_eq!(hello["network"], net.id);
     wire_peer.write_all(b"CRN1\xff\xff\xff\xff")?;
     wait("oversized-frame-disconnected", || {
         Ok(

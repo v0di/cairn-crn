@@ -78,13 +78,13 @@ try {
     if ($history.entries.Count -ne 4) { throw 'Expected four historical coinbase entries' }
     $balance = Call-Cairn $new @('wallet','balance','--network','regtest','--dir',$profileNew,'--wallet',$restored)
     if ($balance.spendable -cne '10000000000') { throw 'Expected 100 spendable test CRN' }
-    $invitation = Join-Path $test 'invite.token'
-    $null = Call-Cairn $new @('phone','invite','--network','regtest','--dir',$profileNew,'--out',$invitation)
-    if (!(Get-Content -LiteralPath $invitation -Raw).StartsWith('cairn-wallet:1:')) { throw 'Invalid invitation file' }
+    $endpoint = Call-Cairn $new @('wallet-endpoint','info','--network','regtest','--dir',$profileNew)
+    if ($endpoint.network -ne 'regtest' -or $endpoint.address -cnotmatch '^localhost:[1-9][0-9]{0,4}$' -or
+        $endpoint.fingerprint -cnotmatch '^[0-9a-f]{64}$') { throw 'Invalid wallet endpoint details' }
     Stop-Cairn $running $new $profileNew
     [ordered]@{blocks=$import.blocks;verified=$true;legacyProfileReadProtected=!$SameDiskFormat;
         existingProfileReplayed=[bool]$SameDiskFormat;walletAddressMatches=$true;
-        confirmedHistory=$history.entries.Count;spendableGrains=$balance.spendable;cliInvitation=$true} | ConvertTo-Json
+        confirmedHistory=$history.entries.Count;spendableGrains=$balance.spendable;cliWalletEndpoint=$true} | ConvertTo-Json
 } finally {
     $pass = $null
     if ($running -and !$running.HasExited) { $running.Kill(); $running.WaitForExit() }

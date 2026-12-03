@@ -22,6 +22,56 @@ function Confirm-Rejected([string[]]$Command, [string]$Reason) {
     }
 }
 
+function Start-ResetPeer([string]$Exe, [string]$Chain, [string]$Profile, [int]$Bootstrap = 0) {
+    $info = [Diagnostics.ProcessStartInfo]::new($Exe)
+    $info.CreateNoWindow = $true
+    $info.UseShellExecute = $false
+    $info.RedirectStandardOutput = $true
+    $info.RedirectStandardError = $true
+    $info.Environment['CAIRN_LOG_PEER_ERRORS'] = '1'
+    $flags = @('node','start','--network',$Chain,'--dir',$Profile,'--bind','127.0.0.1',
+        '--port','0','--rpc-port','0','--allow-local')
+    if ($Bootstrap) { $flags += @('--connect-only','--peer',"127.0.0.1:$Bootstrap") }
+    foreach ($flag in $flags) { $info.ArgumentList.Add($flag) }
+    $process = [Diagnostics.Process]::Start($info)
+    try {
+        $trace = $process.StandardError.ReadToEndAsync()
+        $line = $process.StandardOutput.ReadLineAsync()
+        if (!$line.Wait(15000) -or !$line.Result) { throw 'Isolated peer did not start.' }
+        $ready = $line.Result | ConvertFrom-Json
+        if (!$ready.ready -or !$ready.port) { throw 'Isolated peer reported invalid startup details.' }
+        [pscustomobject]@{Process=$process;Trace=$trace;Port=$ready.port;Exe=$Exe;Profile=$Profile}
+    } catch {
+        if (!$process.HasExited) { $process.Kill() }
+        $process.Dispose()
+        throw
+    }
+}
+
+function Confirm-OldPeerRejection([string]$Chain, [string]$Legacy, [string]$Current) {
+    $previousPeer = $null
+    $currentPeer = $null
+    try {
+        $previousPeer = Start-ResetPeer $old $Chain $Legacy
+        $currentPeer = Start-ResetPeer $new $Chain $Current $previousPeer.Port
+        Start-Sleep -Seconds 3
+        foreach ($peer in @($currentPeer,$previousPeer)) {
+            $status = Confirm-Command $peer.Exe @('node','status','--network',$Chain,'--dir',$peer.Profile)
+            if ($status.connections -ne 0 -or $status.height -ne 0) { throw 'An older peer entered the replacement chain.' }
+            $null = Confirm-Command $peer.Exe @('node','shutdown','--network',$Chain,'--dir',$peer.Profile)
+            if (!$peer.Process.WaitForExit(12000) -or $peer.Process.ExitCode) { throw 'Isolated peer did not stop cleanly.' }
+        }
+        if (!$currentPeer.Trace.Wait(3000) -or $currentPeer.Trace.Result -notmatch 'handshake-network') {
+            throw 'The new peer did not record the expected cross-version handshake rejection.'
+        }
+    } finally {
+        foreach ($peer in @($currentPeer,$previousPeer) | Where-Object { $_ }) {
+            if (!$peer.Process.HasExited) { $peer.Process.Kill(); $peer.Process.WaitForExit() }
+            $peer.Process.Dispose()
+        }
+    }
+}
+
 $expected = [ordered]@{mainnet=6;testnet=7;regtest=8}
 $report = foreach ($chain in $expected.Keys) {
     $previous = Join-Path $scratch "$chain-old"
@@ -47,10 +97,11 @@ $report = foreach ($chain in $expected.Keys) {
         !$verified.verified -or !$recoverable.verified -or $networkId -ne $expected[$chain]) {
         throw "Reset or replay did not verify for $chain."
     }
+    Confirm-OldPeerRejection $chain $previous $profile
     [pscustomobject]@{
         Network=$chain; NetworkId=$expected[$chain]; LegacyDatabaseRejected=$true
         LegacyWalletRejected=$true; LegacyArchiveRejected=$true
-        ReplacementReplayed=$true; LegacyDataStillReadable=$true
+        ReplacementReplayed=$true; LegacyDataStillReadable=$true; LegacyPeerRejected=$true
     }
 }
 ConvertTo-Json -InputObject @($report) -Depth 3 | Set-Content -LiteralPath $Evidence -Encoding utf8NoBOM

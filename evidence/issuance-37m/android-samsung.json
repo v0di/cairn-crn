@@ -1,0 +1,11 @@
+{
+  "AndroidSDK": "35",
+  "FreshInstall": true,
+  "PreviousAppDataRemoved": true,
+  "ExactPackagedApkSha256": "d816f80e23945105db1c6036ae3e272b278c5f5f1bbed7fcf1564275877613b6",
+  "ColdLaunches": 2,
+  "PlatformReportedLaunchMs": [
+    2624,
+    1621
+  ]
+}
