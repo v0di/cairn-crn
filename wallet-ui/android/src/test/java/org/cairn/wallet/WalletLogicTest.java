@@ -54,6 +54,19 @@ public final class WalletLogicTest {
         assertEquals(WalletPane.HeaderState.NO_NODE,WalletPane.networkHeaderState("","",false));
     }
 
+    @Test public void networkHeaderDotTracksConnectionAcrossSyncPhases(){
+        for(boolean dark:new boolean[]{false,true}){
+            Ink.Palette palette=Ink.palette(dark);
+            for(String phase:new String[]{"downloading","waiting-peers","stalled","checking","caught-up","offline",""}){
+                assertEquals(phase,palette.green(),WalletPane.networkHeaderState("connected",phase,true).dotColor(palette));
+            }
+            assertEquals(palette.green(),WalletPane.networkHeaderState("behind","",true).dotColor(palette));
+            assertEquals(palette.red(),WalletPane.networkHeaderState("disconnected","downloading",true).dotColor(palette));
+            assertEquals(palette.amber(),WalletPane.networkHeaderState("retrying","caught-up",true).dotColor(palette));
+            assertEquals(palette.quiet(),WalletPane.networkHeaderState("","",false).dotColor(palette));
+        }
+    }
+
     @Test public void lockedAndEmptyWalletsAllowNavigationWithoutDisclosingWalletData() {
         var home=WalletPane.Screen.HOME;
         var activity=WalletPane.Screen.ACTIVITY;

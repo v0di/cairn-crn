@@ -46,7 +46,7 @@ final class Ink {
     record Palette(int canvas,int paper,int layer,int text,int quiet,int line,int teal,int action,int actionText,int selected,int green,int amber,int red,
                    int balanceFill,int balanceInk,int balanceQuiet,int balanceRule) {}
 
-    private static Palette palette(boolean dark) {
+    static Palette palette(boolean dark) {
         return dark
             ? new Palette(0xff131e27,0xff1b2a34,0xff263944,0xfff4f6f5,0xffb4c3c6,0xff374c58,0xffa4dbec,0xffa4dbec,0xff152b37,0xff294856,0xff8cdbac,0xfff0d28a,0xffffb7b6,
                 0xff243d4b,0xfff4f6f5,0xffb4c3c6,0xff374c58)

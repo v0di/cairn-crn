@@ -335,6 +335,15 @@ final class WalletPane {
 
         final String label;
         HeaderState(String label){this.label=label;}
+
+        int dotColor(Ink.Palette palette){
+            return switch(this){
+                case CONNECTED,SYNCING,WAITING,STALLED,CHECKING_CHAIN,CHAIN_OFFLINE,BEHIND->palette.green();
+                case OFFLINE->palette.red();
+                case NO_NODE->palette.quiet();
+                case CHECKING,RETRYING->palette.amber();
+            };
+        }
     }
 
     static HeaderState networkHeaderState(String connection,String phase,boolean hasEndpoint){
@@ -359,13 +368,7 @@ final class WalletPane {
         HeaderState state=networkHeaderState(status.optString("state"),syncPhase(status),hasHeaderEndpoint());
         if(state==headerState)return;
         headerState=state;
-        int color=switch(state){
-            case CONNECTED,SYNCING,WAITING,STALLED,CHECKING_CHAIN,CHAIN_OFFLINE,BEHIND->ui.p.green();
-            case OFFLINE->ui.p.red();
-            case NO_NODE->ui.p.quiet();
-            default->ui.p.amber();
-        };
-        headerDot.setBackground(ui.surface(color,10,0));
+        headerDot.setBackground(ui.surface(state.dotColor(ui.p),10,0));
         headerStatus.setText(state.label);
         describeHeaderNetwork();
     }
