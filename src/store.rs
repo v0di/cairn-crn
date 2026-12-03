@@ -38,9 +38,20 @@ pub const MAX_GRAPH: u64 = 2_000_000;
 pub const DEFAULT_DISK: u64 = 8 * 1024 * 1024 * 1024;
 pub(crate) const BLOCKS_PER_LOCATOR: usize = 16;
 
+struct ProfileLease(fs::File);
+
+impl Drop for ProfileLease {
+    fn drop(&mut self) {
+        // A concurrently spawned process can briefly inherit a Unix file
+        // descriptor. Release ownership even if a duplicate remains open.
+        let _ = self.0.unlock();
+    }
+}
+
 pub struct Store {
+    // Drop the database before releasing the profile lock.
     db: Database,
-    _lease: fs::File,
+    lease: ProfileLease,
     path: PathBuf,
     pub net: Network,
     keep: Option<u32>,
@@ -631,11 +642,16 @@ impl Store {
             .create(true)
             .truncate(false)
             .open(&lock_path)?;
-        lease.try_lock().map_err(|_| "profile-in-use")?;
+        match lease.try_lock() {
+            Ok(()) => {}
+            Err(fs::TryLockError::WouldBlock) => return Err("profile-in-use".into()),
+            Err(fs::TryLockError::Error(error)) => return Err(error.into()),
+        }
+        let lease = ProfileLease(lease);
         let mut builder = Database::builder();
         builder.set_cache_size(8 * 1024 * 1024);
         let existing = path.try_exists()?;
-        if !existing && (lease.metadata()?.len() > 0 || dir.join("chain.sqlite").try_exists()?) {
+        if !existing && (lease.0.metadata()?.len() > 0 || dir.join("chain.sqlite").try_exists()?) {
             return Err("existing-history-use-new-profile".into());
         }
         let db = if existing {
@@ -646,7 +662,7 @@ impl Store {
         };
         let store = Self {
             db,
-            _lease: lease,
+            lease,
             path,
             net,
             keep,
@@ -704,8 +720,8 @@ impl Store {
             }
             write.commit()?;
         }
-        store._lease.set_len(1)?;
-        store._lease.sync_all()?;
+        store.lease.0.set_len(1)?;
+        store.lease.0.sync_all()?;
         Ok(store)
     }
 
@@ -1298,4 +1314,33 @@ impl Store {
 
 fn tip_id(meta: &impl ReadableTable<&'static str, &'static [u8]>) -> RunResult<Id> {
     Ok(id_from(meta.get("tip")?.ok_or("missing-tip")?.value())?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn profile_lease_releases_when_another_descriptor_is_still_open() -> RunResult<()> {
+        let dir = std::env::temp_dir().join(format!(
+            "cairn-profile-lease-{}",
+            hex::encode(crate::wallet::random::<12>()?)
+        ));
+        let net = Network::named("regtest")?;
+        let store = Store::open(&dir, net, None, DEFAULT_DISK)?;
+        let duplicate = store.lease.0.try_clone()?;
+        let contender = || Store::open(&dir, net, None, DEFAULT_DISK);
+        assert_eq!(
+            contender().err().ok_or("profile-opened-twice")?.to_string(),
+            "profile-in-use"
+        );
+        let digest = store.integrity_digest()?;
+        drop(store);
+        assert_eq!(contender()?.integrity_digest()?, digest);
+        drop(duplicate);
+        fs::remove_file(dir.join("chain.redb"))?;
+        fs::remove_file(dir.join("rust-profile.lock"))?;
+        fs::remove_dir(dir)?;
+        Ok(())
+    }
 }

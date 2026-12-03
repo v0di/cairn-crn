@@ -31,3 +31,9 @@ The Android JVM checks and lint use `testLiveDebugUnitTest testPreviewDebugUnitT
 The updated Android wallet installed in place on the Samsung SM-A057M, API 35, after it became available. The update retained application data. Two cold launches stayed in the foreground for five seconds each. The older separate Preview installation used a different signer and was left installed.
 
 This Windows host has no WSL environment or Apple SDK. ThreadSanitizer on glibc Linux, macOS and iOS applications, and physical Internet-path measurements require separate runs.
+
+## Hosted CI follow-up
+
+The first private GitHub run passed Windows and macOS core, all three desktop jobs, Linux musl packaging, and the iOS simulator build. The Ubuntu core job reported `profile-in-use` in the parallel pruning fixture. Android stopped on Gradle verification for one JUnit module metadata file. The follow-up adds a lock-lifetime regression and pins that verified artifact. See the [first hosted run](https://github.com/v0di/cairn-crn/actions/runs/47035527858) for the original failure details.
+
+The existing tests remain enabled in parallel. The pruning fixture now distinguishes real ownership contention from the wrong-network error. The iOS simulator build is hosted compilation evidence. iOS device use and sanitizer runs remain separate checks.

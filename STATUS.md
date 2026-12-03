@@ -6,6 +6,7 @@
 - Peers share bounded block reservations. An unfulfilled request is released for another peer while a responsive connection continues. The archive measurement compares delivered bytes separately from convergence time.
 - Android applies routine status results to visible widgets in place. The shared wallet connection bounds history amounts and rows before they reach client rendering.
 - The final Windows core passed 59 tests. The locally staged Linux executable reproduced across two same-host clean builds and passed the offline recovery and disk-full test. Android updated in place and cold-started twice on a physical Samsung. The audit records the limits of platform and long-running validation.
+- The first hosted run reported one parallel Ubuntu profile reopen failure and one missing Android verification entry. The follow-up adds explicit profile lease release and a verified Maven metadata checksum. The hosted run and follow-up are in [testing](docs/audit/TEST_REPORT.md).
 - See [the audit index](docs/audit/AUDIT_REPORT.md), [test evidence](docs/audit/TEST_REPORT.md), and [distribution](docs/audit/DISTRIBUTION_REPORT.md) for measured results and remaining qualification checks.
 
 ## 37 million CRN candidate

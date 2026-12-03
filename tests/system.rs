@@ -421,7 +421,13 @@ fn fork_pruning_corruption_and_format_guard() -> RunResult<()> {
     let path = area.0.join("pruned");
     let pruned = Store::open(&path, net, Some(8), DEFAULT_DISK)?;
     let archival = Store::open(&area.0.join("archive"), net, None, DEFAULT_DISK)?;
-    assert!(Store::open(&path, net, Some(8), DEFAULT_DISK).is_err());
+    assert_eq!(
+        Store::open(&path, net, Some(8), DEFAULT_DISK)
+            .err()
+            .ok_or("pruned-profile-opened-twice")?
+            .to_string(),
+        "profile-in-use"
+    );
     let mut slow = net.genesis();
     let mut first = None;
     let mut first_block = None;
@@ -500,7 +506,13 @@ fn fork_pruning_corruption_and_format_guard() -> RunResult<()> {
     );
     assert_eq!(prior, pruned.status()?);
     drop(pruned);
-    assert!(Store::open(&path, Network::named("testnet")?, Some(8), DEFAULT_DISK).is_err());
+    assert_eq!(
+        Store::open(&path, Network::named("testnet")?, Some(8), DEFAULT_DISK)
+            .err()
+            .ok_or("wrong-network-profile-opened")?
+            .to_string(),
+        "database-network-format-or-policy"
+    );
     let reopened = Store::open(&path, net, Some(8), DEFAULT_DISK)?;
     assert_eq!(reopened.tip()?.0, block_id(&fast));
     drop(reopened);
