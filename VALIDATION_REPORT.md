@@ -34,6 +34,8 @@ The final `cargo test --release --locked --offline -- --test-threads=1` run pass
 
 The Windows and Android package manifest records `ceca9cea6941e12bea0336c4c1c939b8b63b4ef7`. Subsequent source changes cover validation harnesses, fixtures, and evidence. Production consensus and client code are identical. The source bundle includes the final validation changes. The complete package includes a Windows installer and portable binaries, a debug-signed APK, an unsigned Android App Bundle, the verified Linux lab archive, and iOS source. Run `Get-Content SHA256SUMS` for the package checksum inventory.
 
+The supplemental `cargo run --release --locked --offline --example measure -- NEW_DIRECTORY 5000` workload measured 5,000 serial empty Regtest blocks on the Windows host. The pinned release benchmark completed block construction, PoW, validation and durable commits in 387.16 seconds, or 12.91 blocks per second. The database reached 13,373,440 bytes, compared with 955,124 encoded block bytes. Reopening took 131.74 ms and reproduced the same integrity digest and 5,000 UTXOs. The run overlapped other local checks. It does not measure Mainnet transaction throughput. [Storage benchmark record](evidence/issuance-37m/storage-benchmark.json)
+
 ## Wallet connection, network list, and transfer indicators
 
 The Desktop source was based on `f8d26cb92aaf6d484ad5c121fe8b70520aaf53ac` with existing local changes. A pre-edit manifest captured 244 source and documentation files. The previous release baseline recorded 46 core and 28 desktop tests. The current test host reported Microsoft Windows 10.0.26200, x64, with eight logical processors. Rust is pinned to 1.100.0. Android uses JDK 21 and NDK r30.
