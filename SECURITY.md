@@ -4,6 +4,6 @@ Report suspected issues privately to the project maintainer. Include the affecte
 
 For suspected wallet compromise, preserve the encrypted recovery materials and inspect the selected history using a trusted node. Use a fresh machine and an uncompromised key for any recovery transfer. For suspected consensus or database corruption, preserve the old profile and reconcile using an archival replay in a separate directory before sending payments.
 
-The local administrative endpoint is intended for same-machine use. Peer listening is separate from wallet management. See [threat model](THREAT_MODEL.md) and [findings](REVIEW.md).
+Node administration stays inside the operator process. Wallets and peers authenticate on one listener with independent authorization for each service. See [threat model](THREAT_MODEL.md) and [cutover findings](docs/REVIEW_CUTOVER.md).
 
 Public operation requires qualified builds, reachable bootstrap peers operated by multiple people, independent full nodes and mining participation, and monitoring for divergent tips, unhealthy peer counts, slow sync, excessive storage growth and prolonged outages. Publish release checksums through an authenticated channel. Exercise backup recovery and incident response on Testnet before enabling public Mainnet services.

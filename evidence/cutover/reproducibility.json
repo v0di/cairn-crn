@@ -1,0 +1,14 @@
+[
+  {
+    "platform": "Windows",
+    "originalSha256": "c052d594bd254398249c66491fcacc5e89f409940da6336d037a31940a35d245",
+    "cleanSha256": "c052d594bd254398249c66491fcacc5e89f409940da6336d037a31940a35d245",
+    "match": true
+  },
+  {
+    "platform": "Linux",
+    "originalSha256": "aa1f3b3a885abb5d978dcc0d632d0cb3589fcf36ba629678a32ebeda75ff7ca4",
+    "cleanSha256": "aa1f3b3a885abb5d978dcc0d632d0cb3589fcf36ba629678a32ebeda75ff7ca4",
+    "match": true
+  }
+]

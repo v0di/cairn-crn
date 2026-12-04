@@ -1,0 +1,26 @@
+{
+  "packages": 262,
+  "uniqueTexts": 192,
+  "declarationsOnly": [
+    "accesskit-0.25.2",
+    "accesskit_consumer-0.39.2",
+    "accesskit_windows-0.35.2",
+    "accesskit_winit-0.34.2",
+    "asn1-rs-impl-0.2.0",
+    "cesu8-1.1.0",
+    "clipboard-win-5.4.3",
+    "ecolor-0.37.0",
+    "eframe-0.37.0",
+    "egui-0.37.0",
+    "egui_glow-0.37.0",
+    "egui-wgpu-0.37.0",
+    "egui-winit-0.37.0",
+    "emath-0.37.0",
+    "epaint-0.37.0",
+    "epaint_default_fonts-0.37.0",
+    "gl_generator-0.14.0",
+    "jni-sys-macros-0.4.1",
+    "khronos_api-3.1.0",
+    "profiling-1.0.18"
+  ]
+}

@@ -1,0 +1,15 @@
+{
+  "blocks": 64,
+  "database_bytes": 536576,
+  "mine_commit_seconds": 103.887,
+  "reopen_seconds": 0.158,
+  "replay_seconds": 22.19,
+  "accept_p50_ms": 446.411,
+  "accept_p95_ms": 863.395,
+  "accept_p99_ms": 1057.666,
+  "wall_seconds": 127.123,
+  "sampled_peak_private_bytes": 136331264,
+  "sampled_peak_working_set_bytes": 147124224,
+  "sampled_peak_threads": 5,
+  "sampled_peak_handles": 84
+}

@@ -89,5 +89,7 @@ if ($BundleTool) {
 }
 $proof = [ordered]@{artifacts=$found;apkSignature=$true;alignment16K=$true;bundletoolValidated=$validatedBundle}
 $result = ConvertTo-Json -InputObject $proof -Depth 7
-$result | Set-Content -Encoding utf8 -LiteralPath (Join-Path $root $Evidence)
+$evidencePath = [IO.Path]::GetFullPath($Evidence,$root)
+New-Item -ItemType Directory -Force -Path (Split-Path -Parent $evidencePath) | Out-Null
+$result | Set-Content -Encoding utf8 -LiteralPath $evidencePath
 $result
