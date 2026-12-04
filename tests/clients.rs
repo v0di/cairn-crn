@@ -1,0 +1,126 @@
+use cairn::{
+    Network, crypto, node,
+    operator::{Launch, RunningNode},
+    wallet::Recovery,
+    wallet_client::Workspace,
+};
+use serde_json::{Value, json};
+use std::{
+    path::PathBuf,
+    thread,
+    time::{Duration, Instant},
+};
+
+struct Profile(PathBuf);
+
+impl Profile {
+    fn new() -> Self {
+        let mut name = [0; 16];
+        getrandom::getrandom(&mut name).unwrap();
+        let path = std::env::temp_dir().join(format!("cairn-client-{}", hex::encode(name)));
+        std::fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+}
+
+impl Drop for Profile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn shared_client_connects_mines_and_sends_with_an_independent_identity() {
+    let profile = Profile::new();
+    let network = Network::Regtest;
+    let mut wallet = Workspace::open(&profile.0, network.name(), false).unwrap();
+    let password = b"isolated wallet client fixture";
+    let connection_password = b"isolated connection fixture";
+    let identity = wallet
+        .execute(json!({"op":"connection-identity"}), connection_password)
+        .unwrap();
+    let wallet_id = hex::decode(identity["connectionIdentity"].as_str().unwrap())
+        .unwrap()
+        .try_into()
+        .unwrap();
+    let mut operator = RunningNode::start(
+        Launch {
+            network,
+            bind: "127.0.0.1:0".parse().unwrap(),
+            advertise: None,
+            bootstrap: Vec::new(),
+            wallet_ids: [wallet_id].into(),
+            open_peers: false,
+            directory: profile.0.join("node"),
+        },
+        b"isolated operator fixture",
+    )
+    .unwrap();
+    let point = node::parse_invitation(&operator.invitation()).unwrap();
+    let settings = json!({"op":"connect-node","name":"Regtest node","address":point.endpoint.to_string(),"fingerprint":hex::encode(point.id)});
+    let mut incorrect = settings.clone();
+    incorrect["fingerprint"] = Value::String("1".repeat(128));
+    assert!(wallet.execute(incorrect.clone(), &[]).is_err());
+    wallet.execute(settings, &[]).unwrap();
+    assert!(wallet.execute(incorrect, &[]).is_err());
+    assert_eq!(
+        wallet.execute(json!({"op":"node-status"}), &[]).unwrap()["state"],
+        "connected"
+    );
+    wallet
+        .execute(json!({"op":"create-wallet","name":"Sender"}), password)
+        .unwrap();
+    let unlocked = wallet.execute(json!({"op":"unlock"}), password).unwrap();
+    let owner = crypto::decode_address(network, unlocked["address"].as_str().unwrap()).unwrap();
+    operator.mine(owner, 1, 64).unwrap();
+    let start = Instant::now();
+    loop {
+        let state = wallet.execute(json!({"op":"node-status"}), &[]).unwrap();
+        if state["chain"]["height"]
+            .as_u64()
+            .is_some_and(|height| height >= 3)
+        {
+            break;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(30),
+            "Regtest mining did not reach maturity"
+        );
+        thread::sleep(Duration::from_millis(250));
+    }
+    operator.stop_mining().unwrap();
+    let snapshot = wallet.execute(json!({"op":"wallet-view"}), &[]).unwrap();
+    let height = snapshot["height"].as_u64().unwrap();
+    let spendable = snapshot["balance"]["spendable"]
+        .as_str()
+        .unwrap()
+        .parse::<u64>()
+        .unwrap();
+    assert_eq!(spendable, (height - 2) * 5_000_000_000);
+    let recipient = Recovery::generate(network)
+        .unwrap()
+        .spending_key(0)
+        .unwrap();
+    let destination = crypto::address(network, &crypto::owner(network, &recipient.public_key()));
+    let review = wallet
+        .execute(
+            json!({"op":"prepare","address":destination,"amount":"1.25","fee":"1000"}),
+            &[],
+        )
+        .unwrap();
+    assert_eq!(review["total"], "125001000");
+    let authorize = json!({"op":"send","approval":review["approval"]});
+    let receipt = wallet.execute(authorize.clone(), password).unwrap();
+    assert_eq!(receipt["state"], "mempool");
+    assert!(wallet.execute(authorize, password).is_err());
+    let payment = wallet
+        .execute(json!({"op":"payment-status","txid":receipt["txid"]}), &[])
+        .unwrap();
+    assert_eq!(payment["state"], "mempool");
+    let snapshot = wallet.execute(json!({"op":"wallet-view"}), &[]).unwrap();
+    let entries = snapshot["history"]["entries"].as_array().unwrap();
+    assert!(entries.iter().any(|row| row["txid"] == receipt["txid"]
+        && row["net"] == "-125001000"
+        && row["status"] == "pending"));
+    operator.stop().unwrap();
+}

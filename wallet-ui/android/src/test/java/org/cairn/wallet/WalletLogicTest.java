@@ -112,6 +112,8 @@ public final class WalletLogicTest {
         assertEquals("That password didn’t unlock this wallet.",WalletActivity.message("wallet-authentication-failed"));
         assertEquals("Add the node again by entering its address.",WalletActivity.message("phone-connection-upgrade"));
         assertEquals("Choose the network that matches this address or node.",WalletActivity.message("phone-network"));
+        assertEquals("Create or unlock your connection identity first.",WalletActivity.message("connection-identity-locked"));
+        assertEquals("The largest 128 spendable inputs cannot cover this amount and fee.",WalletActivity.message("input-limit-or-insufficient-funds"));
     }
     @org.junit.Test public void onlyCrossNetworkSwitchesWithoutWalletsRequireSetup(){
         org.junit.Assert.assertTrue(WalletActivity.requiresNetworkWallet("testnet","regtest",false));

@@ -22,7 +22,7 @@ foreach ($entry in Get-Content -LiteralPath (Join-Path $PSScriptRoot 'SHA256SUMS
     $verified[$relative] = $sha
 }
 $wallet = 'Windows/cairn-wallet-desktop.exe'
-$node = 'Windows/cairn-rust.exe'
+$node = 'Windows/cairn.exe'
 if (!$verified.ContainsKey($wallet) -or !$verified.ContainsKey($node)) { throw 'Incomplete Windows package.' }
 
 $root = (New-Item -ItemType Directory -Path $InstallRoot -Force).FullName

@@ -60,23 +60,23 @@ test "$(id -u)" = 65534
 printf 'Guest user ID: %s\n' "$(id -u)"
 cd /tmp
 tar -xzf /cairn-release.tar.gz
-cd Cairn-Rust-0.3-linux-x64
+cd Cairn-Linux-x64
 sha256sum -c SHA256SUMS > /tmp/checksums.log
 printf 'Verified package payload hashes: '
 wc -l < /tmp/checksums.log
 uname -srmo
-./cairn-rust --help > /tmp/help.log
-if [ -f ./install.sh ]; then
-    ./install.sh --prefix /tmp/cairn-installed
-    cmp ./cairn-rust /tmp/cairn-installed/bin/cairn-rust
-    /tmp/cairn-installed/bin/cairn-rust --help > /tmp/installed-help.log
+./Linux/cairn --help > /tmp/help.log
+if [ -f ./install-linux.sh ]; then
+    sh ./install-linux.sh --prefix /tmp/cairn-installed
+    cmp ./Linux/cairn /tmp/cairn-installed/bin/cairn
+    /tmp/cairn-installed/bin/cairn --help > /tmp/installed-help.log
     printf '%s\n' 'Installed and verified the Linux executable as an unprivileged user'
 fi
 ./demo.sh
 if [ -f /cairn-disk-full.sh ]; then
-    sh /cairn-disk-full.sh "$PWD/cairn-rust"
+    sh /cairn-disk-full.sh "$PWD/Linux/cairn"
 fi
-export CAIRN_TEST_BIN="$PWD/cairn-rust"
+export CAIRN_TEST_BIN="$PWD/Linux/cairn"
 for test in /cairn-test-*; do
     if [ -x "$test" ]; then
         printf 'Guest suite: %s\n' "$test"
@@ -138,7 +138,7 @@ try {
 }
 $results = Get-Content -LiteralPath $serial -Raw
 if ($results -notmatch '(?m)^CAIRN_LINUX_EXIT=0\r?$') { throw 'Linux guest checks did not complete successfully' }
-if ($TestDiskFull -and $results -notmatch '(?m)^CAIRN_DISK_FULL=backup_and_init_rejected_originals_preserved_recovery_verified\r?$') {
+if ($TestDiskFull -and $results -notmatch '(?m)^CAIRN_DISK_FULL=init_and_recovery_rejected_original_preserved_retry_verified\r?$') {
     throw 'Linux guest disk-full check did not complete successfully'
 }
 [ordered]@{guestPassed=$true;testedArchiveSha256=(Get-FileHash -LiteralPath $archivePath).Hash.ToLowerInvariant();

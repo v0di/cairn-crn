@@ -18,6 +18,8 @@ if ($Desktop) { $entries['Windows/cairn-wallet-desktop.exe'] = $Desktop }
 if ($AndroidApk) { $entries['Android/Cairn-Wallet-dev.apk'] = $AndroidApk }
 if ($AndroidBundle) { $entries['Android/Cairn-Wallet-unsigned.aab'] = $AndroidBundle }
 if (!$entries.Count) { throw 'Provide a validated Cairn executable or mobile package' }
+if ($WindowsCli -and $Desktop) { $entries['install-windows.ps1'] = Join-Path $PSScriptRoot 'install-wallet-windows.ps1' }
+if ($LinuxCli) { $entries['install-linux.sh'] = Join-Path $PSScriptRoot 'install-linux.sh' }
 foreach ($name in 'LICENSE','README.md','BUILD.md','VALIDATION_REPORT.md') {
     $entries[$name] = Join-Path $repo $name
 }

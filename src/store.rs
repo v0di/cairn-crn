@@ -63,12 +63,20 @@ fn check_identity(read: &redb::ReadTransaction, network: Network) -> Result<()> 
 
 impl Store {
     pub fn create(network: Network, path: &Path) -> Result<Self> {
+        let parent = path
+            .parent()
+            .filter(|path| !path.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        let staged = stage(parent, |_| Ok(()))?;
         let file = std::fs::OpenOptions::new()
             .read(true)
             .write(true)
-            .create_new(true)
-            .open(path)?;
-        Self::initialise(network, path, file)
+            .open(&staged.0)?;
+        drop(Self::initialise(network, &staged.0, file)?);
+        fs::hard_link(&staged.0, path)?;
+        drop(staged);
+        sync_directory(parent)?;
+        Self::open_archive(network, path)
     }
 
     fn initialise(network: Network, path: &Path, file: fs::File) -> Result<Self> {

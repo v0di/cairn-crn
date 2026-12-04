@@ -78,8 +78,11 @@ try {
     $build = Join-Path $repo 'wallet-ui/android/build/outputs'
     $apk = Join-Path $dest 'Cairn-Wallet-rustdev.apk'
     $aab = Join-Path $dest 'Cairn-Wallet-unsigned.aab'
-    Copy-Item -LiteralPath (Join-Path $build 'apk/live/debug/android-live-debug.apk') -Destination $apk
-    Copy-Item -LiteralPath (Join-Path $build 'bundle/liveRelease/android-live-release.aab') -Destination $aab
+    $apks = @(Get-ChildItem -LiteralPath (Join-Path $build 'apk/live/debug') -Filter '*-live-debug.apk' -File)
+    $bundles = @(Get-ChildItem -LiteralPath (Join-Path $build 'bundle/liveRelease') -Filter '*-live-release.aab' -File)
+    if ($apks.Count -ne 1 -or $bundles.Count -ne 1) { throw 'Expected one live APK and one live AAB' }
+    Copy-Item -LiteralPath $apks[0].FullName -Destination $apk
+    Copy-Item -LiteralPath $bundles[0].FullName -Destination $aab
     $androidBin = Join-Path $env:ANDROID_HOME 'build-tools/36.0.0'
     & (Join-Path $androidBin 'zipalign.exe') -c -P 16 4 $apk
     if ($LASTEXITCODE -ne 0) { throw 'APK alignment failed' }

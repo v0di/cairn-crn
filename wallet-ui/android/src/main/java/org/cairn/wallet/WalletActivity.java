@@ -1534,7 +1534,8 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
     static String message(String reason){
         return switch(reason==null?"":reason){
             case "password-length-12-to-1024"->"Use a password between 12 and 1,024 bytes.";
-            case "wallet-authentication","wallet-authentication-failed"->"That password didn’t unlock this wallet or identity.";
+            case "wallet-authentication-failed"->"That password didn’t unlock this wallet.";
+            case "wallet-authentication"->"That password didn’t unlock this wallet or identity.";
             case "wallet-file-missing"->"Put the encrypted wallet in your wallet directory or restore a backup.";
             case "wallet-directory-path"->"Choose an absolute wallet directory.";
             case "wallet-directory-unreadable"->"Cairn couldn’t read the wallet directory. Check access or choose another folder.";
