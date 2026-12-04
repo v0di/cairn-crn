@@ -1,0 +1,10 @@
+{
+  "blocks": 64,
+  "database_bytes": 544768,
+  "mine_commit_seconds": 189.257,
+  "reopen_seconds": 0.465,
+  "replay_seconds": 69.079,
+  "accept_p50_ms": 1154.974,
+  "accept_p95_ms": 1499.919,
+  "accept_p99_ms": 2103.063
+}

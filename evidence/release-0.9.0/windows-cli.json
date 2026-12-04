@@ -1,0 +1,11 @@
+{
+  "sha256": "325178facda83d98ce54023c5ae44ad55679a4a1adbcae42bbd6e3ee9a0e1eef",
+  "genesis": {
+    "mainnet": true,
+    "testnet": true,
+    "regtest": true
+  },
+  "minedHeight": 1,
+  "immatureGrains": 5000000000,
+  "independentReplayAndRecoveryAgree": true
+}

@@ -1,0 +1,37 @@
+{
+  "sampleIntervalMs": 200,
+  "scope": "Windows Regtest fixture, test runner and up to six isolated nodes",
+  "testExecutableSha256": "741cb13d9b95fc2267413774123e0c68fd5a4e28853f6c71bc466f84a37a9000",
+  "runs": [
+    {
+      "run": 1,
+      "seconds": 67.837,
+      "peakProcessCount": 7,
+      "peakAggregateWorkingSetMiB": 535.12,
+      "peakAggregatePrivateMiB": 477.69,
+      "peakAggregateHandles": 1005,
+      "peakAggregateThreads": 96,
+      "passed": true
+    },
+    {
+      "run": 2,
+      "seconds": 67.255,
+      "peakProcessCount": 7,
+      "peakAggregateWorkingSetMiB": 535.11,
+      "peakAggregatePrivateMiB": 477.52,
+      "peakAggregateHandles": 1002,
+      "peakAggregateThreads": 94,
+      "passed": true
+    },
+    {
+      "run": 3,
+      "seconds": 55.45,
+      "peakProcessCount": 7,
+      "peakAggregateWorkingSetMiB": 534.89,
+      "peakAggregatePrivateMiB": 477.17,
+      "peakAggregateHandles": 1002,
+      "peakAggregateThreads": 96,
+      "passed": true
+    }
+  ]
+}
