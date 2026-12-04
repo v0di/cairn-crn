@@ -274,8 +274,6 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
                 JSONObject value;
                 if(current){
                     if(core==null)throw new IllegalStateException("workspace-unavailable");
-                    if("select-wallet".equals(action.optString("op")))
-                        core.request(command("lock"),new byte[0]);
                     value=core.request(action,password);
                 }else{
                     try(var candidate=new RustBridge(getNoBackupFilesDir().getAbsolutePath(),target)){
@@ -1089,22 +1087,29 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
 
     void clearNodeScan(){clearNodeForm();problem="";render();}
 
+    void connectionIdentity(){
+        askPassword("Wallet connection identity",
+            "Use the password protecting your connection identity. A new identity has its own password.",false,password->
+            work(command("connection-identity"),password,next->{profile=next;confirm("Connection identity unlocked");}));
+    }
+
     void connectNode(){
         if(busy||screen!=CONNECT_NODE)return;
         if(!scannedNodeNetwork.isEmpty()&&!scannedNodeNetwork.equals(network))return;
         String address=nodeAddress.trim();
-        if(address.isEmpty()){problem="Enter a node hostname or IP and port.";render();return;}
+        if(address.isEmpty()){problem="Enter the node’s IP address and port.";render();return;}
         if(needsLocalNetworkPermission()&&localEndpoint(address)){
             allowLocalNetwork(this::connectNode);
             return;
         }
         String name=nodeName.trim().isEmpty()?"Wallet endpoint":nodeName.trim();
-        String fingerprint=nodeFingerprint.trim();
+        String fingerprint=nodeFingerprint.trim().toLowerCase(Locale.ROOT);
+        if(!fingerprint.matches("[0-9a-f]{128}")){problem="Enter the 128-character node identity fingerprint.";render();return;}
         if(nodeTrustReview){
             var prompt=new WalletDialog(this,ink,"Update trust for this node?",
                 "Confirm these details with the node operator before replacing the saved trust.");
             ink.add(prompt.content,ink.identifier(address),6);
-            ink.add(prompt.content,ink.identifier(fingerprint.isEmpty()?"Public certificate trust":fingerprint),6);
+            ink.add(prompt.content,ink.identifier(fingerprint),6);
             long scope=version;
             prompt.action("Verify and connect",true,()->{
                 closeDialog();
@@ -1368,11 +1373,14 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
     }
     void paymentStatus(boolean retry){
         String id=outcome.optString("txid");
-        call(next->{
-            String state=retry?"mempool":next.optString("state");
+        Consumer<JSONObject> apply=next->{
+            String state=next.optString("state");
             put(outcome,"state",state);
             if(state.equals("mempool")||state.startsWith("confirmed")){put(outcome,"uncertain",false);profile.remove("uncertain");}
-        },retry?"rebroadcast":"payment-status","txid",id);
+        };
+        if(retry)askPassword("Retry signed payment","Authorize a retry with your wallet password.",false,
+            password->work(command("rebroadcast","txid",id),password,apply));
+        else call(apply,"payment-status","txid",id);
     }
 
     @Override public boolean historyAvailable(){return view.optJSONObject("history")!=null;}
@@ -1526,7 +1534,7 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
     static String message(String reason){
         return switch(reason==null?"":reason){
             case "password-length-12-to-1024"->"Use a password between 12 and 1,024 bytes.";
-            case "wallet-authentication-failed"->"That password didn’t unlock this wallet.";
+            case "wallet-authentication","wallet-authentication-failed"->"That password didn’t unlock this wallet or identity.";
             case "wallet-file-missing"->"Put the encrypted wallet in your wallet directory or restore a backup.";
             case "wallet-directory-path"->"Choose an absolute wallet directory.";
             case "wallet-directory-unreadable"->"Cairn couldn’t read the wallet directory. Check access or choose another folder.";
@@ -1547,7 +1555,11 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
             case "android-local-permission"->"Allow local network access to connect to your Wi-Fi node. You can also grant it in Android Settings.";
             case "phone-connection-upgrade"->"Add the node again by entering its address.";
             case "phone-identity"->"Node identity could not be verified. Check the hostname or enter the fingerprint supplied by the node operator.";
-            case "phone-fingerprint"->"Enter the 64-character certificate fingerprint from the node operator.";
+            case "phone-fingerprint","node-fingerprint"->"Enter the 128-character node identity fingerprint from the node operator.";
+            case "connection-identity-locked"->"Create or unlock your connection identity first.";
+            case "connection-pin","node-identity","identity-pin"->"The node identity did not match. Verify the fingerprint with the operator.";
+            case "connection-denied","identity-denied"->"Ask the node operator to authorize your wallet connection identity.";
+            case "input-limit-or-insufficient-funds"->"The largest 128 spendable inputs cannot cover this amount and fee.";
             case "node-trust-confirmation"->"The saved trust for this address differs. Verify the change with the node operator.";
             case "node-trust-selection"->"The saved node changed. Review its connection details again.";
             case "node-connection-record"->"Enter the node’s current connection details.";

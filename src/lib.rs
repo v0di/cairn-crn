@@ -1,35 +1,29 @@
 #![forbid(unsafe_code)]
 
-pub mod codec;
-pub mod consensus;
-pub mod fees;
+mod chain_index;
+pub mod crypto;
+mod discovery;
+mod hybrid_tls;
 pub mod ledger;
+mod network;
 pub mod node;
-pub mod phone;
-pub mod phone_wallet;
-pub mod rpc;
+pub mod operator;
+pub mod payment;
+pub mod pow;
+pub mod release;
 pub mod store;
-mod traffic;
+pub mod transaction;
+pub mod transport;
 pub mod wallet;
 pub mod wallet_client;
-mod wallet_snapshot;
-mod wallet_updates;
-pub mod wire;
+pub mod wallet_file;
+pub mod wallet_session;
 
-pub type RunResult<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
-
-pub fn hex_array<const N: usize>(value: &str) -> Result<[u8; N]> {
-    require(
-        value.len() == N * 2
-            && value
-                .bytes()
-                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
-        "hex",
-    )?;
-    let mut bytes = [0; N];
-    hex::decode_to_slice(value, &mut bytes).map_err(|_| "hex")?;
-    Ok(bytes)
-}
+pub type Result<T> = std::result::Result<T, &'static str>;
+pub type RunResult<T> = transport::Result<T>;
+pub type Digest = [u8; 64];
+pub use network::Network;
+pub const MAX_MONEY: u64 = 3_700_000_000_000_000;
 
 pub fn now() -> u64 {
     std::time::SystemTime::now()
@@ -38,8 +32,24 @@ pub fn now() -> u64 {
         .as_secs()
 }
 
-pub type Result<T> = std::result::Result<T, &'static str>;
-
 fn require(condition: bool, error: &'static str) -> Result<()> {
     condition.then_some(()).ok_or(error)
+}
+
+struct Reader<'a>(&'a [u8]);
+
+impl<'a> Reader<'a> {
+    fn take(&mut self, length: usize) -> Result<&'a [u8]> {
+        let (value, rest) = self.0.split_at_checked(length).ok_or("truncated-data")?;
+        self.0 = rest;
+        Ok(value)
+    }
+
+    fn fixed<const N: usize>(&mut self) -> Result<[u8; N]> {
+        self.take(N)?.try_into().map_err(|_| "field-length")
+    }
+
+    fn end(self) -> Result<()> {
+        require(self.0.is_empty(), "trailing-data")
+    }
 }

@@ -1,20 +1,14 @@
 param(
     [switch]$Offline,
-    [switch]$WalletUi,
-    [string]$Evidence = 'evidence/m35-android-maven.json'
+    [string]$Evidence = 'evidence/android-maven.json'
 )
 $ErrorActionPreference = 'Stop'
 if (!$env:JAVA_HOME -or !$env:ANDROID_HOME) { throw 'Set JAVA_HOME and ANDROID_HOME' }
 $repo = Split-Path -Parent $PSScriptRoot
 $target = Join-Path $repo $Evidence
 $options = @('--no-daemon','--max-workers=2')
-$project = Join-Path $repo 'mobile/android'
-if ($WalletUi) {
-    $project = Join-Path $repo 'wallet-ui/android'
-    $options += @('-I',(Join-Path $PSScriptRoot 'wallet-ui-android-inventory.gradle'),'walletDependencyAudit')
-} else {
-    $options += ':app:cairnInventory'
-}
+$project = Join-Path $repo 'wallet-ui/android'
+$options += @('-I',(Join-Path $PSScriptRoot 'wallet-ui-android-inventory.gradle'),'walletDependencyAudit')
 if ($Offline) { $options += '--offline' }
 Push-Location $project
 try {
@@ -48,6 +42,7 @@ for ($begin = 0; $begin -lt $queries.Count; $begin += 100) {
         }
     }
 }
+New-Item -ItemType Directory -Force -Path (Split-Path -Parent $target) | Out-Null
 [ordered]@{checkedAt=[DateTimeOffset]::UtcNow.ToString('o');database='OSV';dependencies=$rows;advisories=$advisories} |
     ConvertTo-Json -Depth 7 | Set-Content -Encoding utf8 -LiteralPath $target
 $runtime = @($advisories | Where-Object { $_.scopes -contains 'runtime' })

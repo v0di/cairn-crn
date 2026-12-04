@@ -1,0 +1,513 @@
+use cairn::Network;
+use std::{
+    io::{self, BufRead, BufReader, Write},
+    net::TcpListener,
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+    thread,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+use cairn::{
+    crypto,
+    ledger::Block,
+    node::{self, Admission, Client, Node, Peer, TransactionStatus},
+    pow,
+    store::Store,
+    transaction::{Body, Outpoint, Output, Transaction},
+    transport::{Identity, Service},
+    wallet::Recovery,
+    wallet_file,
+    wallet_session::WalletSession,
+};
+
+const TIMEOUT: Duration = Duration::from_secs(20);
+
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new() -> Self {
+        let mut random = [0; 16];
+        getrandom::getrandom(&mut random).unwrap();
+        let file = std::env::temp_dir().join(format!("cairn-net-{}", hex::encode(random)));
+        std::fs::create_dir(&file).unwrap();
+        Self(file)
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        for i in 0..6 {
+            let _ = std::fs::remove_file(self.0.join(format!("node-{i}.redb")));
+        }
+        for name in [
+            "sender.cpw",
+            "payment.tx",
+            "existing.tx",
+            "recovered.redb",
+            "main.redb",
+            "test.redb",
+        ] {
+            let _ = std::fs::remove_file(self.0.join(name));
+        }
+        let _ = std::fs::remove_dir(&self.0);
+    }
+}
+
+struct Process {
+    child: Child,
+    peer: Peer,
+}
+
+impl Process {
+    fn start(path: &Path, wallet: &Identity, follow: Option<Peer>) -> Self {
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "node_process_entry", "--nocapture"])
+            .env("CAIRN_TEST_NODE_DATABASE", path)
+            .env("CAIRN_TEST_NETWORK", wallet.network().name())
+            .env("CAIRN_TEST_WALLET_PIN", hex::encode(wallet.id()))
+            .env(
+                "CAIRN_TEST_SYNC_PEER",
+                follow.map_or_else(String::new, node::invitation),
+            )
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .unwrap();
+        let (tx, rx) = mpsc::channel();
+        let output = BufReader::new(child.stdout.take().unwrap());
+        thread::spawn(move || {
+            for line in output.lines().map_while(std::result::Result::ok) {
+                if let Some(invitation) = line.strip_prefix("CAIRN_TEST_READY ") {
+                    let _ = tx.send(invitation.to_string());
+                }
+            }
+        });
+        let invitation = match rx.recv_timeout(TIMEOUT) {
+            Ok(invitation) => invitation,
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("node did not start: {error}");
+            }
+        };
+        Self {
+            child,
+            peer: node::parse_invitation(&invitation).unwrap(),
+        }
+    }
+
+    fn stop(&mut self) -> bool {
+        if let Some(mut input) = self.child.stdin.take() {
+            let _ = input.write_all(b"stop\n");
+        }
+        let start = Instant::now();
+        while start.elapsed() < TIMEOUT {
+            if let Some(status) = self.child.try_wait().unwrap() {
+                return status.success();
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        false
+    }
+
+    fn crash(&mut self) {
+        self.child.kill().unwrap();
+        assert!(!self.child.wait().unwrap().success());
+    }
+}
+
+impl Drop for Process {
+    fn drop(&mut self) {
+        let _ = self.stop();
+    }
+}
+
+#[test]
+fn node_process_entry() {
+    let Some(path) = std::env::var_os("CAIRN_TEST_NODE_DATABASE") else {
+        return;
+    };
+    let path = Path::new(&path);
+    let wallet_pin = hex::decode(std::env::var("CAIRN_TEST_WALLET_PIN").unwrap())
+        .unwrap()
+        .try_into()
+        .unwrap();
+    let follow = std::env::var("CAIRN_TEST_SYNC_PEER").unwrap();
+    let network =
+        Network::named(&std::env::var("CAIRN_TEST_NETWORK").unwrap_or_else(|_| "regtest".into()))
+            .unwrap();
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let store = if path.exists() {
+        Store::open(network, path, now)
+    } else {
+        Store::create(network, path)
+    }
+    .unwrap();
+    let node = Arc::new(Node::new(store).unwrap());
+    let identity = Arc::new(Identity::generate(network).unwrap());
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_input = Arc::clone(&stop);
+    thread::spawn(move || {
+        let mut input = String::new();
+        let _ = io::stdin().read_line(&mut input);
+        stop_input.store(true, Ordering::Relaxed);
+    });
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let peer = Peer {
+        network,
+        endpoint: listener.local_addr().unwrap(),
+        id: identity.id(),
+    };
+    // The serial libtest formatter can print the test name before uncaptured output.
+    println!("\nCAIRN_TEST_READY {}", node::invitation(peer));
+    thread::scope(|scope| {
+        let peers = if follow.is_empty() {
+            vec![]
+        } else {
+            vec![node::parse_invitation(&follow).unwrap()]
+        };
+        let manager = Arc::clone(&node);
+        let key = Arc::clone(&identity);
+        let signal = Arc::clone(&stop);
+        scope.spawn(move || {
+            manager
+                .follow_network(&peers, &key, peer.endpoint, &signal)
+                .unwrap()
+        });
+        let admission = Admission {
+            open_peers: true,
+            wallets: [wallet_pin].into(),
+            ..Admission::default()
+        };
+        let result = node.serve(listener, identity, Arc::new(admission), &stop);
+        stop.store(true, Ordering::Relaxed);
+        result.unwrap();
+    });
+}
+
+#[test]
+fn mainnet_and_testnet_serve_independent_genesis_over_loopback() {
+    let scratch = Scratch::new();
+    let main = Identity::generate(Network::Mainnet).unwrap();
+    let test = Identity::generate(Network::Testnet).unwrap();
+    let mut main_node = Process::start(&scratch.0.join("main.redb"), &main, None);
+    let mut test_node = Process::start(&scratch.0.join("test.redb"), &test, None);
+    let mut main_client = Client::connect(main_node.peer, &main, Service::Wallet).unwrap();
+    let mut test_client = Client::connect(test_node.peer, &test, Service::Wallet).unwrap();
+    let main_tip = main_client.status().unwrap();
+    let test_tip = test_client.status().unwrap();
+    assert_eq!(main_tip.height, 0);
+    assert_eq!(test_tip.height, 0);
+    assert_eq!(main_tip.tip, Block::genesis(Network::Mainnet).header.id());
+    assert_eq!(test_tip.tip, Block::genesis(Network::Testnet).header.id());
+    assert_ne!(main_tip.tip, test_tip.tip);
+    let wrong = Peer {
+        network: Network::Testnet,
+        ..main_node.peer
+    };
+    assert!(Client::connect(wrong, &test, Service::Wallet).is_err());
+    drop((main_client, test_client));
+    assert!(main_node.stop());
+    assert!(test_node.stop());
+}
+
+fn await_result<F: FnMut() -> bool>(label: &str, mut check: F) {
+    let start = Instant::now();
+    while start.elapsed() < TIMEOUT {
+        if check() {
+            return;
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    panic!("timed out: {label}");
+}
+
+fn mine_at(client: &mut Client, owner: &[u8; 64], time: u64, extra: u64) -> Block {
+    let mut candidate = client.template(owner, extra).unwrap();
+    candidate.header.time = time;
+    candidate.header = pow::mine(
+        &candidate.header,
+        300,
+        1,
+        pow::MEMORY_KIB,
+        &AtomicBool::new(false),
+    )
+    .unwrap()
+    .expect("proof");
+    assert!(client.submit_block(&candidate).unwrap());
+    candidate
+}
+
+#[test]
+fn five_nodes_sync_mine_relay_and_reorganize_over_authenticated_transport() {
+    let scratch = Scratch::new();
+    let wallet = Identity::generate(Network::Regtest).unwrap();
+    let alien = Identity::generate(Network::Regtest).unwrap();
+    let miner = Identity::generate(Network::Regtest).unwrap();
+    let recovery = Recovery::generate(Network::Regtest).unwrap();
+    let key = recovery.spending_key(0).unwrap();
+    let owner = crypto::owner(Network::Regtest, &key.public_key());
+    let wallet_path = scratch.0.join("sender.cpw");
+    let password = b"disposable integration fixture";
+    wallet_file::create(&wallet_path, &recovery, password).unwrap();
+    drop(recovery);
+    let mut session = WalletSession::unlock(Network::Regtest, &wallet_path, password, 0).unwrap();
+    assert_eq!(session.address(), crypto::address(Network::Regtest, &owner));
+    let recipient = crypto::owner(
+        Network::Regtest,
+        &Recovery::generate(Network::Regtest)
+            .unwrap()
+            .spending_key(0)
+            .unwrap()
+            .public_key(),
+    );
+    let epoch = Block::genesis(Network::Regtest).header.time;
+    let mut source = Process::start(&scratch.0.join("node-0.redb"), &wallet, None);
+    let mut followers: Vec<_> = (1..5)
+        .map(|n| {
+            Process::start(
+                &scratch.0.join(format!("node-{n}.redb")),
+                &wallet,
+                Some(source.peer),
+            )
+        })
+        .collect();
+    let mut source_miner = Client::connect(source.peer, &miner, Service::Peer).unwrap();
+    let mut source_wallet = Client::connect(source.peer, &wallet, Service::Wallet).unwrap();
+    assert!(Client::connect(source.peer, &alien, Service::Wallet).is_err());
+    assert!(source_wallet.template(&owner, 0).is_err());
+    let mut blocks = Vec::new();
+    for step in 0..3 {
+        blocks.push(mine_at(
+            &mut source_miner,
+            &owner,
+            epoch + 130 + step * 10,
+            step,
+        ));
+    }
+    let prev = Outpoint {
+        txid: blocks[0].transactions()[0].id(),
+        index: 0,
+    };
+    let amount = 499_999_990;
+    let fee = 1_000;
+    let destination = crypto::address(Network::Regtest, &recipient);
+    let outbox = scratch.0.join("payment.tx");
+    let existing = scratch.0.join("existing.tx");
+    std::fs::write(&existing, b"unchanged").unwrap();
+    assert_eq!(
+        session.balance(&mut source_wallet).unwrap().spendable,
+        5_000_000_000
+    );
+    assert!(
+        session
+            .review_payment(&mut source_wallet, &destination, amount, 0)
+            .is_err()
+    );
+    assert!(
+        session
+            .authorize_payment(&mut source_wallet, &outbox)
+            .is_err()
+    );
+    let mut stale = WalletSession::unlock(Network::Regtest, &wallet_path, password, 0).unwrap();
+    stale
+        .review_payment(&mut source_wallet, &destination, amount, fee)
+        .unwrap();
+    session
+        .review_payment(&mut source_wallet, &destination, amount, fee)
+        .unwrap();
+    assert!(
+        session
+            .authorize_payment(&mut source_wallet, &existing)
+            .is_err()
+    );
+    assert_eq!(std::fs::read(&existing).unwrap(), b"unchanged");
+    let review = session
+        .review_payment(&mut source_wallet, &destination, amount, fee)
+        .unwrap();
+    assert_eq!(review.total, 500_000_990);
+    assert_eq!(review.input_count, 1);
+    let draft = session
+        .authorize_payment(&mut source_wallet, &outbox)
+        .unwrap();
+    assert!(
+        session
+            .authorize_payment(&mut source_wallet, &outbox)
+            .is_err()
+    );
+    assert_eq!(draft.body().inputs, vec![prev]);
+    assert_eq!(draft.body().outputs[1].amount, 5_000_000_000 - fee - amount);
+    let signed = std::fs::read(&outbox).unwrap();
+    assert_eq!(signed, draft.encode());
+    let id = source_wallet
+        .submit_transaction(&Transaction::decode(&signed).unwrap())
+        .unwrap();
+    assert!(
+        stale
+            .authorize_payment(&mut source_wallet, &existing)
+            .is_err()
+    );
+    assert_eq!(
+        source_wallet.transaction_status(&id).unwrap(),
+        TransactionStatus::Pending
+    );
+    let pending = source_wallet.history(&recipient, None).unwrap();
+    assert_eq!(pending.entries.len(), 1);
+    assert_eq!(pending.entries[0].id, id);
+    assert_eq!(pending.entries[0].height, 0);
+    assert_eq!(pending.entries[0].net, 499_999_990);
+    let debits = source_wallet.history(&owner, None).unwrap();
+    assert_eq!(
+        debits.entries.iter().find(|row| row.id == id).unwrap().net,
+        -500_000_990
+    );
+    let competing = Transaction::authorize(
+        Body {
+            network: Network::Regtest,
+            height: 0,
+            extra: 0,
+            inputs: vec![prev],
+            outputs: vec![Output {
+                owner,
+                amount: 4_999_998_000,
+            }],
+        },
+        &[&key],
+    )
+    .unwrap();
+    assert!(source_wallet.submit_transaction(&competing).is_err());
+    for follower in &followers {
+        await_result("transaction relay", || {
+            Client::connect(follower.peer, &wallet, Service::Wallet)
+                .and_then(|mut client| client.balance(&recipient))
+                .is_ok_and(|balance| balance.incoming == amount && balance.spendable == 0)
+        });
+    }
+    let fourth = mine_at(&mut source_miner, &owner, epoch + 160, 3);
+    assert_eq!(fourth.transactions().len(), 2);
+    for follower in &followers {
+        await_result("four-block convergence", || {
+            Client::connect(follower.peer, &wallet, Service::Wallet)
+                .and_then(|mut client| client.balance(&recipient))
+                .is_ok_and(|balance| {
+                    balance.status.tip == fourth.header.id()
+                        && balance.spendable == amount
+                        && balance.incoming == 0
+                })
+        });
+    }
+    assert_eq!(
+        source_wallet.transaction_status(&id).unwrap(),
+        TransactionStatus::Confirmed(4)
+    );
+    let confirmed = source_wallet.history(&recipient, None).unwrap();
+    assert_eq!(confirmed.entries.len(), 1);
+    assert_eq!(confirmed.entries[0].net, 499_999_990);
+    assert_eq!(confirmed.entries[0].height, 4);
+    assert_eq!(confirmed.status.tip, fourth.header.id());
+
+    let mut rival = Process::start(&scratch.0.join("node-5.redb"), &wallet, None);
+    let mut rival_miner = Client::connect(rival.peer, &miner, Service::Peer).unwrap();
+    let mut alternate = Vec::new();
+    for step in 1..=3 {
+        alternate.push(mine_at(
+            &mut rival_miner,
+            &recipient,
+            epoch + step,
+            50 + step,
+        ));
+    }
+    for (position, block) in alternate.iter().enumerate() {
+        assert_eq!(source_miner.submit_block(block).unwrap(), position == 2);
+    }
+    let winning = alternate.last().unwrap().header.id();
+    for follower in &followers {
+        await_result("shorter greater-work network fork", || {
+            Client::connect(follower.peer, &wallet, Service::Wallet)
+                .and_then(|mut client| client.balance(&recipient))
+                .is_ok_and(|balance| {
+                    balance.status.tip == winning
+                        && balance.status.height == 3
+                        && balance.spendable == 5_000_000_000
+                        && balance.immature == 10_000_000_000
+                })
+        });
+    }
+    assert_eq!(
+        source_wallet.transaction_status(&id).unwrap(),
+        TransactionStatus::Unknown
+    );
+    let replaced = source_wallet.history(&recipient, None).unwrap();
+    assert_eq!(replaced.status.tip, winning);
+    assert_eq!(replaced.entries.len(), 3);
+    assert!(
+        replaced
+            .entries
+            .iter()
+            .all(|row| row.coinbase && row.net == 5_000_000_000)
+    );
+    assert!(
+        source_wallet
+            .history(&recipient, Some((confirmed.status.tip, 4, id)))
+            .is_err()
+    );
+    assert!(rival.stop());
+    assert!(source.stop());
+    let mut survivor = Client::connect(followers[0].peer, &miner, Service::Peer).unwrap();
+    let surviving_block = mine_at(&mut survivor, &recipient, epoch + 4, 100);
+    let winning = surviving_block.header.id();
+    for follower in &followers[1..] {
+        await_result("peer discovery survives seed shutdown", || {
+            Client::connect(follower.peer, &wallet, Service::Wallet)
+                .and_then(|mut client| client.status())
+                .is_ok_and(|status| status.tip == winning)
+        });
+    }
+    let (first, remaining) = followers.split_first_mut().unwrap();
+    first.crash();
+    for follower in remaining {
+        assert!(follower.stop());
+    }
+    let interrupted = scratch.0.join("node-1.redb");
+    let recovered = scratch.0.join("recovered.redb");
+    let clock = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let original = std::fs::read(&interrupted).unwrap();
+    assert_eq!(
+        Store::recover(Network::Regtest, &interrupted, &recovered, clock).unwrap(),
+        winning
+    );
+    assert_eq!(std::fs::read(interrupted).unwrap(), original);
+    let mut restarted = Process::start(&recovered, &wallet, None);
+    let mut client = Client::connect(restarted.peer, &wallet, Service::Wallet).unwrap();
+    assert_eq!(client.status().unwrap().tip, winning);
+    assert_eq!(
+        client.balance(&recipient).unwrap().spendable,
+        10_000_000_000
+    );
+    let recovered_history = client.history(&recipient, None).unwrap();
+    assert_eq!(
+        recovered_history
+            .entries
+            .iter()
+            .map(|row| row.net)
+            .sum::<i64>(),
+        20_000_000_000
+    );
+    assert_eq!(recovered_history.status.tip, winning);
+    assert!(restarted.stop());
+}

@@ -1,7 +1,0 @@
-{
-  "images": [
-    { "filename": "CairnMark.png", "idiom": "universal" },
-    { "filename": "CairnMarkNight.png", "idiom": "universal", "appearances": [{ "appearance": "luminosity", "value": "dark" }] }
-  ],
-  "info": { "author": "xcode", "version": 1 }
-}

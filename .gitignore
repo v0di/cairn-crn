@@ -15,5 +15,9 @@
 /var/
 /dist/
 *.wallet
+*.cpw
+*.idn
 *.redb
 *.token
+*.p12
+*.keystore

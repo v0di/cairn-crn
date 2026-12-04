@@ -1,1707 +1,1528 @@
 use std::{
-    collections::{BTreeMap, BTreeSet, VecDeque},
+    collections::{BTreeMap, BTreeSet},
     io,
-    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream},
+    net::{IpAddr, Shutdown, SocketAddr, TcpListener, TcpStream},
     sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        Arc, Mutex, MutexGuard, TryLockError,
+        atomic::{AtomicBool, Ordering},
     },
     thread::{self, JoinHandle},
-    time::{Duration, Instant},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
-
-use serde_json::{Value, json};
 
 use crate::{
-    RunResult,
-    codec::{
-        HEADER_BYTES, Header, Id, MAX_BLOCK, MAX_TX, Outpoint, Output, Tx, encode_block, encode_tx,
-    },
-    consensus::{Network, asert, block_id, merkle, subsidy, tx_id},
-    fees::{self, FeeRate},
-    hex_array, now,
-    store::{Admission, BLOCKS_PER_LOCATOR, Store},
-    traffic::{Metered, Traffic},
-    wallet::{DUST, random},
-    wire::{self, Budget, PEER_MAGIC},
+    Digest, Network, Reader,
+    chain_index::Movement,
+    crypto,
+    discovery::{self, Announcement},
+    ledger::{Activity, Block, Chain},
+    pow::{VerifiedHeader, Verifier},
+    store::Store,
+    transaction::{self, Outpoint, Transaction},
+    transport::{Channel, Connector, Identity, Listener, Result, Service},
 };
 
-const MAX_POOL_BYTES: usize = 8 * 1024 * 1024;
-const MAX_POOL: usize = 2048;
 const MAX_PEERS: usize = 16;
-const MAX_OUTBOUND: usize = 8;
-const INBOUND_RETRY: Duration = Duration::from_secs(6);
-const SYNC_INTERVAL: Duration = Duration::from_secs(3);
-const BLOCK_PROGRESS_TIMEOUT: Duration = Duration::from_secs(25);
-const STALL_COOLDOWN: Duration = Duration::from_secs(9);
-const RESPONSE_QUEUE: usize = 64;
+const INBOUND_PER_HOST: usize = 4;
+const INBOUND_PER_GROUP: usize = 6;
+const MAX_REQUESTS: usize = 2048;
+const BUSY_RETRY_MS: [u64; 7] = [5, 15, 40, 100, 200, 400, 400];
+const MAX_LOCATORS: usize = 24;
+const SYNC_PAGE: usize = 16;
+const POOL_BYTES: usize = 4 * transaction::MAX_BYTES;
+const POOL_COUNT: usize = 512;
+const TRANSACTION_PAGE: usize = 64;
+pub(crate) const HISTORY_PAGE: usize = 8;
+const CONNECT_TIME: Duration = Duration::from_secs(4);
+const OK: u8 = 0x80;
+const ERROR: u8 = 0x81;
+const STATUS: u8 = 1;
+const BALANCE: u8 = 2;
+const COINS: u8 = 3;
+const SUBMIT_TX: u8 = 4;
+const NEXT_BLOCKS: u8 = 5;
+const BLOCK: u8 = 6;
+const TEMPLATE: u8 = 7;
+const SUBMIT_BLOCK: u8 = 8;
+const INVENTORY: u8 = 9;
+const TRANSACTION: u8 = 10;
+const TX_STATUS: u8 = 11;
+const ADVERTISE: u8 = 12;
+const PEERS: u8 = 13;
+const SIGNING_PREVOUTS: u8 = 14;
+const WALLET_HISTORY: u8 = 15;
+const ACTIVITY_PAGE: usize = 32;
 
-fn record_timing(stage: &str, started: Instant) {
-    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    if *ENABLED.get_or_init(|| std::env::var_os("CAIRN_LOG_TIMINGS").is_some()) {
-        eprintln!(
-            "{}",
-            json!({"event":"node-timing","stage":stage,"durationUs":started.elapsed().as_micros()})
-        );
-    }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Status {
+    pub height: u32,
+    pub tip: Digest,
 }
 
-#[derive(Clone, Copy)]
-pub struct PoolPolicy {
-    pub max_bytes: usize,
-    pub max_transactions: usize,
-    pub minimum_rate: FeeRate,
-    pub lifetime: Duration,
-    pub replace_by_fee: bool,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Balance {
+    pub status: Status,
+    pub spendable: u64,
+    pub immature: u64,
+    pub reserved: u64,
+    pub incoming: u64,
 }
 
-impl Default for PoolPolicy {
-    fn default() -> Self {
-        Self {
-            max_bytes: MAX_POOL_BYTES,
-            max_transactions: MAX_POOL,
-            minimum_rate: FeeRate::new(0).expect("zero relay rate"),
-            lifetime: Duration::from_secs(14 * 24 * 60 * 60),
-            replace_by_fee: false,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AvailableCoin {
+    pub point: Outpoint,
+    pub amount: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TransactionStatus {
+    Unknown,
+    Pending,
+    Confirmed(u32),
+}
+
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub struct Peer {
+    pub network: Network,
+    pub endpoint: SocketAddr,
+    pub id: Digest,
+}
+
+#[derive(Default)]
+pub struct Admission {
+    pub peers: BTreeSet<Digest>,
+    pub wallets: BTreeSet<Digest>,
+    pub open_peers: bool,
+}
+
+impl Admission {
+    fn allows(&self, service: Service, id: &Digest) -> bool {
+        match service {
+            Service::Peer => self.open_peers || self.peers.contains(id),
+            Service::Wallet => self.wallets.contains(id),
         }
     }
 }
 
-#[derive(Clone, Copy, Eq, PartialEq)]
-struct Score {
-    fee: u64,
-    bytes: usize,
-    id: Id,
+pub struct Node {
+    state: Mutex<State>,
+    proofs: Mutex<Verifier>,
 }
 
-impl Score {
-    fn rate_cmp(&self, other: &Self) -> std::cmp::Ordering {
-        (u128::from(self.fee) * other.bytes as u128)
-            .cmp(&(u128::from(other.fee) * self.bytes as u128))
+struct State {
+    store: Store,
+    pool: Pool,
+    peers: BTreeMap<Digest, PeerRecord>,
+}
+
+#[derive(Clone)]
+struct PeerRecord {
+    peer: Peer,
+    expires: u64,
+    raw: Arc<[u8]>,
+}
+
+impl PeerRecord {
+    fn new(announcement: Announcement, bytes: &[u8]) -> Self {
+        Self {
+            peer: announcement.peer,
+            expires: announcement.expires,
+            raw: bytes.into(),
+        }
     }
 }
 
-impl Ord for Score {
-    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-        self.rate_cmp(other)
-            .then_with(|| other.id.cmp(&self.id))
-            .then_with(|| self.fee.cmp(&other.fee))
-            .then_with(|| self.bytes.cmp(&other.bytes))
-    }
-}
-
-impl PartialOrd for Score {
-    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-struct PoolEntry {
+struct Pending {
     raw: Vec<u8>,
-    score: Score,
-    added: Instant,
-    inputs: Vec<Outpoint>,
-    outputs: Vec<Output>,
-    spending: BTreeMap<Id, u64>,
-}
-
-struct ReplacedEntry {
-    by: Id,
-    score: Score,
-    added: Instant,
-    spending: BTreeMap<Id, u64>,
-    outputs: Vec<Output>,
+    transaction: Transaction,
+    fee: u64,
+    movements: Vec<Movement>,
+    timestamp: u64,
 }
 
 #[derive(Default)]
 struct Pool {
-    entries: BTreeMap<Id, PoolEntry>,
-    ranked: BTreeSet<Score>,
-    expiry: BTreeSet<(Instant, Id)>,
-    spent: BTreeMap<Outpoint, Id>,
-    incoming: BTreeMap<Id, u64>,
-    replacements: BTreeMap<Id, ReplacedEntry>,
+    entries: BTreeMap<Digest, Pending>,
+    reserved: BTreeSet<Outpoint>,
     bytes: usize,
-    admitted: u64,
 }
 
 impl Pool {
-    fn unconfirmed(&self, owner: Id) -> u64 {
-        self.incoming.get(&owner).copied().unwrap_or_default()
-    }
-
-    fn remove(&mut self, id: Id) {
-        let Some(entry) = self.entries.remove(&id) else {
-            return;
-        };
-        self.ranked.remove(&entry.score);
-        self.expiry.remove(&(entry.added, id));
-        self.bytes -= entry.raw.len();
-        for point in entry.inputs {
-            self.spent.remove(&point);
+    fn accept(&mut self, chain: &Chain, raw: &[u8]) -> Result<Digest> {
+        let tx = Transaction::decode(raw)?;
+        if tx.body().network != chain.network() {
+            return Err("transaction-network".into());
         }
-        for output in entry.outputs {
-            if let std::collections::btree_map::Entry::Occupied(mut amount) =
-                self.incoming.entry(output.owner)
-            {
-                *amount.get_mut() -= output.amount;
-                if *amount.get() == 0 {
-                    amount.remove();
-                }
-            }
-        }
-    }
-
-    fn expire(&mut self, policy: PoolPolicy) {
-        let clock = Instant::now();
-        while let Some(&(added, id)) = self.expiry.first() {
-            if clock.saturating_duration_since(added) < policy.lifetime {
-                break;
-            }
-            self.remove(id);
-        }
-    }
-
-    fn add(
-        &mut self,
-        store: &Store,
-        policy: PoolPolicy,
-        raw: Vec<u8>,
-        added: Instant,
-    ) -> RunResult<Id> {
-        let id = tx_id(&raw);
-        if self.entries.contains_key(&id) {
+        let id = tx.id();
+        if self.entries.contains_key(&id) || chain.confirmed_height(&id)?.is_some() {
             return Ok(id);
         }
-        if raw.len() > policy.max_bytes {
+        if self.entries.len() >= POOL_COUNT || raw.len() > POOL_BYTES.saturating_sub(self.bytes) {
             return Err("mempool-capacity".into());
         }
-        let tx = Tx::decode(&raw)?;
-        let conflict = tx
+        if tx
+            .body()
             .inputs
             .iter()
-            .find_map(|input| self.spent.get(&input.point).copied());
-        let previous = if let Some(conflict) = conflict {
-            let existing = &self.entries[&conflict];
-            // Require exactly the original confirmed inputs. This policy does
-            // not introduce multi-conflict replacements or unconfirmed chains.
-            if !policy.replace_by_fee
-                || tx.inputs.len() != existing.inputs.len()
-                || tx
-                    .inputs
-                    .iter()
-                    .any(|input| self.spent.get(&input.point) != Some(&conflict))
-            {
-                return Err("mempool-conflict".into());
-            }
-            Some(existing.score)
-        } else {
-            None
-        };
-        if tx.outputs.iter().any(|out| out.amount < DUST) {
-            return Err("mempool-dust".into());
+            .any(|point| self.reserved.contains(point))
+        {
+            return Err("mempool-conflict".into());
         }
-        let (fee, spending) = store.pending_accounting(&tx)?;
-        if fee < policy.minimum_rate.payment_fee(raw.len())? {
+        let fee = chain.validate_pending(&tx)?;
+        if fee < raw.len().div_ceil(1024) as u64 {
             return Err("mempool-fee".into());
         }
-        let score = Score {
-            fee,
-            bytes: raw.len(),
-            id,
-        };
-        if let Some(old) = previous {
-            let increment = FeeRate::new(1000)?.fee(score.bytes)?.max(1);
-            if old
-                .fee
-                .checked_add(increment)
-                .is_none_or(|minimum| fee < minimum)
-                || !score.rate_cmp(&old).is_gt()
-            {
-                return Err("mempool-replacement-fee".into());
-            }
-            if self.bytes - old.bytes + score.bytes > policy.max_bytes {
-                return Err("mempool-capacity".into());
-            }
-        }
-        let mut count = self.entries.len() + 1;
-        let mut bytes = self.bytes + raw.len();
-        if let Some(old) = previous {
-            count -= 1;
-            bytes -= old.bytes;
-        }
-        let mut evicted = Vec::new();
-        for other in &self.ranked {
-            if count <= policy.max_transactions && bytes <= policy.max_bytes {
-                break;
-            }
-            if !score.rate_cmp(other).is_gt() || evicted.len() == 64 {
-                return Err("mempool-capacity".into());
-            }
-            evicted.push(other.id);
-            count -= 1;
-            bytes -= other.bytes;
-        }
-
-        let inputs = tx
-            .inputs
-            .into_iter()
-            .map(|input| input.point)
-            .collect::<Vec<_>>();
-        let outputs = tx.outputs;
-        if let Some(old) = previous {
-            let original = &self.entries[&old.id];
-            let removed = ReplacedEntry {
-                by: id,
-                score: old,
-                added: original.added,
-                spending: original.spending.clone(),
-                outputs: original.outputs.clone(),
-            };
-            self.remove(old.id);
-            if self.replacements.len() >= 256 {
-                self.replacements.pop_first();
-            }
-            self.replacements.insert(old.id, removed);
-        }
-        for old in evicted {
-            self.remove(old);
-        }
-        // Confirmed inputs are disjoint across the pool. Together they cannot
-        // spend or credit more than the chain's total monetary supply.
-        for output in &outputs {
-            *self.incoming.entry(output.owner).or_default() += output.amount;
-        }
-        self.spent.extend(inputs.iter().map(|point| (*point, id)));
-        self.bytes += raw.len();
-        self.ranked.insert(score);
-        self.expiry.insert((added, id));
+        let movements = chain.pending_movements(&tx)?;
+        let timestamp = now()?;
+        self.reserved.extend(tx.body().inputs.iter().copied());
         self.entries.insert(
             id,
-            PoolEntry {
-                raw,
-                score,
-                added,
-                inputs,
-                outputs,
-                spending,
+            Pending {
+                raw: raw.to_vec(),
+                transaction: tx,
+                fee,
+                movements,
+                timestamp,
             },
         );
-        self.admitted = self.admitted.wrapping_add(1);
+        self.bytes += raw.len();
         Ok(id)
     }
 
-    fn replacement_for(&self, store: &Store, id: Id) -> RunResult<Option<Id>> {
-        let mut current = id;
-        for _ in 0..32 {
-            let Some(entry) = self.replacements.get(&current) else {
-                break;
-            };
-            current = entry.by;
-            if self.entries.contains_key(&current) || store.confirmed(&current)?.is_some() {
-                return Ok(Some(current));
+    fn reconcile(&mut self, chain: &Chain) -> Result<()> {
+        let mut expired = Vec::new();
+        for (id, entry) in &self.entries {
+            if !chain.pending_inputs_available(&entry.transaction)? {
+                expired.push(*id);
             }
         }
-        Ok(None)
-    }
-
-    fn add_pending_activity(&self, store: &Store, history: &mut Value, owner: Id) -> RunResult<()> {
-        let mut pending = self
-            .entries
-            .values()
-            .filter_map(|entry| {
-                let debit = entry.spending.get(&owner).copied().unwrap_or_default();
-                let credit: u64 = entry
-                    .outputs
-                    .iter()
-                    .filter(|output| output.owner == owner)
-                    .map(|output| output.amount)
-                    .sum();
-                (debit != 0 || credit != 0).then_some((entry, debit, credit))
-            })
-            .collect::<Vec<_>>();
-        pending.sort_unstable_by(|a, b| {
-            b.0.added
-                .cmp(&a.0.added)
-                .then_with(|| a.0.score.id.cmp(&b.0.score.id))
-        });
-        if let Some(entries) = history["entries"].as_array_mut() {
-            let clock = now();
-            let rows = pending.into_iter().take(50).map(|(entry, debit, credit)| json!({
-                "txid":hex::encode(entry.score.id), "time":clock.saturating_sub(entry.added.elapsed().as_secs()),
-                "confirmations":0, "coinbase":false, "status":"pending",
-                "received":credit.to_string(), "spent":debit.to_string(),
-                "net":(i128::from(credit)-i128::from(debit)).to_string(),
-                "fee":entry.score.fee.to_string(), "bytes":entry.score.bytes,
-                "feeRate":fees::effective_rate(entry.score.fee, entry.score.bytes).to_string(),
-            }));
-            let mut open = rows.collect::<Vec<_>>();
-            for (id, entry) in &self.replacements {
-                if open.len() >= 50 {
-                    break;
-                }
-                let debit = entry.spending.get(&owner).copied().unwrap_or_default();
-                let credit: u64 = entry
-                    .outputs
-                    .iter()
-                    .filter(|output| output.owner == owner)
-                    .map(|output| output.amount)
-                    .sum();
-                if (debit == 0 && credit == 0)
-                    || self.entries.contains_key(id)
-                    || store.confirmed(id)?.is_some()
-                {
-                    continue;
-                }
-                if let Some(replacement) = self.replacement_for(store, *id)? {
-                    open.push(json!({
-                        "txid":hex::encode(id), "time":clock.saturating_sub(entry.added.elapsed().as_secs()),
-                        "confirmations":0, "status":"replaced", "replacedBy":hex::encode(replacement),
-                        "net":(i128::from(credit)-i128::from(debit)).to_string(),
-                        "fee":entry.score.fee.to_string(), "bytes":entry.score.bytes,
-                    }));
-                }
-            }
-            entries.splice(..0, open);
+        for id in expired {
+            self.entries.remove(&id);
         }
-        history["pendingSupported"] = json!(true);
+        self.bytes = 0;
+        self.reserved.clear();
+        for entry in self.entries.values() {
+            self.bytes += entry.raw.len();
+            self.reserved
+                .extend(entry.transaction.body().inputs.iter().copied());
+        }
         Ok(())
     }
-}
 
-pub struct Engine {
-    pub store: Store,
-    pub phone_info: Option<Value>,
-    pub(crate) peer_traffic: Traffic,
-    pool: Mutex<Pool>,
-    policy: PoolPolicy,
-    fee_history: Mutex<Option<(Id, Vec<u64>)>>,
-    connected: Mutex<BTreeMap<SocketAddr, PeerSession>>,
-    peer_sequence: std::sync::atomic::AtomicU64,
-    last_sync_progress: AtomicU64,
-    updates: crate::wallet_updates::Updates,
-    discovery: Mutex<()>,
-    pub stop: AtomicBool,
-}
-
-impl Engine {
-    pub fn new(store: Store) -> Self {
-        Self {
-            store,
-            phone_info: None,
-            peer_traffic: Traffic::default(),
-            pool: Mutex::default(),
-            policy: PoolPolicy::default(),
-            fee_history: Mutex::default(),
-            connected: Mutex::default(),
-            peer_sequence: std::sync::atomic::AtomicU64::new(0),
-            last_sync_progress: AtomicU64::new(0),
-            updates: Default::default(),
-            discovery: Mutex::default(),
-            stop: AtomicBool::new(false),
-        }
-    }
-
-    pub fn with_pool_policy(mut self, policy: PoolPolicy) -> RunResult<Self> {
-        if !(MAX_TX..=64 * 1024 * 1024).contains(&policy.max_bytes)
-            || !(1..=8192).contains(&policy.max_transactions)
-            || policy.lifetime.is_zero()
-        {
-            return Err("mempool-policy-range".into());
-        }
-        self.policy = policy;
-        Ok(self)
-    }
-
-    fn pool(&self) -> RunResult<std::sync::MutexGuard<'_, Pool>> {
-        let mut pool = self.pool.lock().map_err(|_| "node-state")?;
-        let before = pool.entries.len();
-        pool.expire(self.policy);
-        if pool.entries.len() != before {
-            self.updates.publish(None);
-        }
-        Ok(pool)
-    }
-
-    pub fn running(&self) -> bool {
-        !self.stop.load(Ordering::Acquire)
-    }
-
-    pub fn submit_tx(&self, raw: Vec<u8>) -> RunResult<Id> {
-        let started = Instant::now();
-        let mut pool = self.pool()?;
-        let before = pool.admitted;
-        let id = pool.add(&self.store, self.policy, raw, Instant::now())?;
-        if pool.admitted != before {
-            self.updates.publish(Some(id));
-            record_timing("transaction-accepted", started);
-        }
-        Ok(id)
-    }
-
-    pub(crate) fn wallet_change(&self, known: Option<&str>) -> RunResult<String> {
-        drop(self.pool()?);
-        self.updates.watch(known)
-    }
-
-    pub fn submit_block(&self, raw: &[u8]) -> RunResult<Admission> {
-        let started = Instant::now();
-        let mut pool = self.pool()?;
-        let accepted = self.store.add(raw, now())?;
-        if accepted.selected {
-            let previous = std::mem::take(&mut *pool);
-            pool.replacements = previous.replacements;
-            for entry in previous.entries.into_values() {
-                let _ = pool.add(&self.store, self.policy, entry.raw, entry.added);
+    fn pick(&self) -> Vec<Transaction> {
+        let mut ordered: Vec<_> = self.entries.values().collect();
+        ordered.sort_unstable_by(|a, b| {
+            (u128::from(b.fee) * a.raw.len() as u128)
+                .cmp(&(u128::from(a.fee) * b.raw.len() as u128))
+                .then_with(|| a.transaction.id().cmp(&b.transaction.id()))
+        });
+        let mut bytes = 1024;
+        let mut signatures = 0;
+        let mut picked = Vec::new();
+        for entry in ordered {
+            let size = entry.raw.len() + 4;
+            let inputs = entry.transaction.body().inputs.len();
+            if bytes + size <= transaction::MAX_BYTES
+                && signatures + inputs <= transaction::MAX_ITEMS
+            {
+                picked.push(entry.transaction.clone());
+                signatures += inputs;
+                bytes += size;
             }
-            for id in accepted.disconnected.iter().rev().take(256) {
-                if let Ok(Some(old)) = self.store.body(id)
-                    && let Ok(block) = crate::codec::Block::decode(&old)
-                {
-                    for tx in block.txs.into_iter().skip(1) {
-                        let _ = pool.add(&self.store, self.policy, tx.raw.to_vec(), Instant::now());
+        }
+        picked
+    }
+}
+
+impl Node {
+    pub fn new(mut store: Store) -> Result<Self> {
+        let time = now()?;
+        let network = store.chain().network();
+        let peers = store
+            .peer_records()?
+            .into_iter()
+            .filter_map(|raw| {
+                let announced = discovery::verify(network, &raw, time).ok()?;
+                Some((announced.peer.id, PeerRecord::new(announced, &raw)))
+            })
+            .collect();
+        Ok(Self {
+            proofs: Mutex::new(store.take_verifier()?),
+            state: Mutex::new(State {
+                store,
+                pool: Pool::default(),
+                peers,
+            }),
+        })
+    }
+
+    fn lock(&self) -> Result<MutexGuard<'_, State>> {
+        self.state.lock().map_err(|_| "node-state-lock".into())
+    }
+
+    pub fn status(&self) -> Result<Status> {
+        Ok(self.lock()?.status())
+    }
+
+    pub(crate) fn mining_template(&self, owner: &Digest, extra: u64) -> Result<Block> {
+        self.lock()?.template(owner, extra)
+    }
+
+    pub(crate) fn submit_mined(&self, block: Block) -> Result<Option<bool>> {
+        self.validate_and_submit(block)
+    }
+
+    pub fn synchronize(&self, remote: &mut Client, stop: &AtomicBool) -> Result<usize> {
+        if remote.channel.service() != Service::Peer {
+            return Err("sync-peer-role".into());
+        }
+        if self.lock()?.store.chain().network() != remote.network {
+            return Err("sync-network".into());
+        }
+        let mut cursor = remote.block_cursor;
+        let mut accepted = 0;
+        // A separate pass continues if a long branch requires more than 64 downloads.
+        for _ in 0..4 {
+            if stop.load(Ordering::Relaxed) {
+                return Ok(accepted);
+            }
+            let mut locators = self.lock()?.locators()?;
+            if let Some(id) = cursor {
+                locators.retain(|old| *old != id);
+                locators.insert(0, id);
+            }
+            let remote_ids = remote.next_blocks(&locators)?;
+            if remote_ids.is_empty() {
+                break;
+            }
+            for id in remote_ids.iter().copied() {
+                if stop.load(Ordering::Relaxed) {
+                    return Ok(accepted);
+                }
+                let known = self.lock()?.store.chain().knows(&id)?;
+                if !known {
+                    let raw = remote.checked(BLOCK, &id)?;
+                    let block = Block::decode(&raw)?;
+                    if block.header.id() != id {
+                        return Err("sync-unrequested-block".into());
+                    }
+                    match self.validate_and_submit(block) {
+                        Ok(Some(_)) => accepted += 1,
+                        Ok(None) => (),
+                        Err(error)
+                            if error
+                                .downcast_ref::<io::Error>()
+                                .is_some_and(|error| error.kind() == io::ErrorKind::WouldBlock) =>
+                        {
+                            remote.block_cursor = cursor;
+                            return Ok(accepted);
+                        }
+                        Err(error) => return Err(error),
                     }
                 }
+                cursor = Some(id);
             }
-            self.updates.publish(None);
+            if remote_ids.len() < SYNC_PAGE {
+                break;
+            }
         }
-        record_timing("block-processed", started);
+        remote.block_cursor = cursor;
+        if stop.load(Ordering::Relaxed) {
+            return Ok(accepted);
+        }
+        let ids = remote.inventory()?;
+        for id in ids {
+            if stop.load(Ordering::Relaxed) {
+                return Ok(accepted);
+            }
+            if self.lock()?.pool.entries.contains_key(&id) {
+                continue;
+            }
+            let Ok(raw) = remote.checked(TRANSACTION, &id) else {
+                continue;
+            };
+            let transaction = Transaction::decode(&raw)?;
+            if transaction.id() != id {
+                return Err("sync-unrequested-transaction".into());
+            }
+            // Different tips and local mempool policy can make a valid announcement inapplicable.
+            let _ = self.lock()?.accept_tx(&raw);
+        }
         Ok(accepted)
     }
 
-    pub fn template(&self, recipient: Id, time: Option<u64>) -> RunResult<Vec<u8>> {
-        let pool = self.pool()?;
-        let ancestors = self.store.recent_headers()?;
-        let parent = ancestors.last().ok_or("missing-tip")?;
-        let mut times = ancestors
-            .iter()
-            .map(|header| header.time)
-            .collect::<Vec<_>>();
-        times.sort_unstable();
-        let height = parent.height.checked_add(1).ok_or("height-limit")?;
-        let net = self.store.net;
-        if time.is_some() && !net.is_regtest() {
-            return Err("timestamp-override-regtest-only".into());
-        }
-        let time = time
-            .unwrap_or_else(now)
-            .max(times[times.len() / 2].saturating_add(1));
-        if time > now().saturating_add(120) {
-            return Err("future".into());
-        }
-        let mut fees = 0;
-        let mut remaining = fees::BLOCK_TX_BYTES;
-        let mut txs = Vec::new();
-        for score in pool.ranked.iter().rev() {
-            if txs.len() == fees::BLOCK_TX_COUNT {
+    pub fn follow(&self, peer: Peer, identity: &Identity, stop: &AtomicBool) {
+        self.follow_advertised(peer, identity, None, None, stop);
+    }
+
+    pub fn follow_network(
+        &self,
+        configured: &[Peer],
+        identity: &Identity,
+        address: SocketAddr,
+        stop: &AtomicBool,
+    ) -> Result<()> {
+        let advertise = discovery::permitted(identity.network(), address).then_some(address);
+        thread::scope(|scope| {
+            let result = (|| {
+                let mut running = BTreeMap::<Peer, thread::ScopedJoinHandle<'_, ()>>::new();
+                while !stop.load(Ordering::Relaxed) {
+                    running.retain(|_, worker| !worker.is_finished());
+                    let time = now()?;
+                    let learned: Vec<_> = self
+                        .lock()?
+                        .peers
+                        .values()
+                        .filter(|record| record.expires > time)
+                        .map(|record| (record.peer, Some(record.expires)))
+                        .collect();
+                    let mut groups = BTreeMap::<_, u8>::new();
+                    for peer in running.keys() {
+                        *groups
+                            .entry(discovery::address_group(peer.endpoint.ip()))
+                            .or_default() += 1;
+                    }
+                    for (peer, expires) in
+                        configured.iter().map(|peer| (*peer, None)).chain(learned)
+                    {
+                        if running.len() >= MAX_PEERS {
+                            break;
+                        }
+                        if peer.network != identity.network()
+                            || peer.id == identity.id()
+                            || running.keys().any(|active| active.id == peer.id)
+                        {
+                            continue;
+                        }
+                        let group = groups
+                            .entry(discovery::address_group(peer.endpoint.ip()))
+                            .or_default();
+                        if expires.is_some() && peer.network != Network::Regtest && *group >= 2 {
+                            continue;
+                        }
+                        *group += 1;
+                        let worker = thread::Builder::new()
+                            .name("cairn-peer".into())
+                            .spawn_scoped(scope, move || {
+                                self.follow_advertised(peer, identity, advertise, expires, stop)
+                            })?;
+                        running.insert(peer, worker);
+                    }
+                    pause(stop, Duration::from_secs(1));
+                }
+                Ok(())
+            })();
+            if result.is_err() {
+                stop.store(true, Ordering::Relaxed);
+            }
+            result
+        })
+    }
+
+    fn follow_advertised(
+        &self,
+        peer: Peer,
+        identity: &Identity,
+        advertise: Option<SocketAddr>,
+        expires: Option<u64>,
+        stop: &AtomicBool,
+    ) {
+        let mut delay = 1;
+        while !stop.load(Ordering::Relaxed) {
+            if expires.is_some_and(|expiry| now().map_or(true, |time| expiry <= time)) {
                 break;
             }
-            if score.bytes + 4 > remaining {
+            if let Ok(mut client) = Client::connect(peer, identity, Service::Peer) {
+                let mut discover_at = std::time::Instant::now();
+                while !stop.load(Ordering::Relaxed) {
+                    match self.synchronize(&mut client, stop) {
+                        Ok(_) => delay = 1,
+                        Err(error)
+                            if error
+                                .downcast_ref::<Rejection>()
+                                .is_some_and(|reason| reason.0 == "busy") => {}
+                        Err(_) => break,
+                    }
+                    if std::time::Instant::now() >= discover_at {
+                        let _ = self.exchange_peers(&mut client, identity, advertise);
+                        discover_at = std::time::Instant::now() + Duration::from_secs(5);
+                    }
+                    pause(stop, Duration::from_millis(750));
+                }
+            }
+            let mut byte = [0; 1];
+            let _ = getrandom::getrandom(&mut byte);
+            pause(
+                stop,
+                Duration::from_secs(delay) + Duration::from_millis(u64::from(byte[0]) * 2),
+            );
+            delay = (delay * 2).min(60);
+        }
+    }
+
+    fn exchange_peers(
+        &self,
+        client: &mut Client,
+        identity: &Identity,
+        advertise: Option<SocketAddr>,
+    ) -> Result<()> {
+        let time = now()?;
+        if let Some(endpoint) = advertise {
+            let raw = discovery::announce(identity, endpoint, time)?;
+            // Some NAT configurations yield a different observed IP. Those peers can still sync.
+            let _ = client.checked(ADVERTISE, &raw);
+        }
+        let raw = client.checked(PEERS, &[])?;
+        let mut input = Reader(&raw);
+        let [count] = input.fixed()?;
+        if usize::from(count) > discovery::MAX_RECORDS
+            || input.0.len() != usize::from(count) * discovery::RECORD_BYTES
+        {
+            return Err("peer-inventory-length".into());
+        }
+        let mut new = Vec::new();
+        let known: BTreeMap<_, _> = self
+            .lock()?
+            .peers
+            .iter()
+            .map(|(id, record)| (*id, record.expires))
+            .collect();
+        for record in input.0.as_chunks::<{ discovery::RECORD_BYTES }>().0 {
+            let Ok(fields) = discovery::fields(identity.network(), record, time) else {
+                continue;
+            };
+            if fields.peer.id == identity.id()
+                || known
+                    .get(&fields.peer.id)
+                    .is_some_and(|expiry| *expiry >= fields.expires)
+            {
                 continue;
             }
-            remaining -= score.bytes + 4;
-            fees = u64::checked_add(fees, score.fee).ok_or("fee-overflow")?;
-            txs.push(pool.entries[&score.id].raw.as_slice());
-        }
-        let coinbase = encode_tx(
-            net.id,
-            1,
-            height,
-            u64::from_be_bytes(random()?),
-            &[],
-            &[Output {
-                owner: recipient,
-                amount: subsidy(height)
-                    .checked_add(fees)
-                    .ok_or("coinbase-overflow")?,
-            }],
-        )?;
-        txs.insert(0, &coinbase);
-        let header = Header {
-            version: 1,
-            network: net.id,
-            height,
-            parent: block_id(parent),
-            time,
-            merkle: merkle(&txs.iter().map(|tx| tx_id(tx)).collect::<Vec<_>>()),
-            target: asert(net, parent.height, parent.time),
-            nonce: 0,
-        };
-        Ok(encode_block(&header, &txs)?)
-    }
-
-    pub fn status(&self) -> RunResult<Value> {
-        let pool = self.pool()?;
-        let mut status = self.store.status()?;
-        status["mempool"] = json!(pool.entries.len());
-        status["mempoolBytes"] = json!(pool.bytes);
-        let tip = hex_array(wire::text(&status, "tip")?)?;
-        let sync = self.sync_status(tip)?;
-        status["connections"] = sync["peers"].clone();
-        status["sync"] = sync;
-        Ok(status)
-    }
-
-    pub(crate) fn sync_status(&self, tip: Id) -> RunResult<Value> {
-        let peers = self.connected.lock().map_err(|_| "node-state")?;
-        let pending: usize = peers.values().map(|peer| peer.sync.requested.len()).sum();
-        let stalled = peers.values().filter(|peer| peer.sync.stalled).count();
-        let ready = peers
-            .values()
-            .filter(|peer| {
-                peer.sync
-                    .answer
-                    .is_some_and(|(id, at)| id == tip && at.elapsed() <= 3 * SYNC_INTERVAL)
-            })
-            .count();
-        let phase = if !self.running() {
-            "offline"
-        } else if peers.is_empty() {
-            "waiting-peers"
-        } else if pending > 0 {
-            "downloading"
-        } else if stalled > 0 {
-            "stalled"
-        } else if ready == peers.len() {
-            "caught-up"
-        } else {
-            "checking"
-        };
-        let progress = self.last_sync_progress.load(Ordering::Relaxed);
-        Ok(
-            json!({"phase":phase, "peers":peers.len(), "respondingAtTip":ready,
-            "pendingBlocks":pending, "lastProgress":(progress != 0).then_some(progress)}),
-        )
-    }
-
-    pub fn fee_estimates(&self) -> RunResult<Value> {
-        let (tip, header, pool) = {
-            let pool = self.pool()?;
-            let (tip, header) = self.store.tip()?;
-            let values = pool.ranked.iter().rev().map(|row| (row.fee, row.bytes));
-            (tip, header, fees::samples(values))
-        };
-        let interval = self.store.net.block_interval_seconds();
-        let fresh = header.height > 0 && now().abs_diff(header.time) <= 6 * interval;
-        let mut cached = self.fee_history.lock().map_err(|_| "node-state")?;
-        if fresh && cached.as_ref().is_none_or(|(id, _)| *id != tip) {
-            *cached = Some((tip, self.store.recent_fee_floors(tip)?));
-        }
-        let history = cached
-            .as_ref()
-            .filter(|(id, _)| *id == tip)
-            .map_or_else(Vec::new, |(_, history)| history.clone());
-        let mut quotes = fees::estimates(&pool, history, self.policy.minimum_rate, fresh, interval);
-        quotes["tip"] = json!(hex::encode(tip));
-        Ok(quotes)
-    }
-
-    pub fn coin_page(&self, owner: Id, page: usize) -> RunResult<Value> {
-        if page > 8192 {
-            return Err("page-limit".into());
-        }
-        let pool = self.pool()?;
-        let (tip, header) = self.store.tip()?;
-        let coins = self.store.owner_coins(owner, page * 128, 129)?;
-        let has_next = coins.len() > 128;
-        let rows = coins.into_iter().take(128).map(|(point, coin)| json!({
-            "txid": hex::encode(point.id), "index": point.index, "amount": coin.output.amount.to_string(),
-            "height": coin.height, "coinbase": coin.coinbase,
-            "reserved": pool.spent.contains_key(&point),
-            "mature": !coin.coinbase || header.height.saturating_add(1).saturating_sub(coin.height) >= self.store.net.maturity,
-        })).collect::<Vec<_>>();
-        let unconfirmed = if page == 0 {
-            pool.unconfirmed(owner)
-        } else {
-            0
-        };
-        Ok(
-            json!({ "tip": hex::encode(tip), "coins": rows, "unconfirmed": unconfirmed.to_string(), "next": has_next }),
-        )
-    }
-
-    pub fn wallet_view(&self, owner: Id, include_history: bool) -> RunResult<Value> {
-        const MAX_VIEW_COINS: usize = 4096;
-        let started = Instant::now();
-        let pool = self.pool()?;
-        let (tip, header) = self.store.tip()?;
-        let coins = self.store.owner_coins(owner, 0, MAX_VIEW_COINS + 1)?;
-        if coins.len() > MAX_VIEW_COINS {
-            return Err("wallet-view-capacity".into());
-        }
-        let mut confirmed = 0u64;
-        let mut immature = 0u64;
-        let mut reserved = 0u64;
-        let spend_height = header.height.saturating_add(1);
-        for (point, coin) in coins {
-            let amount = coin.output.amount;
-            confirmed = confirmed.checked_add(amount).ok_or("balance-overflow")?;
-            if coin.coinbase && spend_height.saturating_sub(coin.height) < self.store.net.maturity {
-                immature += amount;
-            } else if pool.spent.contains_key(&point) {
-                reserved += amount;
+            if let Ok(announcement) = discovery::verify(identity.network(), record, time) {
+                new.push(PeerRecord::new(announcement, record));
             }
         }
-        let history = if include_history {
-            let mut history = self.store.owner_history(owner, None, Some(tip))?;
-            pool.add_pending_activity(&self.store, &mut history, owner)?;
-            history
-        } else {
-            Value::Null
-        };
-        let view = json!({
-            "balance": {
-                "network": self.store.net.name(), "height": header.height, "tip": hex::encode(tip),
-                "confirmed": confirmed.to_string(), "immature": immature.to_string(),
-                "reserved": reserved.to_string(), "unconfirmed": pool.unconfirmed(owner).to_string(),
-                "spendable": (confirmed - immature - reserved).to_string(),
-            },
-            "history": history,
-        });
-        record_timing("wallet-view", started);
-        Ok(view)
+        self.lock()?.record_peers(new, time)
     }
 
-    pub fn wallet_history(
+    pub fn serve(
+        self: Arc<Self>,
+        listener: TcpListener,
+        identity: Arc<Identity>,
+        admission: Arc<Admission>,
+        stop: &AtomicBool,
+    ) -> Result<()> {
+        if self.lock()?.store.chain().network() != identity.network() {
+            return Err("node-identity-network".into());
+        }
+        listener.set_nonblocking(true)?;
+        let tls = Arc::new(Listener::new()?);
+        let mut workers = Workers::default();
+        while !stop.load(Ordering::Relaxed) {
+            workers.reap();
+            match listener.accept() {
+                Ok((socket, address)) => {
+                    let ip = address.ip().to_canonical();
+                    if !workers.can_accept(ip, identity.network()) {
+                        continue;
+                    }
+                    let shutdown = socket.try_clone()?;
+                    let node = Arc::clone(&self);
+                    let tls = Arc::clone(&tls);
+                    let identity = Arc::clone(&identity);
+                    let admission = Arc::clone(&admission);
+                    let stopping = Arc::clone(&workers.1);
+                    let worker = thread::Builder::new()
+                        .name("cairn-connection".into())
+                        .spawn(move || {
+                            let Ok(mut channel) = tls.accept(socket, &identity, |service, peer| {
+                                admission.allows(service, peer)
+                            }) else {
+                                return;
+                            };
+                            for _ in 0..MAX_REQUESTS {
+                                if stopping.load(Ordering::Relaxed) {
+                                    break;
+                                }
+                                let Ok(request) = channel.receive_request(&stopping) else {
+                                    break;
+                                };
+                                let Ok(ip) = channel.remote_ip() else {
+                                    break;
+                                };
+                                let response =
+                                    node.dispatch(channel.service(), channel.peer(), ip, &request);
+                                if channel.send(&response).is_err() {
+                                    break;
+                                }
+                                thread::sleep(Duration::from_millis(15));
+                            }
+                        })?;
+                    workers.0.push((worker, shutdown, ip));
+                }
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(20))
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
+        Ok(())
+    }
+
+    fn validate_and_submit(&self, block: Block) -> Result<Option<bool>> {
+        let id = block.header.id();
+        {
+            let state = try_lock(&self.state)?;
+            if state.store.chain().knows(&id)? {
+                return Ok(None);
+            }
+            state.store.chain().check_candidate(&block, now()?)?;
+        }
+        let proof = try_lock(&self.proofs)?.prove(&block.header)?;
+        let mut state = self.lock()?;
+        if state.store.chain().knows(&id)? {
+            return Ok(None);
+        }
+        Ok(Some(state.submit_block(block, proof)?))
+    }
+
+    fn serve_request(
         &self,
-        owner: Id,
-        cursor: Option<[u8; 6]>,
-        tip: Option<Id>,
-    ) -> RunResult<Value> {
-        let pool = self.pool()?;
-        let mut history = self.store.owner_history(owner, cursor, tip)?;
-        pool.add_pending_activity(&self.store, &mut history, owner)?;
-        Ok(history)
-    }
-
-    pub fn transaction(&self, id: Id) -> RunResult<Value> {
-        let pool = self.pool()?;
-        if let Some(entry) = pool.entries.get(&id) {
-            return Ok(json!({"state": "mempool", "raw": hex::encode(&entry.raw),
-                "fee":entry.score.fee.to_string(), "bytes":entry.score.bytes,
-                "feeRate":fees::effective_rate(entry.score.fee, entry.score.bytes).to_string()}));
+        service: Service,
+        peer: &Digest,
+        ip: IpAddr,
+        request: &[u8],
+    ) -> Result<Vec<u8>> {
+        if let Some((&SUBMIT_BLOCK, payload)) = request.split_first() {
+            if service != Service::Peer {
+                return Err("wallet-request-forbidden".into());
+            }
+            let block = Block::decode(payload)?;
+            let id = block.header.id();
+            let chosen = self.validate_and_submit(block)?.ok_or("known-block")?;
+            let mut response = vec![OK, u8::from(chosen)];
+            response.extend_from_slice(&id);
+            return Ok(response);
         }
-        if let Some(block) = self.store.confirmed(&id)? {
-            let (_, tip) = self.store.tip()?;
-            let height = self.store.height_of(&block)?;
-            let raw = if let Some(raw) = self.store.body(&block)? {
-                let decoded = crate::codec::Block::decode(&raw)?;
-                let tx = decoded
-                    .txs
-                    .iter()
-                    .find(|tx| tx_id(tx.raw) == id)
-                    .ok_or("corrupt-transaction-index")?;
-                Some(hex::encode(tx.raw))
-            } else {
-                self.store.proof(&id)?.map(hex::encode)
-            };
-            return Ok(
-                json!({"state": if raw.is_some() { "confirmed" } else { "confirmed-pruned" },
-                "block": hex::encode(block), "raw": raw, "height": height, "confirmations": tip.height.saturating_sub(height) + 1}),
-            );
-        }
-        if let Some(replacement) = pool.replacement_for(&self.store, id)? {
-            return Ok(json!({"state":"replaced","replacedBy":hex::encode(replacement)}));
-        }
-        Ok(json!({"state": "unknown"}))
+        try_lock(&self.state)?.request(service, peer, ip, request)
     }
 
-    pub fn peers(&self) -> RunResult<Value> {
-        let connected: Vec<_> = self
-            .connected
-            .lock()
-            .map_err(|_| "node-state")?
-            .keys()
-            .map(SocketAddr::to_string)
-            .collect();
-        Ok(json!({ "connected": connected,
-            "addresses": self.store.peers()? }))
-    }
-}
-
-#[derive(Clone)]
-pub struct PeerOptions {
-    pub seeds: Vec<SocketAddr>,
-    pub allow_local: bool,
-    pub connect_only: bool,
-}
-
-fn global_v4(ip: Ipv4Addr) -> bool {
-    let [a, b, c, _] = ip.octets();
-    !(ip.is_private()
-        || ip.is_loopback()
-        || ip.is_link_local()
-        || ip.is_broadcast()
-        || a == 0
-        || a >= 224
-        || (a == 100 && (64..=127).contains(&b))
-        || (a == 192 && (b == 0 || b == 2))
-        || (a == 198 && (b == 18 || b == 19 || (b == 51 && c == 100)))
-        || (a == 203 && b == 0 && c == 113))
-}
-
-fn global_v6(ip: Ipv6Addr) -> bool {
-    let [a, b, ..] = ip.segments();
-    (a & 0xe000) == 0x2000
-        && !(a == 0x2001 && (b < 0x200 || b == 0x0db8))
-        && a != 0x2002
-        && a != 0x3fff
-}
-
-fn gossipable(address: SocketAddr, allow_local: bool) -> bool {
-    if address.port() == 0 {
-        return false;
-    }
-    match address.ip() {
-        IpAddr::V4(ip) => global_v4(ip) || (allow_local && (ip.is_private() || ip.is_loopback())),
-        IpAddr::V6(ip) => {
-            global_v6(ip) || (allow_local && (ip.is_loopback() || ip.is_unique_local()))
+    fn dispatch(&self, service: Service, peer: &Digest, ip: IpAddr, request: &[u8]) -> Vec<u8> {
+        match self.serve_request(service, peer, ip, request) {
+            Ok(response) => response,
+            Err(error) => {
+                // Keep filesystem and transport diagnostics out of peer responses.
+                let text = error.to_string();
+                if text.len() <= 64
+                    && text
+                        .bytes()
+                        .all(|byte| byte.is_ascii_lowercase() || byte == b'-')
+                {
+                    failure(&text)
+                } else {
+                    failure("node-operation-failed")
+                }
+            }
         }
     }
 }
 
-fn group(ip: IpAddr) -> u64 {
-    match ip {
-        IpAddr::V4(ip) => u64::from(u32::from(ip) >> 16),
-        IpAddr::V6(ip) => {
-            0x1_0000_0000
-                + u64::from(u32::from_be_bytes(
-                    ip.octets()[..4].try_into().expect("fixed IPv6 key"),
-                ))
+fn try_lock<T>(mutex: &Mutex<T>) -> Result<MutexGuard<'_, T>> {
+    match mutex.try_lock() {
+        Ok(guard) => Ok(guard),
+        Err(TryLockError::WouldBlock) => {
+            Err(io::Error::new(io::ErrorKind::WouldBlock, "busy").into())
         }
+        Err(TryLockError::Poisoned(_)) => Err("node-state-lock".into()),
     }
-}
-
-fn learn(
-    engine: &Engine,
-    options: &PeerOptions,
-    addresses: impl IntoIterator<Item = SocketAddr>,
-) -> RunResult<()> {
-    if options.connect_only {
-        return Ok(());
-    }
-    let _gate = engine.discovery.lock().map_err(|_| "node-state")?;
-    let mut fresh = Vec::new();
-    let mut known: BTreeSet<_> = engine
-        .store
-        .peers()?
-        .into_iter()
-        .filter_map(|raw| raw.parse::<SocketAddr>().ok())
-        .collect();
-    for address in addresses {
-        if known.contains(&address)
-            || known.len() >= 256
-            || !gossipable(address, options.allow_local)
-        {
-            continue;
-        }
-        if !options.allow_local
-            && known
-                .iter()
-                .filter(|peer| group(peer.ip()) == group(address.ip()))
-                .count()
-                >= 8
-        {
-            continue;
-        }
-        fresh.push(address.to_string());
-        known.insert(address);
-    }
-    engine.store.remember_peers(&fresh)
-}
-
-struct LivePeer {
-    address: SocketAddr,
-    outbound: bool,
-    started: Instant,
-    worker: JoinHandle<()>,
-}
-
-struct PeerSession {
-    id: u64,
-    nonce: [u8; 16],
-    outbound: bool,
-    stream: TcpStream,
-    sync: PeerSync,
 }
 
 #[derive(Default)]
-struct PeerSync {
-    requested: BTreeSet<Id>,
-    answer: Option<(Id, Instant)>,
-    stalled: bool,
-}
+struct Workers(Vec<(JoinHandle<()>, TcpStream, IpAddr)>, Arc<AtomicBool>);
 
-struct PeerRegistration<'a> {
-    engine: &'a Engine,
-    address: SocketAddr,
-    id: u64,
-}
+impl Workers {
+    fn can_accept(&self, ip: IpAddr, network: Network) -> bool {
+        if self.0.len() >= MAX_PEERS {
+            return false;
+        }
+        if network == Network::Regtest && ip.is_loopback() {
+            return true;
+        }
+        let group = discovery::address_group(ip);
+        self.0.iter().filter(|(_, _, peer)| *peer == ip).count() < INBOUND_PER_HOST
+            && self
+                .0
+                .iter()
+                .filter(|(_, _, peer)| discovery::address_group(*peer) == group)
+                .count()
+                < INBOUND_PER_GROUP
+    }
 
-impl Drop for PeerRegistration<'_> {
-    fn drop(&mut self) {
-        if let Ok(mut sessions) = self.engine.connected.lock()
-            && sessions
-                .get(&self.address)
-                .is_some_and(|active| active.id == self.id)
-        {
-            sessions.remove(&self.address);
+    fn reap(&mut self) {
+        let mut i = 0;
+        while i < self.0.len() {
+            if self.0[i].0.is_finished() {
+                let _ = self.0.swap_remove(i).0.join();
+            } else {
+                i += 1;
+            }
         }
     }
 }
 
-impl Engine {
-    fn active_peer(
-        &self,
-        address: SocketAddr,
-        session: u64,
-        update: impl FnOnce(&mut PeerSync),
-    ) -> RunResult<()> {
-        let mut sessions = self.connected.lock().map_err(|_| "node-state")?;
-        if let Some(active) = sessions.get_mut(&address).filter(|peer| peer.id == session) {
-            update(&mut active.sync);
+impl Drop for Workers {
+    fn drop(&mut self) {
+        self.1.store(true, Ordering::Relaxed);
+        for (_, socket, _) in &self.0 {
+            let _ = socket.shutdown(Shutdown::Both);
+        }
+        for (worker, _, _) in self.0.drain(..) {
+            let _ = worker.join();
+        }
+    }
+}
+
+fn failure(text: &str) -> Vec<u8> {
+    [&[ERROR][..], text.as_bytes()].concat()
+}
+
+impl State {
+    fn template(&self, owner: &Digest, extra: u64) -> Result<Block> {
+        let chain = self.store.chain();
+        let time = now()?.max(chain.tip().time.saturating_add(1));
+        Ok(chain.template(&self.store.tip_id(), time, extra, *owner, self.pool.pick())?)
+    }
+
+    fn status(&self) -> Status {
+        Status {
+            height: self.store.chain().tip().height,
+            tip: self.store.tip_id(),
+        }
+    }
+
+    fn accept_tx(&mut self, raw: &[u8]) -> Result<Digest> {
+        self.pool.accept(self.store.chain(), raw)
+    }
+
+    fn record_peers(&mut self, peers: Vec<PeerRecord>, time: u64) -> Result<()> {
+        let mut updated = self.peers.clone();
+        updated.retain(|_, record| record.expires > time);
+        let mut changed = updated.len() != self.peers.len();
+        for record in peers {
+            if let Some(earlier) = updated.get(&record.peer.id) {
+                if record.expires <= earlier.expires {
+                    continue;
+                }
+            } else if updated.len() >= discovery::MAX_RECORDS {
+                break;
+            }
+            let group = discovery::address_group(record.peer.endpoint.ip());
+            if record.peer.network != Network::Regtest
+                && updated
+                    .values()
+                    .filter(|entry| {
+                        entry.peer.id != record.peer.id
+                            && discovery::address_group(entry.peer.endpoint.ip()) == group
+                    })
+                    .count()
+                    >= 2
+            {
+                continue;
+            }
+            updated.insert(record.peer.id, record);
+            changed = true;
+        }
+        if changed {
+            self.store.replace_peer_records(
+                updated.iter().map(|(id, record)| (id, record.raw.as_ref())),
+            )?;
+            self.peers = updated;
         }
         Ok(())
     }
 
-    fn reserve_blocks(
-        &self,
-        address: SocketAddr,
-        session: u64,
-        candidates: &[Id],
-    ) -> RunResult<BTreeSet<Id>> {
-        let mut sessions = self.connected.lock().map_err(|_| "node-state")?;
-        let reserved = candidates
-            .iter()
-            .copied()
-            .take_while(|id| {
-                !sessions
-                    .values()
-                    .any(|peer| peer.id != session && peer.sync.requested.contains(id))
-            })
-            .collect::<BTreeSet<_>>();
-        // Preserve locator order when forming the wire request. The set is for ownership only.
-        if let Some(peer) = sessions.get_mut(&address).filter(|peer| peer.id == session) {
-            peer.sync.requested.clone_from(&reserved);
-            peer.sync.answer = None;
-            if !reserved.is_empty() {
-                peer.sync.stalled = false;
+    fn submit_block(&mut self, block: Block, proof: VerifiedHeader) -> Result<bool> {
+        let old_tip = self.store.tip_id();
+        let chosen = self.store.accept_proven(block, now()?, proof)?;
+        if chosen {
+            self.pool.reconcile(self.store.chain())?;
+            let mut budget = POOL_BYTES;
+            for id in self.store.chain().detached_blocks(old_tip)? {
+                let Some(raw) = self.store.block_bytes(&id)? else {
+                    continue;
+                };
+                if raw.len() > budget {
+                    break;
+                }
+                budget -= raw.len();
+                for tx in Block::decode(&raw)?.transactions().iter().skip(1) {
+                    let _ = self.accept_tx(&tx.encode());
+                }
             }
-            return Ok(reserved);
         }
-        Ok(BTreeSet::new())
+        Ok(chosen)
     }
 
-    fn register_peer(
-        &self,
-        address: SocketAddr,
-        local_nonce: [u8; 16],
-        mut candidate: PeerSession,
-    ) -> RunResult<PeerRegistration<'_>> {
-        let mut sessions = self.connected.lock().map_err(|_| "node-state")?;
-        if let Some(active) = sessions.get(&address) {
-            // Both endpoints prefer the same physical connection. A single
-            // connection is accepted regardless of direction.
-            let prefer_outbound = local_nonce < candidate.nonce;
-            if active.nonce != candidate.nonce
-                || active.outbound == prefer_outbound
-                || candidate.outbound != prefer_outbound
-            {
-                return Err("duplicate-peer".into());
+    fn locators(&self) -> Result<Vec<Digest>> {
+        let chain = self.store.chain();
+        let mut index = chain.tip().height;
+        let mut stride = 1u32;
+        let mut locator = Vec::with_capacity(MAX_LOCATORS - 1);
+        while index > 0 && locator.len() < MAX_LOCATORS - 2 {
+            locator.push(chain.active_id(index)?.ok_or("active-height-missing")?);
+            index = index.saturating_sub(stride);
+            if locator.len() >= 8 {
+                stride = stride.saturating_mul(2);
             }
-            let _ = active.stream.shutdown(std::net::Shutdown::Both);
         }
-        let id = self.peer_sequence.fetch_add(1, Ordering::Relaxed);
-        candidate.id = id;
-        sessions.insert(address, candidate);
-        Ok(PeerRegistration {
-            engine: self,
-            address,
-            id,
-        })
+        locator.push(chain.active_id(0)?.ok_or("active-genesis-missing")?);
+        Ok(locator)
     }
-}
 
-struct RetryPeer {
-    attempts: u8,
-    next: Instant,
-}
-
-impl RetryPeer {
-    fn after_failure(previous: Option<&Self>, lifetime: Duration, now: Instant) -> Self {
-        let attempts = if lifetime >= Duration::from_secs(60) {
-            1
-        } else {
-            previous.map_or(1, |retry| retry.attempts.saturating_add(1).min(6))
-        };
-        let delay_ms = 4_000u64 << (attempts - 1);
-        let jitter = random::<2>().map(u16::from_le_bytes).unwrap_or_default() as u64;
-        Self {
-            attempts,
-            next: now + Duration::from_millis(delay_ms + jitter % (delay_ms / 2)),
-        }
-    }
-}
-
-fn peer_error_reason(error: &(dyn std::error::Error + 'static)) -> String {
-    if let Some(error) = error.downcast_ref::<io::Error>() {
-        return match error.kind() {
-            io::ErrorKind::ConnectionRefused => "peer-refused",
-            io::ErrorKind::ConnectionReset | io::ErrorKind::ConnectionAborted => "peer-reset",
-            io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock => "peer-timeout",
-            io::ErrorKind::UnexpectedEof | io::ErrorKind::BrokenPipe => "peer-closed",
-            _ => "peer-io",
-        }
-        .to_owned();
-    }
-    let text = error.to_string();
-    match crate::wallet_client::public_error(&text) {
-        "wallet-operation-failed" => "peer-operation-failed".to_owned(),
-        code => code.to_owned(),
-    }
-}
-
-fn spawn_peer(
-    engine: Arc<Engine>,
-    options: Arc<PeerOptions>,
-    address: SocketAddr,
-    stream: Option<TcpStream>,
-    listen: u16,
-    nonce: [u8; 16],
-) -> RunResult<LivePeer> {
-    let outbound = stream.is_none();
-    let started = Instant::now();
-    let worker = thread::Builder::new()
-        .name("cairn-peer".into())
-        .stack_size(256 * 1024)
-        .spawn(move || {
-            let stream = match stream {
-                Some(stream) => stream,
-                None => match wire::connect(address) {
-                    Ok(stream) => stream,
-                    Err(error) => {
-                        if std::env::var_os("CAIRN_LOG_PEER_ERRORS").is_some() {
-                            eprintln!("{}", json!({"event":"peer-dial-failed","reason":peer_error_reason(error.as_ref()),"durationMs":started.elapsed().as_millis()}));
-                        }
-                        return;
+    fn request(
+        &mut self,
+        service: Service,
+        peer: &Digest,
+        ip: IpAddr,
+        request: &[u8],
+    ) -> Result<Vec<u8>> {
+        let (&command, payload) = request.split_first().ok_or("empty-request")?;
+        let mut out = vec![OK];
+        match command {
+            STATUS if payload.is_empty() => write_status(&mut out, self.status()),
+            BALANCE => self.write_balance(&mut out, &payload.try_into()?)?,
+            COINS => self.write_coins(&mut out, &payload.try_into()?)?,
+            WALLET_HISTORY if service == Service::Wallet => {
+                self.write_history(&mut out, payload)?
+            }
+            SIGNING_PREVOUTS if service == Service::Wallet => {
+                self.write_previous_bodies(&mut out, payload)?
+            }
+            SUBMIT_TX => out.extend_from_slice(&self.accept_tx(payload)?),
+            TX_STATUS => {
+                let id: Digest = payload.try_into()?;
+                if let Some(height) = self.store.chain().confirmed_height(&id)? {
+                    out.push(2);
+                    out.extend_from_slice(&height.to_be_bytes());
+                } else {
+                    out.push(u8::from(self.pool.entries.contains_key(&id)));
+                }
+            }
+            command if service == Service::Peer => match command {
+                NEXT_BLOCKS => self.write_next(&mut out, payload)?,
+                BLOCK => out.extend_from_slice(
+                    &self
+                        .store
+                        .block_bytes(&payload.try_into()?)?
+                        .ok_or("block-unavailable")?,
+                ),
+                TEMPLATE => {
+                    let mut input = Reader(payload);
+                    let owner = input.fixed()?;
+                    let extra = u64::from_be_bytes(input.fixed()?);
+                    input.end()?;
+                    let block = self.template(&owner, extra)?;
+                    out.extend_from_slice(&block.encode());
+                }
+                INVENTORY => {
+                    use std::ops::Bound::{Excluded, Unbounded};
+                    if payload.is_empty() {
+                        write_ids(
+                            &mut out,
+                            self.pool.entries.keys().take(TRANSACTION_PAGE).copied(),
+                        );
+                    } else {
+                        let cursor: Digest = payload.try_into()?;
+                        write_ids(
+                            &mut out,
+                            self.pool
+                                .entries
+                                .range((Excluded(cursor), Unbounded))
+                                .map(|(id, _)| *id)
+                                .take(TRANSACTION_PAGE),
+                        );
                     }
-                },
-            };
-            let result = session(&engine, &options, address, stream, listen, nonce, outbound);
-            if std::env::var_os("CAIRN_LOG_PEER_ERRORS").is_some() {
-                let reason = result.as_ref().err().map(|error| peer_error_reason(error.as_ref()));
-                eprintln!("{}", json!({
-                    "event":"peer-session-ended", "outbound":outbound,
-                    "durationMs":started.elapsed().as_millis(),
-                    "reason":reason.as_deref().unwrap_or("shutdown")
-                }));
+                }
+                TRANSACTION => {
+                    let id: Digest = payload.try_into()?;
+                    out.extend_from_slice(
+                        &self
+                            .pool
+                            .entries
+                            .get(&id)
+                            .ok_or("transaction-unavailable")?
+                            .raw,
+                    );
+                }
+                ADVERTISE => {
+                    let network = self.store.chain().network();
+                    let time = now()?;
+                    let fields = discovery::fields(network, payload, time)?;
+                    if &fields.peer.id != peer || fields.peer.endpoint.ip() != ip.to_canonical() {
+                        return Err("peer-announcement-observation".into());
+                    }
+                    if !self.peers.get(peer).is_some_and(|existing| {
+                        existing.expires.saturating_add(120) > fields.expires
+                    }) {
+                        let announcement = discovery::verify(network, payload, time)?;
+                        self.record_peers(vec![PeerRecord::new(announcement, payload)], time)?;
+                    }
+                }
+                PEERS if payload.is_empty() => {
+                    let time = now()?;
+                    let start = out.len();
+                    out.push(0);
+                    for record in self.peers.values().filter(|record| record.expires > time) {
+                        out.extend_from_slice(&record.raw);
+                        out[start] += 1;
+                    }
+                }
+                _ => return Err("unknown-peer-request".into()),
+            },
+            _ => return Err("wallet-request-forbidden".into()),
+        }
+        Ok(out)
+    }
+
+    fn write_next(&self, out: &mut Vec<u8>, payload: &[u8]) -> Result<()> {
+        let locators = read_ids(payload, MAX_LOCATORS)?;
+        let chain = self.store.chain();
+        let mut common = None;
+        for locator in &locators {
+            if let Some(height) = chain.active_position(locator)? {
+                common = Some(height);
+                break;
             }
-        })?;
-    Ok(LivePeer {
-        address,
-        outbound,
-        started,
-        worker,
+        }
+        let common = common.ok_or("sync-genesis-mismatch")?;
+        let mut ids = Vec::new();
+        for offset in 1..=SYNC_PAGE as u32 {
+            let Some(height) = common.checked_add(offset) else {
+                break;
+            };
+            if height > chain.tip().height {
+                break;
+            }
+            ids.push(chain.active_id(height)?.ok_or("active-height-missing")?);
+        }
+        write_ids(out, ids.into_iter());
+        Ok(())
+    }
+
+    fn write_coins(&self, out: &mut Vec<u8>, owner: &Digest) -> Result<()> {
+        let coins = self
+            .store
+            .chain()
+            .select_coins(owner, |point| !self.pool.reserved.contains(point))?;
+        let count = coins.len();
+        write_status(out, self.status());
+        out.push(count as u8);
+        for (point, coin) in coins {
+            out.extend_from_slice(&point.txid);
+            out.extend_from_slice(&point.index.to_be_bytes());
+            out.extend_from_slice(&coin.output.amount.to_be_bytes());
+        }
+        Ok(())
+    }
+
+    fn write_previous_bodies(&self, out: &mut Vec<u8>, payload: &[u8]) -> Result<()> {
+        let ids = read_ids(payload, HISTORY_PAGE)?;
+        if ids.is_empty() {
+            return Err("empty-previous-transaction-list".into());
+        }
+        let chain = self.store.chain();
+        let mut by_height: BTreeMap<u32, Vec<(usize, &Digest)>> = BTreeMap::new();
+        for (index, id) in ids.iter().enumerate() {
+            let height = chain
+                .confirmed_height(id)?
+                .ok_or("previous-transaction-not-confirmed")?;
+            by_height.entry(height).or_default().push((index, id));
+        }
+        let mut ordered = vec![None; ids.len()];
+        for (height, wanted) in by_height {
+            let block_id = chain.active_id(height)?.ok_or("previous-block-height")?;
+            let bytes = self
+                .store
+                .block_bytes(&block_id)?
+                .ok_or("previous-block-unavailable")?;
+            let block = Block::decode(&bytes)?;
+            for tx in block.transactions() {
+                let actual = tx.id();
+                if let Some((index, _)) = wanted.iter().find(|(_, id)| **id == actual) {
+                    ordered[*index] = Some(tx.body().encode());
+                }
+            }
+        }
+        out.push(ids.len() as u8);
+        for body in ordered {
+            let body = body.ok_or("previous-transaction-unavailable")?;
+            out.extend_from_slice(&(body.len() as u16).to_be_bytes());
+            out.extend_from_slice(&body);
+        }
+        Ok(())
+    }
+
+    fn write_balance(&self, out: &mut Vec<u8>, owner: &Digest) -> Result<()> {
+        let chain = self.store.chain();
+        let (spendable, immature) = chain.balance(owner)?;
+        let mut reserved = 0;
+        for point in &self.pool.reserved {
+            if let Some(coin) = chain
+                .unspent(point)?
+                .filter(|coin| &coin.output.owner == owner)
+            {
+                reserved = transaction::add_amount(reserved, coin.output.amount)?;
+            }
+        }
+        let incoming = self
+            .pool
+            .entries
+            .values()
+            .flat_map(|entry| &entry.transaction.body().outputs)
+            .filter(|output| &output.owner == owner)
+            .try_fold(0, |sum, output| transaction::add_amount(sum, output.amount))?;
+        let available = spendable
+            .checked_sub(reserved)
+            .ok_or("reserved-balance-invariant")?;
+        write_status(out, self.status());
+        for number in [available, immature, reserved, incoming] {
+            out.extend_from_slice(&number.to_be_bytes());
+        }
+        Ok(())
+    }
+
+    fn write_history(&self, out: &mut Vec<u8>, payload: &[u8]) -> Result<()> {
+        let mut input = Reader(payload);
+        let owner: Digest = input.fixed()?;
+        let status = self.status();
+        let cursor = if input.0.is_empty() {
+            None
+        } else {
+            let tip: Digest = input.fixed()?;
+            if tip != status.tip {
+                return Err("activity-tip-changed".into());
+            }
+            Some((u32::from_be_bytes(input.fixed()?), input.fixed()?))
+        };
+        input.end()?;
+        let mut confirmed = self
+            .store
+            .chain()
+            .wallet_history(&owner, cursor, ACTIVITY_PAGE + 1)?;
+        let more = confirmed.len() > ACTIVITY_PAGE;
+        confirmed.truncate(ACTIVITY_PAGE);
+        let next = if more {
+            confirmed.last().map(|row| (row.height, row.id))
+        } else {
+            None
+        };
+        let mut pending = Vec::new();
+        if cursor.is_none() {
+            for entry in self.pool.entries.values().rev() {
+                if let Some((_, id, net, _)) =
+                    entry.movements.iter().find(|(key, _, _, _)| *key == owner)
+                {
+                    pending.push(Activity {
+                        id: *id,
+                        net: *net,
+                        height: 0,
+                        timestamp: entry.timestamp,
+                        coinbase: false,
+                    });
+                    if pending.len() == ACTIVITY_PAGE {
+                        break;
+                    }
+                }
+            }
+            pending.sort_unstable_by(|a, b| {
+                b.timestamp.cmp(&a.timestamp).then_with(|| a.id.cmp(&b.id))
+            });
+        }
+        write_status(out, status);
+        out.push(u8::from(next.is_some()));
+        if let Some((height, id)) = next {
+            out.extend_from_slice(&height.to_be_bytes());
+            out.extend_from_slice(&id);
+        }
+        out.push((confirmed.len() + pending.len()) as u8);
+        for row in pending.into_iter().chain(confirmed) {
+            out.extend_from_slice(&row.id);
+            out.extend_from_slice(&row.net.to_be_bytes());
+            out.extend_from_slice(&row.height.to_be_bytes());
+            out.extend_from_slice(&row.timestamp.to_be_bytes());
+            out.push(u8::from(row.coinbase));
+        }
+        Ok(())
+    }
+}
+
+fn now() -> Result<u64> {
+    Ok(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs())
+}
+
+fn pause(stop: &AtomicBool, duration: Duration) {
+    let until = std::time::Instant::now() + duration;
+    while !stop.load(Ordering::Relaxed) {
+        let remaining = until.saturating_duration_since(std::time::Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        thread::sleep(remaining.min(Duration::from_millis(50)));
+    }
+}
+
+fn write_status(out: &mut Vec<u8>, status: Status) {
+    out.extend_from_slice(&status.height.to_be_bytes());
+    out.extend_from_slice(&status.tip);
+}
+
+fn read_status(input: &mut Reader<'_>) -> Result<Status> {
+    Ok(Status {
+        height: u32::from_be_bytes(input.fixed()?),
+        tip: input.fixed()?,
     })
 }
 
-pub fn serve(engine: Arc<Engine>, listener: TcpListener, options: PeerOptions) -> RunResult<()> {
-    if options.seeds.len() > 256 || options.seeds.iter().any(|address| address.port() == 0) {
-        return Err("seed-limit".into());
+fn write_ids(out: &mut Vec<u8>, ids: impl Iterator<Item = Digest>) {
+    let start = out.len();
+    out.push(0);
+    for id in ids {
+        out.extend_from_slice(&id);
+        out[start] += 1;
     }
-    let options = Arc::new(options);
-    let local = listener.local_addr()?;
-    let listen = local.port();
-    listener.set_nonblocking(true)?;
-    let nonce = random()?;
-    let mut workers: Vec<LivePeer> = Vec::new();
-    let mut retry_outbound = BTreeMap::<SocketAddr, RetryPeer>::new();
-    let mut retry_inbound = BTreeMap::new();
-    let mut next_dial = Instant::now();
-    let mut last_discovered = None;
-    while engine.running() {
-        for i in (0..workers.len()).rev() {
-            if workers[i].worker.is_finished() {
-                let peer = workers.swap_remove(i);
-                let _ = peer.worker.join();
-                if peer.outbound {
-                    if retry_outbound.contains_key(&peer.address) || retry_outbound.len() < 512 {
-                        let retry = RetryPeer::after_failure(
-                            retry_outbound.get(&peer.address),
-                            peer.started.elapsed(),
-                            Instant::now(),
-                        );
-                        retry_outbound.insert(peer.address, retry);
-                    }
-                } else if !options.allow_local && retry_inbound.len() < 512 {
-                    retry_inbound.insert(peer.address.ip(), Instant::now() + INBOUND_RETRY);
-                }
-            }
+}
+
+fn read_ids(bytes: &[u8], maximum: usize) -> Result<Vec<Digest>> {
+    let mut input = Reader(bytes);
+    let [count] = input.fixed()?;
+    if usize::from(count) > maximum || input.0.len() != usize::from(count) * 64 {
+        return Err("invalid-inventory-count".into());
+    }
+    let mut out = Vec::with_capacity(usize::from(count));
+    let mut unique = BTreeSet::new();
+    for _ in 0..count {
+        let id = input.fixed()?;
+        if !unique.insert(id) {
+            return Err("duplicate-inventory-id".into());
         }
-        if workers.iter().filter(|p| !p.outbound).count() < MAX_PEERS - MAX_OUTBOUND
-            && let Ok((stream, address)) = listener.accept()
-        {
-            let allow = if options.connect_only {
-                options.seeds.iter().any(|p| p.ip() == address.ip())
-            } else {
-                true
+        out.push(id);
+    }
+    Ok(out)
+}
+
+pub struct Client {
+    network: Network,
+    channel: Channel,
+    block_cursor: Option<Digest>,
+    transaction_cursor: Option<Digest>,
+}
+
+pub struct HistoryPage {
+    pub status: Status,
+    pub next: Option<(u32, Digest)>,
+    pub entries: Vec<Activity>,
+}
+
+#[derive(Debug)]
+pub struct Rejection(String);
+
+impl std::error::Error for Rejection {}
+
+impl std::fmt::Display for Rejection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl Client {
+    pub fn network(&self) -> Network {
+        self.network
+    }
+
+    pub fn endpoint_id(&self) -> Digest {
+        *self.channel.peer()
+    }
+
+    pub fn connect(peer: Peer, identity: &Identity, service: Service) -> Result<Self> {
+        if peer.network != identity.network() {
+            return Err("connection-identity-network".into());
+        }
+        let socket = TcpStream::connect_timeout(&peer.endpoint, CONNECT_TIME)?;
+        let channel = Connector::new()?.connect(socket, service, identity, peer.id)?;
+        Ok(Self {
+            network: peer.network,
+            channel,
+            block_cursor: None,
+            transaction_cursor: None,
+        })
+    }
+
+    pub fn status(&mut self) -> Result<Status> {
+        let response = self.checked(STATUS, &[])?;
+        let mut input = Reader(&response);
+        let status = read_status(&mut input)?;
+        input.end()?;
+        Ok(status)
+    }
+
+    pub fn balance(&mut self, owner: &Digest) -> Result<Balance> {
+        let response = self.checked(BALANCE, owner)?;
+        let mut input = Reader(&response);
+        let status = read_status(&mut input)?;
+        let [spendable, immature, reserved, incoming] = [
+            read_amount(&mut input)?,
+            read_amount(&mut input)?,
+            read_amount(&mut input)?,
+            read_amount(&mut input)?,
+        ];
+        input.end()?;
+        transaction::add_amount(transaction::add_amount(spendable, immature)?, reserved)?;
+        Ok(Balance {
+            status,
+            spendable,
+            immature,
+            reserved,
+            incoming,
+        })
+    }
+
+    pub fn coins(&mut self, owner: &Digest) -> Result<(Status, Vec<AvailableCoin>)> {
+        let response = self.checked(COINS, owner)?;
+        let mut input = Reader(&response);
+        let status = read_status(&mut input)?;
+        let [count] = input.fixed()?;
+        if usize::from(count) > transaction::MAX_ITEMS {
+            return Err("wallet-utxo-count".into());
+        }
+        let mut coins = Vec::with_capacity(usize::from(count));
+        let mut points = BTreeSet::new();
+        let mut total = 0;
+        for _ in 0..count {
+            let point = Outpoint {
+                txid: input.fixed()?,
+                index: u32::from_be_bytes(input.fixed()?),
             };
-            let diverse = options.allow_local
-                || workers
-                    .iter()
-                    .filter(|p| group(p.address.ip()) == group(address.ip()))
-                    .count()
-                    < 4;
-            if allow && diverse && !retry_inbound.contains_key(&address.ip()) {
-                workers.push(spawn_peer(
-                    engine.clone(),
-                    options.clone(),
-                    address,
-                    Some(stream),
-                    listen,
-                    nonce,
-                )?);
+            let amount = read_amount(&mut input)?;
+            if amount == 0 || !points.insert(point) {
+                return Err("wallet-invalid-utxo".into());
             }
+            total = transaction::add_amount(total, amount)?;
+            coins.push(AvailableCoin { point, amount });
         }
-        if Instant::now() >= next_dial {
-            let now = Instant::now();
-            retry_outbound.retain(|_, retry| {
-                now.saturating_duration_since(retry.next) < Duration::from_secs(600)
-            });
-            retry_inbound.retain(|_, expires| *expires > now);
-            let seeds = options
-                .seeds
-                .iter()
-                .copied()
-                .map(|address| (address, false));
-            let mut discovered = engine
-                .store
-                .peers()?
-                .into_iter()
-                .filter_map(|text| text.parse::<SocketAddr>().ok())
-                .filter(|address| {
-                    !options.connect_only && gossipable(*address, options.allow_local)
-                })
-                .collect::<Vec<_>>();
-            discovered.sort_unstable();
-            let rotate = discovered.partition_point(|address| Some(*address) <= last_discovered);
-            discovered.rotate_left(rotate);
-            let mut scheduled = 0;
-            for (address, learned) in
-                seeds.chain(discovered.into_iter().map(|address| (address, true)))
-            {
-                if workers.iter().filter(|peer| peer.outbound).count() >= MAX_OUTBOUND
-                    || scheduled == 2
-                {
-                    break;
-                }
-                if learned {
-                    last_discovered = Some(address);
-                }
-                let duplicate = address == local
-                    || workers.iter().any(|peer| peer.address == address)
-                    || engine
-                        .connected
-                        .lock()
-                        .map_err(|_| "node-state")?
-                        .contains_key(&address);
-                let diverse = options.allow_local
-                    || workers
-                        .iter()
-                        .filter(|p| group(p.address.ip()) == group(address.ip()))
-                        .count()
-                        < 4;
-                if !duplicate
-                    && diverse
-                    && retry_outbound
-                        .get(&address)
-                        .is_none_or(|retry| retry.next <= now)
-                {
-                    workers.push(spawn_peer(
-                        engine.clone(),
-                        options.clone(),
-                        address,
-                        None,
-                        listen,
-                        nonce,
-                    )?);
-                    scheduled += 1;
-                }
-            }
-            next_dial = Instant::now() + Duration::from_secs(2);
-        }
-        thread::sleep(Duration::from_millis(25));
-    }
-    for peer in workers {
-        let _ = peer.worker.join();
-    }
-    Ok(())
-}
-
-struct Peer<'a> {
-    engine: &'a Engine,
-    options: &'a PeerOptions,
-    stream: Metered<'a, TcpStream>,
-    ingress: Budget,
-    egress: Budget,
-    cursor: Option<Id>,
-    registration: Option<(SocketAddr, u64)>,
-    query: Option<(Id, Instant)>,
-    blocks: BTreeSet<Id>,
-    last_block_response: Instant,
-    late_blocks: VecDeque<Id>,
-    block_retry: Instant,
-    txs: BTreeMap<Id, Instant>,
-    responses: VecDeque<(bool, Id)>,
-    sending: Option<Vec<u8>>,
-}
-
-impl Peer<'_> {
-    fn send(&mut self, value: Value) -> RunResult<()> {
-        let bytes = serde_json::to_vec(&value)?;
-        let deadline = Instant::now() + Duration::from_secs(15);
-        while !self.egress.admit(bytes.len(), Instant::now()) {
-            if !self.engine.running() || Instant::now() > deadline {
-                return Err("egress-timeout".into());
-            }
-            thread::sleep(Duration::from_millis(50));
-        }
-        wire::write_encoded(&mut self.stream, PEER_MAGIC, &bytes)
+        input.end()?;
+        Ok((status, coins))
     }
 
-    fn sync(&mut self) -> RunResult<()> {
-        if Instant::now() < self.block_retry
-            || self
-                .query
-                .is_some_and(|(_, at)| at.elapsed() < 2 * SYNC_INTERVAL)
-        {
-            return Ok(());
+    pub fn history(
+        &mut self,
+        owner: &Digest,
+        cursor: Option<(Digest, u32, Digest)>,
+    ) -> Result<HistoryPage> {
+        let mut query = owner.to_vec();
+        if let Some((tip, height, id)) = cursor {
+            query.extend_from_slice(&tip);
+            query.extend_from_slice(&height.to_be_bytes());
+            query.extend_from_slice(&id);
         }
-        let locator = self.engine.store.locator(self.cursor)?;
-        let anchor = *locator.first().ok_or("empty-local-locator")?;
-        let encoded = locator.into_iter().map(hex::encode).collect::<Vec<_>>();
-        self.send(json!({"t":"sync", "locator": encoded}))?;
-        self.query = Some((anchor, Instant::now()));
-        Ok(())
-    }
-
-    fn release_stalled_download(&mut self) -> RunResult<()> {
-        if !self.blocks.is_empty() && self.last_block_response.elapsed() >= BLOCK_PROGRESS_TIMEOUT {
-            let stalled = self.blocks.len();
-            self.late_blocks.retain(|id| !self.blocks.contains(id));
-            self.late_blocks.extend(std::mem::take(&mut self.blocks));
-            while self.late_blocks.len() > 2 * BLOCKS_PER_LOCATOR {
-                self.late_blocks.pop_front();
-            }
-            self.block_retry = Instant::now() + STALL_COOLDOWN;
-            if let Some((address, session)) = self.registration {
-                self.engine.active_peer(address, session, |sync| {
-                    sync.requested.clear();
-                    sync.answer = None;
-                    sync.stalled = true;
-                })?;
-            }
-            if std::env::var_os("CAIRN_LOG_PEER_ERRORS").is_some() {
-                eprintln!(
-                    "{}",
-                    json!({"event":"peer-sync-stalled", "reason":"block-no-progress", "pendingBlocks":stalled})
-                );
-            }
+        let response = self.checked(WALLET_HISTORY, &query)?;
+        let mut reader = Reader(&response);
+        let status = read_status(&mut reader)?;
+        if cursor.is_some_and(|(tip, _, _)| tip != status.tip) {
+            return Err("activity-tip-changed".into());
         }
-        Ok(())
-    }
-
-    fn flush_responses(&mut self) -> RunResult<()> {
-        for _ in 0..BLOCKS_PER_LOCATOR {
-            if self.sending.is_none() {
-                let Some((block, id)) = self.responses.pop_front() else {
-                    break;
-                };
-                let raw = if block {
-                    self.engine.store.body(&id)?
-                } else {
-                    self.engine
-                        .pool()?
-                        .entries
-                        .get(&id)
-                        .map(|entry| entry.raw.clone())
-                };
-                let Some(raw) = raw else {
-                    continue;
-                };
-                let kind = if block { "b" } else { "t" };
-                self.sending = Some(serde_json::to_vec(&json!({"t":"object", "kind":kind,
-                    "id":hex::encode(id), "data":hex::encode(raw)}))?);
-            }
-            let Some(bytes) = self.sending.as_ref() else {
-                break;
-            };
-            if !self.egress.admit_bulk(bytes.len(), Instant::now()) {
-                break;
-            }
-            wire::write_encoded(&mut self.stream, PEER_MAGIC, bytes)?;
-            self.sending = None;
-        }
-        Ok(())
-    }
-
-    fn message(&mut self, msg: Value) -> RunResult<()> {
-        match wire::text(&msg, "t")? {
-            "addr" => {
-                wire::fields(&msg, &["t", "addresses"])?;
-                let list = msg["addresses"].as_array().ok_or("address-array")?;
-                if list.len() > 32 {
-                    return Err("address-count".into());
-                }
-                let list = list
-                    .iter()
-                    .map(|item| -> RunResult<SocketAddr> {
-                        let value = item
-                            .as_str()
-                            .filter(|s| s.len() <= 80)
-                            .ok_or("address-size")?;
-                        Ok(value.parse()?)
-                    })
-                    .collect::<RunResult<Vec<_>>>()?;
-                learn(self.engine, self.options, list)
-            }
-            "sync" => {
-                wire::fields(&msg, &["t", "locator"])?;
-                let locator = wire::hashes(&msg["locator"], 64)?;
-                let ids = self
-                    .engine
-                    .store
-                    .next_ids(&locator)?
-                    .into_iter()
-                    .map(hex::encode)
-                    .collect::<Vec<_>>();
-                self.send(json!({"t":"inv", "kind":"b", "ids":ids}))
-            }
-            "get" => {
-                wire::fields(&msg, &["t", "kind", "ids"])?;
-                let kind = wire::text(&msg, "kind")?;
-                if !matches!(kind, "b" | "t") {
-                    return Err("object-kind".into());
-                }
-                let ids = wire::hashes(&msg["ids"], 32)?;
-                if self.responses.len() + ids.len() > RESPONSE_QUEUE {
-                    return Err("response-backlog".into());
-                }
-                self.responses
-                    .extend(ids.into_iter().map(|id| (kind == "b", id)));
-                Ok(())
-            }
-            "inv" => self.inventory(msg),
-            "object" => self.object(msg),
-            _ => Err("wire-message-type".into()),
-        }
-    }
-
-    fn inventory(&mut self, msg: Value) -> RunResult<()> {
-        wire::fields(&msg, &["t", "kind", "ids"])?;
-        let kind = wire::text(&msg, "kind")?;
-        let ids = wire::hashes(&msg["ids"], 32)?;
-        let mut request = Vec::new();
-        match kind {
-            "b" if self.blocks.is_empty() && Instant::now() >= self.block_retry => {
-                let query = self.query.take();
-                let registration = self.registration.ok_or("peer-not-registered")?;
-                let mut unknown = Vec::new();
-                for id in &ids {
-                    if !self.engine.store.contains(id)? {
-                        unknown.push(*id);
-                        if unknown.len() == BLOCKS_PER_LOCATOR {
-                            break;
-                        }
-                    }
-                }
-                if unknown.is_empty() && ids.is_empty() {
-                    if let Some((anchor, _)) = query {
-                        let mut settled = true;
-                        for late in &self.late_blocks {
-                            if !self.engine.store.contains(late)? {
-                                settled = false;
-                                break;
-                            }
-                        }
-                        self.engine
-                            .active_peer(registration.0, registration.1, |sync| {
-                                if settled {
-                                    sync.stalled = false;
-                                    sync.answer = Some((anchor, Instant::now()));
-                                }
-                            })?;
-                    }
-                } else if unknown.is_empty()
-                    && let Some(&last) = ids.last()
-                    && self.cursor != Some(last)
-                {
-                    self.cursor = Some(last);
-                    return self.sync();
-                }
-                if !unknown.is_empty() {
-                    self.blocks =
-                        self.engine
-                            .reserve_blocks(registration.0, registration.1, &unknown)?;
-                    self.last_block_response = Instant::now();
-                    request.extend(
-                        unknown
-                            .into_iter()
-                            .filter(|id| self.blocks.contains(id))
-                            .map(hex::encode),
-                    );
-                }
-            }
-            "b" => {}
-            "t" => {
-                let pool = self.engine.pool()?;
-                for id in ids {
-                    if self.txs.len() >= 28 {
-                        break;
-                    }
-                    if !self.txs.contains_key(&id)
-                        && !pool.entries.contains_key(&id)
-                        && self.engine.store.confirmed(&id)?.is_none()
-                    {
-                        self.txs.insert(id, Instant::now());
-                        request.push(hex::encode(id));
-                    }
-                }
-            }
-            _ => return Err("object-kind".into()),
-        }
-        if !request.is_empty() {
-            self.send(json!({"t":"get", "kind":kind, "ids":request}))?;
-        }
-        Ok(())
-    }
-
-    fn object(&mut self, msg: Value) -> RunResult<()> {
-        wire::fields(&msg, &["t", "kind", "id", "data"])?;
-        let kind = wire::text(&msg, "kind")?;
-        let id = hex_array(wire::text(&msg, "id")?)?;
-        match kind {
-            "b" if self.blocks.contains(&id) || self.late_blocks.contains(&id) => {
-                let raw = wire::from_hex(&msg, "data", MAX_BLOCK)?;
-                let header = Header::decode(raw.get(..HEADER_BYTES).ok_or("block-header")?)?;
-                if block_id(&header) != id {
-                    return Err("object-id".into());
-                }
-                match self.engine.submit_block(&raw) {
-                    Ok(admission) => {
-                        self.cursor = Some(id);
-                        if admission.selected {
-                            self.engine
-                                .last_sync_progress
-                                .store(now(), Ordering::Relaxed);
-                        }
-                    }
-                    Err(error)
-                        if matches!(
-                            error.to_string().as_str(),
-                            "orphan" | "future" | "local-capacity"
-                        ) =>
-                    {
-                        // Keep the cursor and retry on the next normal sync cycle.
-                        self.block_retry = Instant::now() + SYNC_INTERVAL;
-                    }
-                    Err(error) => return Err(error),
-                }
-                if self.blocks.remove(&id) {
-                    self.last_block_response = Instant::now();
-                    if let Some((address, session)) = self.registration {
-                        self.engine.active_peer(address, session, |sync| {
-                            sync.requested.remove(&id);
-                        })?;
-                    }
-                }
-                self.late_blocks.retain(|old| *old != id);
-                if self.blocks.is_empty() {
-                    self.sync()?;
-                }
-            }
-            "t" if self.txs.remove(&id).is_some() => {
-                let raw = wire::from_hex(&msg, "data", MAX_TX)?;
-                if tx_id(&raw) != id {
-                    return Err("object-id".into());
-                }
-                let _ = self.engine.submit_tx(raw);
-            }
-            _ => return Err("unsolicited-object".into()),
-        }
-        Ok(())
-    }
-}
-
-fn session(
-    engine: &Engine,
-    options: &PeerOptions,
-    remote: SocketAddr,
-    stream: TcpStream,
-    listen: u16,
-    nonce: [u8; 16],
-    outbound: bool,
-) -> RunResult<()> {
-    wire::configure(&stream)?;
-    let mut peer = Peer {
-        engine,
-        options,
-        stream: Metered(stream, &engine.peer_traffic),
-        ingress: Budget::default(),
-        egress: Budget::default(),
-        cursor: None,
-        registration: None,
-        query: None,
-        blocks: BTreeSet::new(),
-        last_block_response: Instant::now(),
-        late_blocks: VecDeque::new(),
-        block_retry: Instant::now(),
-        txs: BTreeMap::new(),
-        responses: VecDeque::new(),
-        sending: None,
-    };
-    let Network { id, .. } = engine.store.net;
-    let genesis = hex::encode(block_id(&engine.store.net.genesis()));
-    peer.send(json!({"t":"hello","genesis":genesis,"listen":listen,"network":id,"nonce":hex::encode(nonce),"version":1}))?;
-    let end = Instant::now() + Duration::from_secs(5);
-    let hello = loop {
-        if !engine.running() || Instant::now() > end {
-            return Err("handshake-timeout".into());
-        }
-        if let Some(hello) = wire::read(&mut peer.stream, PEER_MAGIC, 512, &mut peer.ingress)? {
-            break hello;
-        }
-    };
-    wire::fields(
-        &hello,
-        &["t", "genesis", "listen", "network", "nonce", "version"],
-    )?;
-    let remote_nonce = hex_array(wire::text(&hello, "nonce")?)?;
-    if hello["t"] != "hello"
-        || hello["genesis"] != genesis
-        || hello["network"] != id
-        || hello["version"] != 1
-        || remote_nonce == nonce
-    {
-        return Err("handshake-network".into());
-    }
-    let port = hello["listen"]
-        .as_u64()
-        .and_then(|p| u16::try_from(p).ok())
-        .filter(|p| *p != 0)
-        .ok_or("handshake-listen")?;
-    let address = SocketAddr::new(remote.ip(), port);
-    if options.connect_only && !options.seeds.contains(&address) {
-        return Err("connect-only".into());
-    }
-    let registration = engine.register_peer(
-        address,
-        nonce,
-        PeerSession {
-            id: 0,
-            nonce: remote_nonce,
-            outbound,
-            stream: peer.stream.0.try_clone()?,
-            sync: PeerSync::default(),
-        },
-    )?;
-    peer.registration = Some((address, registration.id));
-    if std::env::var_os("CAIRN_LOG_PEER_ERRORS").is_some() {
-        eprintln!(
-            "{}",
-            json!({"event":"peer-established","outbound":outbound,"session":registration.id})
-        );
-    }
-    learn(engine, options, [address])?;
-    let mut deadline = Instant::now();
-    let mut last = Instant::now();
-    let mut next_address = Instant::now();
-    let mut tx_offset = 0;
-    let mut announced = 0;
-    while engine.running() {
-        if let Some(message) =
-            wire::read(&mut peer.stream, PEER_MAGIC, wire::LIMIT, &mut peer.ingress)?
-        {
-            peer.message(message)?;
-            last = Instant::now();
-        }
-        if last.elapsed() > Duration::from_secs(30) {
-            return Err("peer-idle".into());
-        }
-        peer.release_stalled_download()?;
-        peer.flush_responses()?;
-        peer.txs
-            .retain(|_, t| t.elapsed() <= Duration::from_secs(15));
-        let fresh = engine.updates.recent_transactions(announced)?;
-        if let Some((revision, _)) = fresh.last() {
-            let ids: BTreeSet<_> = fresh.iter().map(|(_, id)| hex::encode(id)).collect();
-            let bytes = serde_json::to_vec(&json!({"t":"inv", "kind":"t", "ids":ids}))?;
-            if peer.egress.admit(bytes.len(), Instant::now()) {
-                wire::write_encoded(&mut peer.stream, PEER_MAGIC, &bytes)?;
-                announced = *revision;
-            }
-        }
-        if Instant::now() < deadline {
-            continue;
-        }
-        if peer.blocks.is_empty() {
-            peer.sync()?;
-        }
-        if Instant::now() >= next_address {
-            let addresses = engine
-                .store
-                .peers()?
-                .into_iter()
-                .filter(|raw| {
-                    raw.parse()
-                        .is_ok_and(|address| gossipable(address, options.allow_local))
-                })
-                .take(32)
-                .collect::<Vec<_>>();
-            peer.send(json!({"t":"addr", "addresses":addresses}))?;
-            next_address = Instant::now() + Duration::from_secs(12);
-        }
-        let batch = {
-            let pool = engine.pool()?;
-            if tx_offset >= pool.entries.len() {
-                tx_offset = 0;
-            }
-            pool.entries
-                .keys()
-                .skip(tx_offset)
-                .take(32)
-                .map(hex::encode)
-                .collect::<Vec<_>>()
+        let next = match reader.fixed::<1>()? {
+            [0] => None,
+            [1] => Some((u32::from_be_bytes(reader.fixed()?), reader.fixed()?)),
+            _ => return Err("activity-cursor".into()),
         };
-        if !batch.is_empty() {
-            tx_offset += batch.len();
-            peer.send(json!({"t":"inv", "kind":"t", "ids":batch}))?;
+        let count = usize::from(reader.fixed::<1>()?[0]);
+        if count > ACTIVITY_PAGE * 2 || reader.0.len() != count * 85 {
+            return Err("activity-count".into());
         }
-        deadline = Instant::now() + SYNC_INTERVAL;
+        let mut rows = Vec::with_capacity(count);
+        for _ in 0..count {
+            let id = reader.fixed()?;
+            let net = i64::from_be_bytes(reader.fixed()?);
+            let height = u32::from_be_bytes(reader.fixed()?);
+            let timestamp = u64::from_be_bytes(reader.fixed()?);
+            let [flag] = reader.fixed()?;
+            if flag > 1 || net.unsigned_abs() > crate::MAX_MONEY || height > status.height {
+                return Err("activity-record".into());
+            }
+            rows.push(Activity {
+                id,
+                net,
+                height,
+                timestamp,
+                coinbase: flag == 1,
+            });
+        }
+        reader.end()?;
+        Ok(HistoryPage {
+            status,
+            next,
+            entries: rows,
+        })
     }
-    Ok(())
+
+    pub(crate) fn previous_bodies(&mut self, ids: &[Digest]) -> Result<Vec<transaction::Body>> {
+        if !(1..=HISTORY_PAGE).contains(&ids.len()) {
+            return Err("previous-transaction-count".into());
+        }
+        let mut query = Vec::new();
+        write_ids(&mut query, ids.iter().copied());
+        let response = self.checked(SIGNING_PREVOUTS, &query)?;
+        let mut input = Reader(&response);
+        if usize::from(input.fixed::<1>()?[0]) != ids.len() {
+            return Err("previous-transaction-count".into());
+        }
+        let mut bodies = Vec::with_capacity(ids.len());
+        for expected in ids {
+            let size = usize::from(u16::from_be_bytes(input.fixed()?));
+            let raw = input.take(size)?;
+            let body = transaction::Body::decode_canonical(raw)?;
+            if body.network != self.network || &body.id() != expected {
+                return Err("previous-transaction-mismatch".into());
+            }
+            bodies.push(body);
+        }
+        input.end()?;
+        Ok(bodies)
+    }
+
+    pub fn submit_transaction(&mut self, tx: &Transaction) -> Result<Digest> {
+        let received: Digest = self
+            .checked(SUBMIT_TX, &tx.encode())?
+            .try_into()
+            .map_err(|_| "transaction-receipt-length")?;
+        if received != tx.id() {
+            return Err("transaction-receipt-mismatch".into());
+        }
+        Ok(received)
+    }
+
+    pub fn transaction_status(&mut self, id: &Digest) -> Result<TransactionStatus> {
+        let response = self.checked(TX_STATUS, id)?;
+        match response.as_slice() {
+            [0] => Ok(TransactionStatus::Unknown),
+            [1] => Ok(TransactionStatus::Pending),
+            [2, height @ ..] if height.len() == 4 => Ok(TransactionStatus::Confirmed(
+                u32::from_be_bytes(height.try_into()?),
+            )),
+            _ => Err("invalid-transaction-status".into()),
+        }
+    }
+
+    pub fn template(&mut self, reward: &Digest, extra: u64) -> Result<Block> {
+        let block = Block::decode(&self.checked(
+            TEMPLATE,
+            &[reward.as_slice(), &extra.to_be_bytes()].concat(),
+        )?)?;
+        let coinbase = block
+            .transactions()
+            .first()
+            .ok_or("template-missing-coinbase")?
+            .body();
+        let [output] = coinbase.outputs.as_slice() else {
+            return Err("template-reward-count".into());
+        };
+        if block.header.network != self.network
+            || coinbase.network != self.network
+            || !coinbase.is_coinbase()
+            || coinbase.height != block.header.height
+            || coinbase.extra != extra
+            || output.owner != *reward
+        {
+            return Err("template-reward-commitment".into());
+        }
+        Ok(block)
+    }
+
+    pub fn submit_block(&mut self, block: &Block) -> Result<bool> {
+        let response = self.checked(SUBMIT_BLOCK, &block.encode())?;
+        if response.len() != 65 || response[0] > 1 || response[1..] != block.header.id() {
+            return Err("block-receipt-mismatch".into());
+        }
+        Ok(response[0] == 1)
+    }
+
+    fn next_blocks(&mut self, locator: &[Digest]) -> Result<Vec<Digest>> {
+        let mut payload = Vec::new();
+        write_ids(&mut payload, locator.iter().copied());
+        read_ids(&self.checked(NEXT_BLOCKS, &payload)?, SYNC_PAGE)
+    }
+
+    fn inventory(&mut self) -> Result<Vec<Digest>> {
+        let cursor = self.transaction_cursor;
+        let response = self.checked(
+            INVENTORY,
+            cursor.as_ref().map_or(&[][..], |id| id.as_slice()),
+        )?;
+        let ids = read_ids(&response, TRANSACTION_PAGE)?;
+        if !ids.windows(2).all(|pair| pair[0] < pair[1])
+            || cursor.is_some_and(|cursor| ids.first().is_some_and(|first| *first <= cursor))
+        {
+            return Err("sync-inventory-order".into());
+        }
+        self.transaction_cursor = if ids.len() == TRANSACTION_PAGE {
+            ids.last().copied()
+        } else {
+            None
+        };
+        Ok(ids)
+    }
+
+    fn checked(&mut self, command: u8, payload: &[u8]) -> Result<Vec<u8>> {
+        if payload.len() >= crate::transport::MAX_FRAME {
+            return Err("request-size".into());
+        }
+        let mut request = Vec::with_capacity(1 + payload.len());
+        request.push(command);
+        request.extend_from_slice(payload);
+        let mut waits = BUSY_RETRY_MS.into_iter();
+        let response = loop {
+            self.channel.send(&request)?;
+            let response = self.channel.receive()?;
+            // This response is sent before the server acquires the state lock.
+            // Transport failures have no such guarantee and are surfaced to the caller.
+            if let ([ERROR, b'b', b'u', b's', b'y'], Some(ms)) = (response.as_slice(), waits.next())
+            {
+                thread::sleep(Duration::from_millis(ms));
+                continue;
+            }
+            break response;
+        };
+        match response.split_first() {
+            Some((&OK, bytes)) => Ok(bytes.to_vec()),
+            Some((&ERROR, bytes))
+                if bytes.len() <= 64
+                    && bytes
+                        .iter()
+                        .all(|byte| byte.is_ascii_lowercase() || *byte == b'-') =>
+            {
+                Err(Rejection(String::from_utf8(bytes.to_vec())?).into())
+            }
+            _ => Err("invalid-node-response".into()),
+        }
+    }
+}
+
+fn read_amount(input: &mut Reader<'_>) -> Result<u64> {
+    Ok(transaction::add_amount(
+        0,
+        u64::from_be_bytes(input.fixed()?),
+    )?)
+}
+
+pub fn invitation(peer: Peer) -> String {
+    let endpoint = peer.endpoint.to_string();
+    let pin = hex::encode(peer.id);
+    let network = format!("{:08x}", peer.network.id());
+    let tag = crypto::hash(14, &[network.as_bytes(), endpoint.as_bytes(), &peer.id]);
+    format!(
+        "cairn:1:{network}|{endpoint}|{pin}|{}",
+        hex::encode(&tag[..4])
+    )
+}
+
+pub fn parse_invitation(text: &str) -> Result<Peer> {
+    if text.len() > 240 {
+        return Err("invitation-length".into());
+    }
+    let input = text.strip_prefix("cairn:1:").ok_or("invitation-version")?;
+    let parts: Vec<_> = input.split('|').collect();
+    let [network, endpoint, pin, checksum] = parts[..] else {
+        return Err("invitation-format".into());
+    };
+    if network.len() != 8 || pin.len() != 128 || checksum.len() != 8 {
+        return Err("invitation-network-or-fields".into());
+    }
+    let network = Network::from_id(u32::from_str_radix(network, 16)?)?;
+    let id: Digest = hex::decode(pin)?
+        .try_into()
+        .map_err(|_| "invitation-pin-length")?;
+    let endpoint: SocketAddr = endpoint.parse()?;
+    if endpoint.port() == 0 || endpoint.ip().is_unspecified() || endpoint.ip().is_multicast() {
+        return Err("invitation-endpoint".into());
+    }
+    let peer = Peer {
+        network,
+        endpoint,
+        id,
+    };
+    if invitation(peer) != text {
+        return Err("invitation-checksum-or-canonical-encoding".into());
+    }
+    Ok(peer)
 }
 
 #[cfg(test)]
-mod peer_lifecycle_tests {
+mod tests {
     use super::*;
 
     #[test]
-    fn peer_failure_labels_distinguish_network_errors_and_hide_details() {
-        for (kind, label) in [
-            (io::ErrorKind::ConnectionRefused, "peer-refused"),
-            (io::ErrorKind::ConnectionReset, "peer-reset"),
-            (io::ErrorKind::TimedOut, "peer-timeout"),
-            (io::ErrorKind::BrokenPipe, "peer-closed"),
-            (io::ErrorKind::Other, "peer-io"),
-        ] {
+    fn authenticated_idle_session_retries_only_explicit_busy_response() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let identity = Identity::generate(Network::Regtest).unwrap();
+        let peer = Peer {
+            network: Network::Regtest,
+            endpoint: listener.local_addr().unwrap(),
+            id: identity.id(),
+        };
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let server_cancelled = Arc::clone(&cancelled);
+        let (waiting, start_shutdown) = std::sync::mpsc::channel();
+        let server = thread::spawn(move || {
+            let socket = listener.accept().unwrap().0;
+            let mut channel = Listener::new()
+                .unwrap()
+                .accept(socket, &identity, |_, _| true)
+                .unwrap();
             assert_eq!(
-                peer_error_reason(&io::Error::new(kind, "operator-specific detail")),
-                label
+                channel.receive_request(&AtomicBool::new(false)).unwrap(),
+                [STATUS]
             );
-        }
-        let protocol: Box<dyn std::error::Error> = "duplicate-peer".into();
-        assert_eq!(peer_error_reason(protocol.as_ref()), "duplicate-peer");
-        let unknown: Box<dyn std::error::Error> = "Unexpected remote diagnostic".into();
-        assert_eq!(peer_error_reason(unknown.as_ref()), "peer-operation-failed");
-    }
-
-    #[test]
-    fn preferred_crossed_connection_survives_stale_session_cleanup() -> RunResult<()> {
-        let path = std::env::temp_dir().join(format!(
-            "cairn-peer-registry-{}",
-            hex::encode(random::<12>()?)
-        ));
-        let net = Network::named("regtest")?;
-        let engine = Engine::new(Store::open(&path, net, None, crate::store::DEFAULT_DISK)?);
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
-        let address = listener.local_addr()?;
-        let incoming = TcpStream::connect(address)?;
-        let (_, _) = listener.accept()?;
-        let outgoing = TcpStream::connect(address)?;
-        let (_, _) = listener.accept()?;
-        let peer = |stream, outbound, nonce| PeerSession {
-            id: 0,
-            nonce,
-            outbound,
-            stream,
-            sync: PeerSync::default(),
-        };
-        let weak = engine.register_peer(address, [0; 16], peer(incoming, false, [1; 16]))?;
-        let strong = engine.register_peer(address, [0; 16], peer(outgoing, true, [1; 16]))?;
-        drop(weak);
-        assert_eq!(engine.peers()?["connected"].as_array().unwrap().len(), 1);
-        let different = TcpStream::connect(address)?;
-        let (_, _) = listener.accept()?;
-        assert!(
-            engine
-                .register_peer(address, [0; 16], peer(different, true, [2; 16]))
-                .is_err()
-        );
-        let (tip, _) = engine.store.tip()?;
-        let other_address = SocketAddr::from((Ipv4Addr::LOCALHOST, 1));
-        let other_stream = TcpStream::connect(address)?;
-        let (_, _) = listener.accept()?;
-        let other =
-            engine.register_peer(other_address, [0; 16], peer(other_stream, true, [3; 16]))?;
-        let first = [11; 32];
-        let second = [22; 32];
-        assert_eq!(engine.sync_status(tip)?["phase"], "checking");
+            channel.send(&failure("busy")).unwrap();
+            assert_eq!(channel.receive().unwrap(), [STATUS]);
+            let mut response = vec![OK];
+            write_status(
+                &mut response,
+                Status {
+                    height: 7,
+                    tip: [3; 64],
+                },
+            );
+            channel.send(&response).unwrap();
+            assert_eq!(channel.receive().unwrap(), [STATUS]);
+            channel.send(&failure("forbidden")).unwrap();
+            waiting.send(()).unwrap();
+            assert_eq!(
+                channel
+                    .receive_request(&server_cancelled)
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::ConnectionAborted
+            );
+        });
+        let identity = Identity::generate(Network::Regtest).unwrap();
+        let mut client = Client::connect(peer, &identity, Service::Wallet).unwrap();
+        thread::sleep(Duration::from_millis(8_250));
         assert_eq!(
-            engine.reserve_blocks(address, strong.id, &[first, second])?,
-            BTreeSet::from([first, second])
+            client.status().unwrap(),
+            Status {
+                height: 7,
+                tip: [3; 64]
+            }
         );
-        assert!(
-            engine
-                .reserve_blocks(other_address, other.id, &[first, second])?
-                .is_empty()
-        );
-        assert_eq!(engine.sync_status(tip)?["pendingBlocks"], 2);
-
-        let waiting_stream = TcpStream::connect(address)?;
-        let (_, _) = listener.accept()?;
-        let options = PeerOptions {
-            seeds: Vec::new(),
-            allow_local: true,
-            connect_only: false,
-        };
-        let mut stalled = Peer {
-            engine: &engine,
-            options: &options,
-            stream: Metered(waiting_stream, &engine.peer_traffic),
-            ingress: Budget::default(),
-            egress: Budget::default(),
-            cursor: None,
-            registration: Some((address, strong.id)),
-            query: None,
-            blocks: BTreeSet::from([first, second]),
-            last_block_response: Instant::now(),
-            late_blocks: VecDeque::new(),
-            block_retry: Instant::now(),
-            txs: BTreeMap::new(),
-            responses: VecDeque::new(),
-            sending: None,
-        };
-        stalled.release_stalled_download()?;
-        assert_eq!(engine.sync_status(tip)?["phase"], "downloading");
-        stalled.last_block_response -= BLOCK_PROGRESS_TIMEOUT;
-        stalled.release_stalled_download()?;
-        assert_eq!(engine.sync_status(tip)?["phase"], "stalled");
-        assert_eq!(stalled.late_blocks.len(), 2);
+        let result = client.status().unwrap_err();
         assert_eq!(
-            engine
-                .reserve_blocks(other_address, other.id, &[first, second])?
-                .len(),
-            2
+            result.downcast_ref::<Rejection>().unwrap().to_string(),
+            "forbidden"
         );
-        assert_eq!(engine.sync_status(tip)?["phase"], "downloading");
-        drop(stalled);
-        drop(other);
-        drop(strong);
-        assert!(engine.peers()?["connected"].as_array().unwrap().is_empty());
-        assert_eq!(engine.sync_status(tip)?["phase"], "waiting-peers");
-        drop(engine);
-        std::fs::remove_dir_all(path)?;
-        Ok(())
+        start_shutdown.recv_timeout(Duration::from_secs(2)).unwrap();
+        let shutdown_started = std::time::Instant::now();
+        cancelled.store(true, Ordering::Relaxed);
+        server.join().unwrap();
+        assert!(shutdown_started.elapsed() < Duration::from_secs(3));
     }
 }

@@ -1,198 +1,378 @@
-#![forbid(unsafe_code)]
-mod commands;
-
 use std::{
-    env, fs,
-    io::{self, Read},
+    env,
+    error::Error,
+    fs::{self, OpenOptions},
+    io::{BufRead, Read, Write},
     path::Path,
-    process::ExitCode,
-    time::Instant,
+    sync::atomic::AtomicBool,
+    time::{SystemTime, UNIX_EPOCH},
 };
 
-use cairn_rust::{
-    codec::{Block, HEADER_BYTES, Header, Id, MAX_BLOCK},
-    consensus::{Network, asert, block_id, scan, subsidy, tx_id, verify_signature, work},
-    ledger::Ledger,
+use cairn::{
+    Network, crypto,
+    ledger::Block,
+    pow,
+    release::{Platform, TrustedRoot},
+    store::Store,
+    transaction::{Body, MAX_BYTES, Output, Transaction},
+    wallet::Recovery,
+    wallet_file,
 };
-use serde_json::{Value, json};
+use zeroize::Zeroizing;
 
-fn requested<T: std::str::FromStr>(value: &str) -> Result<T, String> {
-    value.parse().map_err(|_| "argument-number".into())
-}
+mod connected_cli;
 
-fn decode_hex<const N: usize>(value: &str) -> Result<[u8; N], String> {
-    if value.len() != N * 2
-        || !value
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-    {
-        return Err("hex".into());
-    }
-    let mut bytes = [0; N];
-    hex::decode_to_slice(value, &mut bytes).map_err(|_| "hex")?;
-    Ok(bytes)
-}
+type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
 
-fn bounded_file(file: &Path, max: usize) -> Result<Vec<u8>, String> {
-    let source = fs::File::open(file).map_err(|e| e.to_string())?;
-    let mut bytes = Vec::new();
-    source
-        .take((max + 1) as u64)
-        .read_to_end(&mut bytes)
-        .map_err(|e| e.to_string())?;
-    if bytes.len() > max {
-        return Err("size".into());
-    }
-    Ok(bytes)
-}
+const HELP: &str = "Cairn proof-of-work
+  Use --network mainnet|testnet|regtest before a command (default regtest).
+  init DB
+  verify DB
+  recover-db SOURCE_DB NEW_DB
+  create-wallet WALLET
+  backup-wallet WALLET DESTINATION
+  restore-wallet BACKUP WALLET
+  change-password WALLET
+  address WALLET
+  balance DB ADDRESS
+  sign DB WALLET DESTINATION AMOUNT_GRAINS FEE_GRAINS TX_FILE
+  mine DB REWARD_ADDRESS [TX_FILE]
+  verify-release MANIFEST SIGNATURE ARTIFACT ROOT_KEY_HEX ROOT_VERSION MIN_SEQUENCE
+  identity-create FILE
+  identity-id FILE
+  invitation ENDPOINT NODE_ID
+  serve DB BIND IDENTITY [--advertise ENDPOINT] [--peer INVITATION] [--allow-peer ID] [--allow-wallet ID] [--open-peers]
+  remote-status INVITATION IDENTITY
+  remote-balance INVITATION IDENTITY ADDRESS
+  remote-tx-status INVITATION IDENTITY TX_ID
+  remote-submit INVITATION IDENTITY TX_FILE
+  remote-pay INVITATION IDENTITY WALLET ADDRESS AMOUNT_GRAINS FEE_GRAINS TX_FILE
+  remote-mine INVITATION IDENTITY REWARD_ADDRESS
+  genesis";
 
-fn replay(net: Network, directory: &Path, prior_tip: Option<Id>) -> Result<Value, String> {
-    let mut blocks = Vec::new();
-    for entry in fs::read_dir(directory).map_err(|e| e.to_string())? {
-        let entry = entry.map_err(|e| e.to_string())?;
-        let path = entry.path();
-        if path.extension().is_none_or(|ext| ext != "block") {
-            continue;
-        }
-        if !entry.file_type().map_err(|e| e.to_string())?.is_file() || blocks.len() >= 1_000_000 {
-            return Err("archive-file-limit".into());
-        }
-        let id = decode_hex::<32>(
-            path.file_stem()
-                .and_then(|stem| stem.to_str())
-                .ok_or("archive-filename")?,
-        )?;
-        let mut input = fs::File::open(&path).map_err(|e| e.to_string())?;
-        let mut header = [0; HEADER_BYTES];
-        input.read_exact(&mut header).map_err(|_| "truncated")?;
-        let header = Header::decode(&header)?;
-        if block_id(&header) != id {
-            return Err("archive-filename-id".into());
-        }
-        blocks.push((header.height, id, path));
-    }
-    blocks.sort_unstable();
-    if blocks.first().map(|(height, id, _)| (*height, *id)) != Some((0, block_id(&net.genesis()))) {
-        return Err("stored-genesis-missing".into());
-    }
-    let mut ledger = Ledger::new(net)?;
-    let start = Instant::now();
-    for (_, id, path) in blocks {
-        let raw = bounded_file(&path, MAX_BLOCK)?;
-        let header = Header::decode(raw.get(..HEADER_BYTES).ok_or("truncated")?)?;
-        if id != block_id(&header) {
-            return Err("archive-file-changed".into());
-        }
-        ledger
-            .add(&raw, i64::MAX as u64)
-            .map_err(|error| format!("{error}:{}", hex::encode(id)))?;
-    }
-    if let Some(tip) = prior_tip {
-        ledger.use_incumbent(tip)?;
-    }
-    let mut report = ledger.report();
-    report["elapsedMicros"] = json!(start.elapsed().as_micros() as u64);
-    Ok(report)
-}
-
-fn profile_scan(header: &Header, hashes: u32, rounds: u32) -> Result<Value, String> {
-    if rounds == 0 || rounds > 30 || u64::from(rounds) * u64::from(hashes) > 15_000_000 {
-        return Err("benchmark-budget".into());
-    }
-    let started = Instant::now();
-    let mut attempted = 0u64;
-    for _ in 0..rounds {
-        let result = scan(header, hashes)?;
-        attempted += u64::from(result.attempts);
-        std::hint::black_box(result.solution);
-    }
-    Ok(json!({ "attempts": attempted, "elapsedMicros": started.elapsed().as_micros() as u64 }))
-}
-
-fn vectors(path: &Path) -> Result<Value, String> {
-    let raw = bounded_file(path, 2_100_000)?;
-    let cases: Vec<Value> = serde_json::from_slice(&raw).map_err(|_| "vector-json")?;
-    if cases.len() > 4096 {
-        return Err("vector-count".into());
-    }
-    let answers = cases.iter().map(|item| {
-        let field = |name| item[name].as_str().ok_or("vector-field");
-        match item["method"].as_str() {
-            Some("target") => {
-                let net = Network::named(field("network")?)?;
-                let height = requested(field("height")?)?;
-                let time = requested(field("time")?)?;
-                let value = asert(net, height, time);
-                Ok(json!({ "target": hex::encode(value), "work": work(&value)?.to_string(), "subsidy": subsidy(height).to_string() }))
-            }
-            Some("signature") => {
-                let key = decode_hex::<32>(field("key")?)?;
-                let message = decode_hex::<32>(field("message")?)?;
-                let sig = decode_hex::<64>(field("signature")?)?;
-                Ok(json!(verify_signature(&key, &message, &sig)))
-            }
-            _ => Err("vector-method".into()),
-        }
-    }).collect::<Result<Vec<_>, String>>()?;
-    Ok(json!(answers))
-}
-
-fn run(args: &[String]) -> Result<Value, String> {
-    match args {
-        [command, header, hashes] if command == "scan" => {
-            let header = Header::decode(&decode_hex::<HEADER_BYTES>(header)?)?;
-            let result = scan(&header, requested(hashes)?)?;
-            Ok(match result.solution {
-                Some((nonce, id)) => {
-                    json!({ "status": "found", "attempts": result.attempts, "nonce": nonce.to_string(), "id": hex::encode(id) })
-                }
-                None => {
-                    json!({ "status": if result.exhausted_nonce { "nonce-exhausted" } else { "hash-budget-exhausted" }, "attempts": result.attempts })
-                }
-            })
-        }
-        [command, header, hashes, rounds] if command == "bench-scan" => {
-            let header = Header::decode(&decode_hex::<HEADER_BYTES>(header)?)?;
-            profile_scan(&header, requested(hashes)?, requested(rounds)?)
-        }
-        [command, network, directory] if command == "replay" => {
-            replay(Network::named(network)?, Path::new(directory), None)
-        }
-        [command, network, directory, tip] if command == "replay" => replay(
-            Network::named(network)?,
-            Path::new(directory),
-            Some(decode_hex(tip)?),
-        ),
-        [command, file] if command == "inspect" => {
-            let bytes = bounded_file(Path::new(file), MAX_BLOCK)?;
-            let block = Block::decode(&bytes)?;
-            Ok(
-                json!({ "id": hex::encode(block_id(&block.header)), "height": block.header.height,
-                "txids": block.txs.iter().map(|tx| hex::encode(tx_id(tx.raw))).collect::<Vec<_>>() }),
-            )
-        }
-        [command, file] if command == "vectors" => vectors(Path::new(file)),
-        _ => commands::run(args).map_err(|e| e.to_string()),
-    }
-}
-
-fn main() -> ExitCode {
-    let args = env::args().skip(1).collect::<Vec<_>>();
-    if args.is_empty() || args == ["--help"] || args == ["help"] {
-        println!("{}", commands::HELP);
-        return ExitCode::SUCCESS;
-    }
-    match run(&args) {
-        Ok(value) => {
-            println!("{value}");
-            ExitCode::SUCCESS
-        }
+fn main() -> std::process::ExitCode {
+    match run(&env::args().skip(1).collect::<Vec<_>>()) {
+        Ok(()) => std::process::ExitCode::SUCCESS,
         Err(error) => {
-            let _ = io::Write::write_all(
-                &mut io::stderr().lock(),
-                format!("{}\n", json!({ "error": error })).as_bytes(),
-            );
-            ExitCode::FAILURE
+            eprintln!("Cairn: {error}");
+            std::process::ExitCode::FAILURE
         }
     }
+}
+
+fn password() -> Result<Zeroizing<String>> {
+    Ok(Zeroizing::new(rpassword::prompt_password(
+        "Wallet password: ",
+    )?))
+}
+
+fn clock() -> Result<u64> {
+    Ok(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs())
+}
+
+fn run(args: &[String]) -> Result<()> {
+    let args: Vec<_> = args.iter().map(String::as_str).collect();
+    let (network, args) = match args.as_slice() {
+        ["--network", name, rest @ ..] => (Network::named(name)?, rest),
+        ["--network"] => return Err("network name required".into()),
+        args => (Network::Regtest, args),
+    };
+    if let Some(result) = connected_cli::run(network, args) {
+        return result;
+    }
+    match args {
+        [] | ["--help" | "-h"] => println!("{HELP}"),
+        ["init", path] => {
+            let node = Store::create(network, Path::new(path))?;
+            println!(
+                "network={} genesis={}",
+                network.name(),
+                hex::encode(node.tip_id())
+            );
+        }
+        ["verify", path] => {
+            let now = clock()?;
+            let node = Store::open(network, Path::new(path), now)?;
+            node.verify(now)?;
+            println!(
+                "height={} tip={} work={}",
+                node.chain().tip().height,
+                hex::encode(node.tip_id()),
+                node.chain().chainwork()
+            );
+        }
+        ["recover-db", source, destination] => {
+            let tip = Store::recover(network, Path::new(source), Path::new(destination), clock()?)?;
+            println!("recovered_tip={}", hex::encode(tip));
+        }
+        ["create-wallet", path] => {
+            let password = new_password()?;
+            let wallet = Recovery::generate(network)?;
+            wallet_file::create(Path::new(path), &wallet, password.as_bytes())?;
+            println!(
+                "{}",
+                crypto::address(
+                    network,
+                    &crypto::owner(network, &wallet.spending_key(0)?.public_key())
+                )
+            );
+        }
+        ["backup-wallet" | "restore-wallet", source, destination] => {
+            let password = password()?;
+            wallet_file::copy_verified(
+                network,
+                Path::new(source),
+                Path::new(destination),
+                password.as_bytes(),
+            )?;
+            println!("Verified and copied wallet envelope");
+        }
+        ["change-password", path] => {
+            let current = Zeroizing::new(rpassword::prompt_password("Current wallet password: ")?);
+            let replacement = new_password()?;
+            wallet_file::change_password(
+                network,
+                Path::new(path),
+                current.as_bytes(),
+                replacement.as_bytes(),
+            )?;
+            println!("Wallet password updated");
+        }
+        ["address", path] => {
+            let password = password()?;
+            let wallet = wallet_file::load(network, Path::new(path), password.as_bytes())?;
+            println!(
+                "{}",
+                crypto::address(
+                    network,
+                    &crypto::owner(network, &wallet.spending_key(0)?.public_key())
+                )
+            );
+        }
+        ["balance", path, address] => {
+            let owner = crypto::decode_address(network, address)?;
+            let node = Store::open(network, Path::new(path), clock()?)?;
+            let (spendable, immature) = node.chain().balance(&owner)?;
+            println!("spendable_grains={spendable} immature_grains={immature}");
+        }
+        ["sign", db, wallet, address, amount, fee, output] => {
+            sign(
+                network,
+                db,
+                wallet,
+                address,
+                amount.parse()?,
+                fee.parse()?,
+                output,
+            )?;
+        }
+        ["mine", db, address] => mine(network, db, address, None)?,
+        ["mine", db, address, tx] => mine(network, db, address, Some(tx))?,
+        [
+            "verify-release",
+            manifest,
+            signature,
+            artifact,
+            root,
+            version,
+            floor,
+        ] => {
+            let public_key = hex::decode(root)?
+                .try_into()
+                .map_err(|_| "release-key length")?;
+            let root = TrustedRoot {
+                public_key,
+                version: version.parse()?,
+                minimum_sequence: floor.parse()?,
+            };
+            let metadata = root.verify(
+                &read_bounded(manifest, 263)?,
+                &read_bounded(signature, 29_792)?,
+                native_platform()?,
+                clock()?,
+            )?;
+            let filename = Path::new(artifact)
+                .file_name()
+                .and_then(|name| name.to_str())
+                .ok_or("artifact filename")?;
+            metadata.verify_artifact(filename, fs::File::open(artifact)?)?;
+            println!(
+                "Verified release {}, sequence {}",
+                metadata.version, metadata.sequence
+            );
+        }
+        ["genesis"] => {
+            let genesis = Block::genesis(network);
+            let tag = pow::Verifier::new()?.tag(&genesis.header)?;
+            if tag > genesis.header.target {
+                return Err("invalid genesis proof".into());
+            }
+            println!(
+                "header={}\nblock={}\nproof={}",
+                hex::encode(genesis.header.encode()),
+                hex::encode(genesis.header.id()),
+                hex::encode(tag)
+            );
+        }
+        _ => return Err("unknown command or incorrect arguments. See --help.".into()),
+    }
+    Ok(())
+}
+
+fn new_password() -> Result<Zeroizing<String>> {
+    let password = password()?;
+    let confirm = Zeroizing::new(rpassword::prompt_password("Confirm password: ")?);
+    if *password != *confirm {
+        return Err("password confirmation differs".into());
+    }
+    Ok(password)
+}
+
+fn read_bounded(path: &str, limit: usize) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    fs::File::open(path)?
+        .take((limit + 1) as u64)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > limit {
+        return Err("file exceeds permitted length".into());
+    }
+    Ok(bytes)
+}
+
+fn native_platform() -> Result<Platform> {
+    match (env::consts::OS, env::consts::ARCH) {
+        ("windows", "x86_64") => Ok(Platform::WindowsX86_64),
+        ("linux", "x86_64") => Ok(Platform::LinuxX86_64),
+        ("linux", "aarch64") => Ok(Platform::LinuxArm64),
+        ("android", "aarch64") => Ok(Platform::AndroidArm64),
+        ("ios", "aarch64") => Ok(Platform::IosArm64),
+        ("macos", "aarch64") => Ok(Platform::MacArm64),
+        _ => Err("unsupported release platform".into()),
+    }
+}
+
+fn sign(
+    network: Network,
+    db: &str,
+    wallet: &str,
+    destination: &str,
+    amount: u64,
+    fee: u64,
+    output: &str,
+) -> Result<()> {
+    let recipient = crypto::decode_address(network, destination)?;
+    let total = amount
+        .checked_add(fee)
+        .ok_or("payment amount exceeds range")?;
+    if amount == 0 || total > cairn::MAX_MONEY {
+        return Err("payment amount exceeds range".into());
+    }
+    let password = password()?;
+    let key =
+        wallet_file::load(network, Path::new(wallet), password.as_bytes())?.spending_key(0)?;
+    let owner = crypto::owner(network, &key.public_key());
+    let node = Store::open(network, Path::new(db), clock()?)?;
+    let mut coins: Vec<_> = node.chain().spendable(&owner)?.collect();
+    coins.sort_unstable_by(|(a_point, a), (b_point, b)| {
+        b.output
+            .amount
+            .cmp(&a.output.amount)
+            .then_with(|| a_point.cmp(b_point))
+    });
+    let mut inputs = Vec::new();
+    let mut available = 0u64;
+    for (point, coin) in coins.into_iter().take(cairn::transaction::MAX_ITEMS) {
+        available = available
+            .checked_add(coin.output.amount)
+            .ok_or("spend selection exceeds range")?;
+        inputs.push(point);
+        if available >= total {
+            break;
+        }
+    }
+    let change = available
+        .checked_sub(total)
+        .ok_or("insufficient spendable funds within the input limit")?;
+    let mut outputs = vec![Output {
+        amount,
+        owner: recipient,
+    }];
+    if change > 0 {
+        outputs.push(Output {
+            amount: change,
+            owner,
+        });
+    }
+    println!(
+        "recipient={destination} amount_grains={amount} fee_grains={fee} total_grains={total}"
+    );
+    eprint!("Type SIGN to authorize this local development payment: ");
+    std::io::stderr().flush()?;
+    let mut confirm = String::new();
+    std::io::stdin().lock().take(16).read_line(&mut confirm)?;
+    if confirm.trim_end() != "SIGN" {
+        return Err("payment cancelled".into());
+    }
+    let keys = vec![&key; inputs.len()];
+    let tx = Transaction::authorize(
+        Body {
+            network,
+            height: 0,
+            extra: 0,
+            inputs,
+            outputs,
+        },
+        &keys,
+    )?;
+    let mut file = OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(output)?;
+    file.write_all(&tx.encode())?;
+    file.sync_all()?;
+    println!("txid={}", hex::encode(tx.id()));
+    Ok(())
+}
+
+fn mine(network: Network, db: &str, address: &str, tx: Option<&str>) -> Result<()> {
+    let owner = crypto::decode_address(network, address)?;
+    let now = clock()?;
+    let mut node = Store::open(network, Path::new(db), now)?;
+    let mut transactions = Vec::new();
+    if let Some(path) = tx {
+        transactions.push(Transaction::decode(&read_bounded(path, MAX_BYTES)?)?);
+    }
+    let time = node
+        .chain()
+        .tip()
+        .time
+        .checked_add(1)
+        .ok_or("block timestamp limit")?;
+    if time > now {
+        return Err("wait until the development block timestamp is current".into());
+    }
+    let mut extra = [0; 8];
+    getrandom::getrandom(&mut extra).map_err(|_| "os-entropy")?;
+    let mut block = node.chain().template(
+        &node.tip_id(),
+        time.max(now),
+        u64::from_be_bytes(extra),
+        owner,
+        transactions,
+    )?;
+    block.header = pow::mine(
+        &block.header,
+        4095,
+        1,
+        pow::MEMORY_KIB,
+        &AtomicBool::new(false),
+    )?
+    .ok_or("no proof in the scanned nonce range")?;
+    node.accept(block, now)?;
+    println!(
+        "height={} block={}",
+        node.chain().tip().height,
+        hex::encode(node.tip_id())
+    );
+    Ok(())
 }

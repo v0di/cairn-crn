@@ -290,10 +290,16 @@ final class Controls {
         if(!owner.scannedNodeNetwork.isEmpty()){
             pane.pair(panel,"Scanned network",WalletActivity.networkTitle(owner.scannedNodeNetwork),false);
         }
-        field(ui,panel,"Wallet endpoint (hostname or IP:port)",owner.nodeAddress,InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_URI,value->{owner.nodeAddress=value;owner.nodeTrustReview=false;},true);
+        String identity=owner.profile.isNull("connectionIdentity")?"":owner.profile.optString("connectionIdentity");
+        if(!identity.isEmpty()){
+            pane.pair(panel,"Wallet connection identity",identity,false);
+            button(ui,panel,"Copy wallet connection identity",null,false,()->owner.copy(identity,"Connection identity copied"));
+        }
+        button(ui,panel,"Create or unlock connection identity",null,false,owner::connectionIdentity);
+        field(ui,panel,"Wallet endpoint (IP and port)",owner.nodeAddress,InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_URI,value->{owner.nodeAddress=value;owner.nodeTrustReview=false;},true);
         field(ui,panel,"Node name (optional)",owner.nodeName,InputType.TYPE_CLASS_TEXT,value->owner.nodeName=value);
-        description(ui,panel,"For a private node, copy its fingerprint from the node operator. Leave this blank for a node with a publicly trusted certificate.");
-        field(ui,panel,"Certificate fingerprint",owner.nodeFingerprint,InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS,value->{owner.nodeFingerprint=value;owner.nodeTrustReview=false;},true);
+        description(ui,panel,"Use the node fingerprint from its operator. Ask the operator to authorize this wallet’s connection identity.");
+        field(ui,panel,"Node identity fingerprint",owner.nodeFingerprint,InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS,value->{owner.nodeFingerprint=value;owner.nodeTrustReview=false;},true);
         if(owner.busy){description(ui,panel,"Verifying the node and its chain…");return;}
         button(ui,panel,"Scan connection QR",SCAN,false,owner::startNodeScan);
         if(!owner.scannedNodeNetwork.isEmpty()&&!owner.scannedNodeNetwork.equals(owner.network)){

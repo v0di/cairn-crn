@@ -19,7 +19,8 @@ private enum WorkspaceError: LocalizedError {
         case "node-trust-selection": return "The saved node changed. Review its connection details again."
         case "connection-code-type", "connection-code-format", "connection-code-size", "connection-code-details":
             return "This QR is not a supported Cairn node connection code."
-        case "phone-fingerprint": return "Enter the 64-character fingerprint from the operator."
+        case "phone-fingerprint", "node-fingerprint": return "Enter the 128-character node identity fingerprint from the operator."
+        case "connection-identity-locked": return "Create or unlock your connection identity first."
         case "phone-protocol": return "This address does not serve the current Cairn wallet protocol."
         case "name-length-or-character": return "Enter a name from 1 to 48 characters."
         case "payment-review-expired", "payment-review-changed": return "Review the payment again before authorizing."
@@ -430,6 +431,7 @@ private struct WorkspaceScreen: View {
     @State private var outcome: [String: Any]?
     @State private var detail: [String: Any]?
     @State private var nodeAddress = ""
+    @State private var connectionPassword = ""
     @State private var nodeFingerprint = ""
     @State private var scannedNodeNetwork = ""
     @State private var verifiedTrustChange = false
@@ -926,12 +928,27 @@ private struct WorkspaceScreen: View {
             }
             card("Connect to wallet endpoint") {
                 Text(network.capitalized)
-                field("Hostname or IP:port", text: $nodeAddress)
+                if let identity = model.wallet["connectionIdentity"] as? String {
+                    Text(identity).font(.footnote.monospaced()).textSelection(.enabled)
+                    action("Copy wallet connection identity") { UIPasteboard.general.string = identity }
+                }
+                SecureField("Connection identity password", text: $connectionPassword)
+                    .textContentType(.password)
+                action("Create or unlock connection identity") {
+                    let password = Data(connectionPassword.utf8)
+                    connectionPassword = ""
+                    Task {
+                        if let value = await model.call("connection-identity", password: password) {
+                            model.adopt(value)
+                        }
+                    }
+                }.disabled(model.loading || connectionPassword.isEmpty)
+                field("Node IP and port", text: $nodeAddress)
                     .onChange(of: nodeAddress) { _, _ in verifiedTrustChange = false; model.error = "" }
                 field("Node name (optional)", text: $nodeTitle)
-                field("Certificate fingerprint", text: $nodeFingerprint)
+                field("Node identity fingerprint", text: $nodeFingerprint)
                     .onChange(of: nodeFingerprint) { _, _ in verifiedTrustChange = false; model.error = "" }
-                Text("Use the fingerprint from the node operator. Leave it blank for a publicly trusted certificate.")
+                Text("Use the fingerprint from the node operator. Ask the operator to authorize your wallet connection identity.")
                     .font(.footnote).foregroundStyle(colors.quiet)
                 action("Scan connection QR") { scan(.node) }
                 let wrongNetwork = !scannedNodeNetwork.isEmpty && scannedNodeNetwork != network
@@ -1032,14 +1049,9 @@ private struct WorkspaceScreen: View {
                     Text("The current node has no record of this payment yet.").foregroundStyle(colors.warning)
                 }
                 if outcome["uncertain"] as? Bool == true && state == "unknown" {
+                    CredentialField(password: $password, colors: colors) { retryPayment(id) }
                     action("Retry same transaction") {
-                        Task {
-                            if let result = await model.call("rebroadcast", fields:["txid":id]), result["txid"] as? String == id {
-                                self.outcome = ["txid":id,"uncertain":false]
-                                model.acknowledgePayment(id)
-                                inform("Payment submitted")
-                            }
-                        }
+                        retryPayment(id)
                     }
                 } else if outcome["uncertain"] as? Bool != true { action("New payment") { clearDraft() } }
             } else if let review {
@@ -1160,6 +1172,21 @@ private struct WorkspaceScreen: View {
             model.acknowledgePayment(id)
         }
         outcome = next
+    }
+
+    private func retryPayment(_ id: String) {
+        guard !password.isEmpty, !model.loading else { return }
+        let secret = Data(password.utf8)
+        password = ""
+        Task {
+            if let result = await model.call("rebroadcast", fields:["txid":id], password:secret), result["txid"] as? String == id {
+                outcome = result
+                if result["uncertain"] as? Bool == false {
+                    model.acknowledgePayment(id)
+                    inform("Payment submitted")
+                }
+            }
+        }
     }
 
     private func authorizeSend(_ review: [String: Any]) {

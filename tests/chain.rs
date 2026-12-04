@@ -1,0 +1,431 @@
+use cairn::Network;
+use std::{path::PathBuf, sync::atomic::AtomicBool};
+
+use cairn::{
+    crypto,
+    ledger::{Block, Chain, subsidy},
+    pow,
+    store::Store,
+    transaction::{Body, Outpoint, Output, Transaction},
+    wallet::Recovery,
+    wallet_file,
+};
+use zeroize::Zeroizing;
+
+static RUNNING: AtomicBool = AtomicBool::new(false);
+
+fn mine(block: &mut Block) {
+    block.header = pow::mine(&block.header, 1024, 1, pow::MEMORY_KIB, &RUNNING)
+        .unwrap()
+        .expect("bounded test mining");
+}
+
+struct Temporary(PathBuf);
+
+impl Temporary {
+    fn new() -> Self {
+        let mut random = [0; 16];
+        getrandom::getrandom(&mut random).unwrap();
+        let path = std::env::temp_dir().join(format!("cairn-test-{}", hex::encode(random)));
+        std::fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+}
+
+impl Drop for Temporary {
+    fn drop(&mut self) {
+        for file in ["chain.redb", "wallet.cpw", "wallet.cpw.lock", "backup.cpw"] {
+            let _ = std::fs::remove_file(self.0.join(file));
+        }
+        let _ = std::fs::remove_dir(&self.0);
+    }
+}
+
+#[test]
+fn wallet_file_round_trip_has_no_overwrite_path() {
+    let temp = Temporary::new();
+    let active = temp.0.join("wallet.cpw");
+    let backup = temp.0.join("backup.cpw");
+    let key = Recovery::generate(Network::Regtest).unwrap();
+    let password = b"disposable development test password";
+    wallet_file::create(&active, &key, password).unwrap();
+    assert!(
+        wallet_file::copy_verified(Network::Regtest, &active, &backup, b"wrong-password").is_err()
+    );
+    assert!(!backup.exists());
+    wallet_file::copy_verified(Network::Regtest, &active, &backup, password).unwrap();
+    assert!(wallet_file::create(&active, &key, password).is_err());
+    assert!(wallet_file::copy_verified(Network::Regtest, &active, &backup, password).is_err());
+    assert!(wallet_file::load(Network::Testnet, &active, password).is_err());
+    assert_eq!(
+        std::fs::read(&active).unwrap(),
+        std::fs::read(&backup).unwrap()
+    );
+    let decoded = wallet_file::load(Network::Regtest, &backup, password).unwrap();
+    assert_eq!(
+        key.spending_key(0).unwrap().public_key(),
+        decoded.spending_key(0).unwrap().public_key()
+    );
+    let lock_path = temp.0.join("wallet.cpw.lock");
+    let lock = std::fs::File::create_new(lock_path).unwrap();
+    let next_password = b"new disposable test password";
+    lock.try_lock().unwrap();
+    assert!(
+        wallet_file::change_password(Network::Regtest, &active, password, next_password).is_err()
+    );
+    drop(lock);
+    let original = std::fs::read(&active).unwrap();
+    assert!(
+        wallet_file::change_password(Network::Regtest, &active, b"wrong", next_password).is_err()
+    );
+    assert_eq!(std::fs::read(&active).unwrap(), original);
+    wallet_file::change_password(Network::Regtest, &active, password, next_password).unwrap();
+    assert!(wallet_file::load(Network::Regtest, &active, password).is_err());
+    let changed = wallet_file::load(Network::Regtest, &active, next_password).unwrap();
+    assert_eq!(
+        key.spending_key(u32::MAX).unwrap().public_key(),
+        changed.spending_key(u32::MAX).unwrap().public_key()
+    );
+    assert_eq!(std::fs::read(&backup).unwrap(), original);
+}
+
+#[test]
+fn profiles_reject_another_chain_and_archive_metadata() {
+    for network in [Network::Mainnet, Network::Testnet, Network::Regtest] {
+        let temp = Temporary::new();
+        let path = temp.0.join("chain.redb");
+        let clock = Block::genesis(network).header.time + 10;
+        let created = Store::create(network, &path).unwrap().tip_id();
+        let before = std::fs::read(&path).unwrap();
+        for other in [Network::Mainnet, Network::Testnet, Network::Regtest]
+            .into_iter()
+            .filter(|item| *item != network)
+        {
+            assert!(Store::open(other, &path, clock).is_err());
+            assert_eq!(std::fs::read(&path).unwrap(), before);
+        }
+        let store = Store::open(network, &path, clock).unwrap();
+        assert_eq!(store.tip_id(), created);
+    }
+}
+
+#[test]
+fn replay_detects_a_missing_tail_even_in_an_intact_database() {
+    let temp = Temporary::new();
+    let archive = temp.0.join("chain.redb");
+    let mut store = Store::create(Network::Regtest, &archive).unwrap();
+    let clock = store.chain().tip().time + 1;
+    let mut block = store
+        .chain()
+        .template(&store.tip_id(), clock, 4, [9; 64], vec![])
+        .unwrap();
+    mine(&mut block);
+    assert!(store.accept(block, clock).unwrap());
+    drop(store);
+
+    let db = redb::Database::open(&archive).unwrap();
+    let tx = db.begin_write().unwrap();
+    let table = redb::TableDefinition::<u64, &[u8]>::new("cairn_blocks");
+    assert!(tx.open_table(table).unwrap().remove(0).unwrap().is_some());
+    tx.commit().unwrap();
+    drop(db);
+
+    match Store::open(Network::Regtest, &archive, clock) {
+        Ok(_) => panic!("missing committed block silently accepted"),
+        Err(error) => assert!(error.to_string().contains("committed state")),
+    }
+}
+
+#[test]
+fn replay_detects_an_incorrect_activity_index() {
+    let temp = Temporary::new();
+    let archive = temp.0.join("chain.redb");
+    let mut store = Store::create(Network::Regtest, &archive).unwrap();
+    let clock = store.chain().tip().time + 10;
+    let owner = [9; 64];
+    let mut block = store
+        .chain()
+        .template(&store.tip_id(), clock, 4, owner, vec![])
+        .unwrap();
+    mine(&mut block);
+    let coinbase = block.transactions()[0].id();
+    assert!(store.accept(block, clock).unwrap());
+    store.verify(clock).unwrap();
+    drop(store);
+
+    let mut key = [0; 132];
+    key[..64].copy_from_slice(&owner);
+    key[64..68].copy_from_slice(&(u32::MAX - 1).to_be_bytes());
+    key[68..].copy_from_slice(&coinbase);
+    let db = redb::Database::open(&archive).unwrap();
+    let write = db.begin_write().unwrap();
+    let history = redb::TableDefinition::<[u8; 132], [u8; 17]>::new("history_v1");
+    let mut value = [0; 17];
+    value[..8].copy_from_slice(&clock.to_be_bytes());
+    value[8..16].copy_from_slice(&4_999_999_999_i64.to_be_bytes());
+    value[16] = 1;
+    assert!(
+        write
+            .open_table(history)
+            .unwrap()
+            .insert(key, value)
+            .unwrap()
+            .is_some()
+    );
+    write.commit().unwrap();
+    drop(db);
+
+    let store = Store::open(Network::Regtest, &archive, clock).unwrap();
+    assert_eq!(
+        store.verify(clock).unwrap_err().to_string(),
+        "archive-index-value-mismatch"
+    );
+}
+
+#[test]
+fn mine_mature_sign_validate_confirm_and_reopen() {
+    let key = Recovery::restore(Network::Regtest, Zeroizing::new([1; 32]))
+        .spending_key(0)
+        .unwrap();
+    let recipient_key = Recovery::restore(Network::Regtest, Zeroizing::new([2; 32]))
+        .spending_key(0)
+        .unwrap();
+    let owner = crypto::owner(Network::Regtest, &key.public_key());
+    let recipient = crypto::owner(Network::Regtest, &recipient_key.public_key());
+    let temp = Temporary::new();
+    let path = temp.0.join("chain.redb");
+    let mut node = Store::create(Network::Regtest, &path).unwrap();
+    let genesis = node.chain().tip().time;
+    let mut spend = None;
+    let mut first = None;
+    for height in 1u32..=3 {
+        let time = genesis + 10 * u64::from(height);
+        let mut block = node
+            .chain()
+            .template(&node.tip_id(), time, 11, owner, vec![])
+            .unwrap();
+        mine(&mut block);
+        if height == 1 {
+            let point = Outpoint {
+                txid: block.transactions()[0].id(),
+                index: 0,
+            };
+            first = Some(point);
+            spend = Some(
+                Transaction::authorize(
+                    Body {
+                        network: Network::Regtest,
+                        height: 0,
+                        extra: 0,
+                        inputs: vec![point],
+                        outputs: vec![Output {
+                            amount: 4_999_999_987,
+                            owner: recipient,
+                        }],
+                    },
+                    &[&key],
+                )
+                .unwrap(),
+            );
+        }
+        node.accept(Block::decode(&block.encode()).unwrap(), time)
+            .unwrap();
+        if height < 3 {
+            assert_eq!(
+                node.chain().balance(&owner).unwrap(),
+                (0, 5_000_000_000 * u64::from(height))
+            );
+            assert_eq!(
+                node.chain()
+                    .template(
+                        &node.tip_id(),
+                        time + 10,
+                        11,
+                        owner,
+                        vec![spend.clone().unwrap()]
+                    )
+                    .err(),
+                Some("immature-coinbase")
+            );
+        }
+    }
+    let time = genesis + 40;
+    let spend = spend.unwrap();
+    let previous_id = node.tip_id();
+    let mut changed = spend.encode();
+    changed[98] ^= 1;
+    let changed = Transaction::decode(&changed).unwrap();
+    assert_eq!(
+        node.chain()
+            .template(&previous_id, time, 11, owner, vec![changed])
+            .err(),
+        Some("invalid-signature")
+    );
+    assert!(
+        node.chain()
+            .template(
+                &previous_id,
+                time,
+                11,
+                owner,
+                vec![spend.clone(), spend.clone()]
+            )
+            .is_err()
+    );
+    let mut valid = node
+        .chain()
+        .template(&previous_id, time, 11, owner, vec![spend.clone()])
+        .unwrap();
+    let mut invalid_coinbase = valid.transactions()[0].body().clone();
+    invalid_coinbase.outputs[0].amount += 1;
+    let mut invalid = Block::assemble(
+        valid.header.clone(),
+        vec![
+            Transaction::authorize(invalid_coinbase, &[]).unwrap(),
+            spend,
+        ],
+    )
+    .unwrap();
+    mine(&mut invalid);
+    assert_eq!(
+        node.accept(invalid, time).unwrap_err().to_string(),
+        "coinbase-reward"
+    );
+    assert_eq!(node.tip_id(), previous_id);
+    mine(&mut valid);
+    assert!(node.accept(valid, time).unwrap());
+    assert!(node.chain().unspent(&first.unwrap()).unwrap().is_none());
+    assert_eq!(
+        node.chain().balance(&recipient).unwrap(),
+        (4_999_999_987, 0)
+    );
+    assert_eq!(
+        node.chain().balance(&owner).unwrap(),
+        (5_000_000_000, 10_000_000_013)
+    );
+    assert!(Store::create(Network::Regtest, &path).is_err());
+    assert!(Store::open(Network::Regtest, &path, time).is_err());
+    let tip = node.tip_id();
+    let work = node.chain().chainwork().clone();
+    drop(node);
+    let replayed = Store::open(Network::Regtest, &path, time).unwrap();
+    assert_eq!(replayed.tip_id(), tip);
+    assert_eq!(replayed.chain().chainwork(), &work);
+    assert_eq!(
+        replayed.chain().balance(&owner).unwrap(),
+        (5_000_000_000, 10_000_000_013)
+    );
+    assert_eq!(
+        replayed.chain().balance(&recipient).unwrap(),
+        (4_999_999_987, 0)
+    );
+}
+
+#[test]
+fn shorter_chain_wins_by_work_and_reverses_outputs() {
+    let mut chain = Chain::new(Network::Regtest).unwrap();
+    let genesis = chain.tip().clone();
+    let mut left = genesis.id();
+    let mut detached = Vec::new();
+    for index in 0..4 {
+        let time = genesis.time + 130 + index * 10;
+        let mut block = chain.template(&left, time, index, [1; 64], vec![]).unwrap();
+        mine(&mut block);
+        left = block.header.id();
+        let reward = block.transactions()[0].id();
+        detached.push(reward);
+        assert!(chain.accept(block, time).unwrap());
+        assert_eq!(
+            chain.confirmed_height(&reward).unwrap(),
+            Some(1 + index as u32)
+        );
+    }
+    assert_eq!(chain.tip().height, 4);
+    assert_eq!(chain.chainwork().to_string(), "7");
+    let mut right = genesis.id();
+    let mut right_blocks = Vec::new();
+    for index in 1..=3 {
+        let time = genesis.time + index;
+        let mut block = chain
+            .template(&right, time, index, [2; 64], vec![])
+            .unwrap();
+        mine(&mut block);
+        right = block.header.id();
+        right_blocks.push(block.clone());
+        assert_eq!(chain.accept(block, time).unwrap(), index == 3);
+    }
+    assert_eq!(chain.tip().height, 3);
+    assert_eq!(chain.tip().id(), right);
+    assert_eq!(chain.chainwork().to_string(), "8");
+    assert_eq!(chain.balance(&[1; 64]).unwrap(), (0, 0));
+    assert_eq!(chain.spendable(&[1; 64]).unwrap().count(), 0);
+    for reward in detached {
+        assert_eq!(chain.confirmed_height(&reward).unwrap(), None);
+    }
+    assert_eq!(
+        chain.balance(&[2; 64]).unwrap(),
+        (subsidy(1), subsidy(2) + subsidy(3))
+    );
+    let mut replay = Chain::new(Network::Regtest).unwrap();
+    for (height, block) in (1..).zip(right_blocks) {
+        assert_eq!(
+            chain
+                .confirmed_height(&block.transactions()[0].id())
+                .unwrap(),
+            Some(height)
+        );
+        assert_eq!(chain.active_id(height).unwrap(), Some(block.header.id()));
+        assert!(replay.accept(block, genesis.time + 3).unwrap());
+    }
+    assert_eq!(replay.chainwork(), chain.chainwork());
+    assert_eq!(replay.balance(&[2; 64]), chain.balance(&[2; 64]));
+}
+
+#[test]
+fn mining_checks_bounds_and_cancellation() {
+    let cancelled = AtomicBool::new(true);
+    let mut header = Block::genesis(Network::Regtest).header;
+    header.target = [255; 64];
+    header.nonce = u64::MAX;
+    assert_eq!(
+        pow::mine(&header, u64::MAX, 1, 0, &cancelled),
+        Err("mining-memory-budget")
+    );
+    assert_eq!(
+        pow::mine(&header, u64::MAX, 1, pow::MEMORY_KIB, &cancelled),
+        Ok(None)
+    );
+    assert_eq!(
+        pow::mine(&header, u64::MAX, 1, pow::MEMORY_KIB, &RUNNING)
+            .unwrap()
+            .unwrap()
+            .nonce,
+        u64::MAX
+    );
+}
+
+#[test]
+fn foreign_archive_is_left_unchanged() {
+    let temp = Temporary::new();
+    let path = temp.0.join("chain.redb");
+    {
+        let db = redb::Database::create(&path).unwrap();
+        let write = db.begin_write().unwrap();
+        write
+            .open_table(redb::TableDefinition::<u8, u8>::new("other_chain"))
+            .unwrap()
+            .insert(1, 2)
+            .unwrap();
+        write.commit().unwrap();
+    }
+    let before = std::fs::read(&path).unwrap();
+    assert!(
+        Store::open(
+            Network::Regtest,
+            &path,
+            Block::genesis(Network::Regtest).header.time
+        )
+        .is_err()
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+}

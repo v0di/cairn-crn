@@ -6,15 +6,13 @@ use std::{
     sync::{Arc, Mutex, OnceLock},
 };
 
-use cairn_rust::{phone_wallet::MobileWallet, wallet, wallet_client::Workspace};
+use cairn::{
+    RunResult,
+    wallet_client::{Workspace, public_error},
+};
 use serde_json::{Value, json};
 
-enum Client {
-    Single(Box<MobileWallet>),
-    Workspace(Box<Workspace>),
-}
-
-type Clients = BTreeMap<i64, Arc<Mutex<Client>>>;
+type Clients = BTreeMap<i64, Arc<Mutex<Workspace>>>;
 static CLIENTS: OnceLock<Mutex<Clients>> = OnceLock::new();
 
 fn clients() -> &'static Mutex<Clients> {
@@ -22,26 +20,32 @@ fn clients() -> &'static Mutex<Clients> {
 }
 
 fn open(path: &[u8], network: &[u8]) -> i64 {
-    let result = (|| -> cairn_rust::RunResult<i64> {
+    let result = (|| -> RunResult<i64> {
         let path = Path::new(std::str::from_utf8(path)?);
         let network = std::str::from_utf8(network)?;
+        let wallet = Workspace::open(
+            path,
+            network.strip_prefix("work:").unwrap_or(network),
+            false,
+        )?;
         let mut clients = clients().lock().map_err(|_| "mobile-state")?;
         if clients.len() >= 8 {
             return Err("mobile-capacity".into());
         }
-        let wallet = if let Some(network) = network.strip_prefix("work:") {
-            Client::Workspace(Box::new(Workspace::open(path, network, false)?))
-        } else {
-            Client::Single(Box::new(MobileWallet::open(path, network)?))
-        };
-        let mut id = i64::from_be_bytes(wallet::random()?) & i64::MAX;
+        let mut id = random_handle()?;
         while id == 0 || clients.contains_key(&id) {
-            id = i64::from_be_bytes(wallet::random()?) & i64::MAX;
+            id = random_handle()?;
         }
         clients.insert(id, Arc::new(Mutex::new(wallet)));
         Ok(id)
     })();
     result.unwrap_or(0)
+}
+
+fn random_handle() -> RunResult<i64> {
+    let mut bytes = [0; 8];
+    getrandom::getrandom(&mut bytes).map_err(|_| "os-entropy")?;
+    Ok(i64::from_be_bytes(bytes) & i64::MAX)
 }
 
 fn close(id: i64) {
@@ -51,7 +55,7 @@ fn close(id: i64) {
 }
 
 fn request(id: i64, command: &[u8], secret: &[u8]) -> String {
-    let result = (|| -> cairn_rust::RunResult<Value> {
+    let result = (|| -> RunResult<Value> {
         let wallet = clients()
             .lock()
             .map_err(|_| "mobile-state")?
@@ -59,27 +63,12 @@ fn request(id: i64, command: &[u8], secret: &[u8]) -> String {
             .cloned()
             .ok_or("mobile-closed")?;
         let mut wallet = wallet.lock().map_err(|_| "mobile-state")?;
-        match &mut *wallet {
-            Client::Single(wallet) => wallet.dispatch(command, secret),
-            Client::Workspace(wallet) => wallet.execute(serde_json::from_slice(command)?, secret),
-        }
+        wallet.execute(serde_json::from_slice(command)?, secret)
     })();
     let response = match result {
         Ok(result) => json!({"result":result}),
         Err(error) => {
-            let detail = error.to_string();
-            // Display stable errors only. File paths and library diagnostics stay inside Rust.
-            let public = if detail.len() <= 72
-                && !detail.is_empty()
-                && detail
-                    .bytes()
-                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
-            {
-                detail.as_str()
-            } else {
-                "wallet-operation-failed"
-            };
-            json!({"error":public})
+            json!({"error":public_error(&error.to_string())})
         }
     };
     response.to_string()
@@ -239,18 +228,16 @@ mod tests {
 
     #[test]
     fn handles_are_bounded_and_close_invalidates_access() {
-        let path = std::env::temp_dir().join(format!(
-            "cairn-native-{}",
-            u64::from_be_bytes(wallet::random().unwrap())
-        ));
+        let path = std::env::temp_dir().join(format!("cairn-native-{}", random_handle().unwrap()));
         let printable = path.to_str().unwrap();
         assert_eq!(open(printable.as_bytes(), b"bad"), 0);
         let id = open(printable.as_bytes(), b"regtest");
         assert_ne!(id, 0);
-        let value: Value = serde_json::from_str(&request(id, br#"{"op":"wallet"}"#, &[])).unwrap();
+        let value: Value =
+            serde_json::from_str(&request(id, br#"{"op":"workspace"}"#, &[])).unwrap();
         assert_eq!(value["result"]["network"], "regtest");
         close(id);
-        assert!(request(id, br#"{"op":"wallet"}"#, &[]).contains("mobile-closed"));
+        assert!(request(id, br#"{"op":"workspace"}"#, &[]).contains("mobile-closed"));
         let _ = std::fs::remove_dir_all(path);
     }
 
@@ -258,7 +245,7 @@ mod tests {
     fn workspace_bridge_starts_with_the_requested_network() {
         let path = std::env::temp_dir().join(format!(
             "cairn-native-workspace-{}",
-            u64::from_be_bytes(wallet::random().unwrap())
+            random_handle().unwrap()
         ));
         let handle = open(path.to_str().unwrap().as_bytes(), b"work:testnet");
         assert_ne!(handle, 0);
@@ -268,5 +255,57 @@ mod tests {
         assert_eq!(result["result"]["locked"], true);
         close(handle);
         let _ = std::fs::remove_dir_all(path);
+    }
+
+    #[test]
+    fn encrypted_wallet_backup_restore_and_wrong_password_through_bridge() {
+        let path =
+            std::env::temp_dir().join(format!("cairn-native-wallet-{}", random_handle().unwrap()));
+        let handle = open(path.to_str().unwrap().as_bytes(), b"work:regtest");
+        assert_ne!(handle, 0);
+        let password = b"isolated bridge test password";
+        let call = |id, action: Value, secret: &[u8]| {
+            serde_json::from_str::<Value>(&request(
+                id,
+                &serde_json::to_vec(&action).unwrap(),
+                secret,
+            ))
+            .unwrap()
+        };
+        let created = call(
+            handle,
+            serde_json::json!({"op":"create-wallet","name":"Fixture"}),
+            password,
+        );
+        assert_eq!(created["result"]["locked"], true);
+        assert!(
+            call(
+                handle,
+                serde_json::json!({"op":"unlock"}),
+                b"incorrect password"
+            )
+            .get("error")
+            .is_some()
+        );
+        let unlocked = call(handle, serde_json::json!({"op":"unlock"}), password);
+        let address = unlocked["result"]["address"].as_str().unwrap();
+        assert!(address.starts_with("rcrn1"));
+        let backup = call(handle, serde_json::json!({"op":"backup"}), password);
+        let envelope = backup["result"]["envelope"].as_str().unwrap();
+        close(handle);
+        let other = path.join("restored");
+        let handle = open(other.to_str().unwrap().as_bytes(), b"work:regtest");
+        let restored = call(
+            handle,
+            serde_json::json!({"op":"restore-wallet","name":"Restored","envelope":envelope}),
+            password,
+        );
+        assert_eq!(restored["result"]["locked"], true);
+        assert_eq!(
+            call(handle, serde_json::json!({"op":"unlock"}), password)["result"]["address"],
+            address
+        );
+        close(handle);
+        std::fs::remove_dir_all(path).unwrap();
     }
 }

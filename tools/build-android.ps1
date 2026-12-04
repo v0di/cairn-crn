@@ -8,8 +8,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $repo = (Resolve-Path -LiteralPath $root).Path
-$release = Get-Content -LiteralPath (Join-Path $repo 'wallet-release.json') -Raw | ConvertFrom-Json
-if (!$Destination) { $Destination = if ($NativeOnly) {'var/android-jni'} else {"dist/Cairn-Android-$($release.version)"} }
+if (!$Destination) { $Destination = if ($NativeOnly) {'var/android-jni'} else {'dist/Cairn-Android'} }
 $ndkRoot = (Resolve-Path -LiteralPath $Ndk).Path
 if (!(Select-String -LiteralPath (Join-Path $ndkRoot 'source.properties') -Pattern '^Pkg.Revision = 30\.0\.16248370$')) {
     throw 'Use Android NDK r30, revision 30.0.16248370'
@@ -68,19 +67,19 @@ try {
     }
     if ($NativeOnly) { return }
     $env:CAIRN_ANDROID_LIBS = $staging
-    Push-Location (Join-Path $repo 'mobile/android')
+    Push-Location (Join-Path $repo 'wallet-ui/android')
     try {
-        & .\gradlew.bat @gradleArguments :app:testDebugUnitTest :app:lintRelease :app:assembleDebug :app:assembleDebugAndroidTest :app:bundleRelease
+        & .\gradlew.bat @gradleArguments testLiveDebugUnitTest testPreviewDebugUnitTest lintLiveRelease assembleLiveDebug bundleLiveRelease
         if ($LASTEXITCODE -ne 0) { throw 'Android validation and packaging failed' }
     } finally { Pop-Location }
     $dest = [IO.Path]::GetFullPath($Destination, $repo)
     if (Test-Path -LiteralPath $dest) { throw 'Move the previous Android candidate before rebuilding' }
     New-Item -ItemType Directory $dest -Force | Out-Null
-    $build = Join-Path $repo 'mobile/android/app/build/outputs'
+    $build = Join-Path $repo 'wallet-ui/android/build/outputs'
     $apk = Join-Path $dest 'Cairn-Wallet-rustdev.apk'
     $aab = Join-Path $dest 'Cairn-Wallet-unsigned.aab'
-    Copy-Item -LiteralPath (Join-Path $build 'apk/debug/app-debug.apk') -Destination $apk
-    Copy-Item -LiteralPath (Join-Path $build 'bundle/release/app-release.aab') -Destination $aab
+    Copy-Item -LiteralPath (Join-Path $build 'apk/live/debug/android-live-debug.apk') -Destination $apk
+    Copy-Item -LiteralPath (Join-Path $build 'bundle/liveRelease/android-live-release.aab') -Destination $aab
     $androidBin = Join-Path $env:ANDROID_HOME 'build-tools/36.0.0'
     & (Join-Path $androidBin 'zipalign.exe') -c -P 16 4 $apk
     if ($LASTEXITCODE -ne 0) { throw 'APK alignment failed' }
