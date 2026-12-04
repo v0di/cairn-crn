@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 
 use crate::{
     Digest, Network, RunResult, crypto,
-    node::{self, Client, HistoryPage, Peer, TransactionStatus},
+    node::{self, Balance, Client, HistoryPage, Peer, Status, TransactionStatus},
     now,
     payment::{self, Price, Review},
     transaction::{MAX_BYTES, Transaction},
@@ -68,7 +68,7 @@ pub struct Workspace {
 }
 
 impl Workspace {
-    pub fn open(base: &Path, network: &str, _desktop: bool) -> RunResult<Self> {
+    pub fn open(base: &Path, network: &str) -> RunResult<Self> {
         let network = Network::named(network)?;
         let root = base.join("wallet-workspace-v1").join(network.name());
         fs::create_dir_all(&root)?;
@@ -99,11 +99,13 @@ impl Workspace {
         Client::connect(peer, &identity, Service::Wallet)?.status()?;
         self.cancel_review();
         self.local_peer = Some((peer, identity));
+        self.last_contact = Some(now());
         Ok(())
     }
 
     pub fn detach_local(&mut self) {
         self.local_peer = None;
+        self.last_contact = None;
         self.cancel_review();
     }
 
@@ -131,7 +133,7 @@ impl Workspace {
         match op {
             "workspace" => self.profile(&prefs),
             "switch-network" => {
-                *self = Self::open(&self.base, text(&request, "network")?, false)?;
+                *self = Self::open(&self.base, text(&request, "network")?)?;
                 self.profile(&self.preferences()?)
             }
             "create-wallet" | "restore-wallet" => {
@@ -261,11 +263,7 @@ impl Workspace {
                 self.node_action(&prefs, &request, op)
             }
             "node-status" | "reconnect" => self.node_status(&prefs),
-            "wallet-change" => {
-                let status = self.client(&prefs)?.status()?;
-                let token = format!("{}:{}", status.height, hex::encode(status.tip));
-                Ok(json!({"revision":token,"changed":true}))
-            }
+            "refresh" => self.refresh(&prefs, &request),
             "validate-address" => {
                 let address = text(&request, "address")?;
                 crypto::decode_address(self.network, address)?;
@@ -373,6 +371,14 @@ impl Workspace {
             Ok(items) => {
                 for entry in items.take(MAX_CATALOG * 8) {
                     let entry = entry?;
+                    if entry
+                        .file_name()
+                        .to_str()
+                        .is_some_and(|name| name.starts_with(".cairn-delete-"))
+                        && entry.file_type()?.is_dir()
+                    {
+                        issue = Some("wallet-delete-recovery-required");
+                    }
                     let Some(id) = entry
                         .file_name()
                         .into_string()
@@ -391,7 +397,7 @@ impl Workspace {
                         .filter(|label| label.reference == reference);
                     wallets.push(json!({"id":id,"name":data.map_or(id.as_str(), |w| w.name.as_str()),"active":prefs.wallet.as_ref()==Some(&id),"type":"Encrypted","address":data.map(|w|w.address.as_str()).filter(|a|!a.is_empty()),"fileRef":reference}));
                     if wallets.len() == MAX_CATALOG {
-                        issue = Some("wallet-list-limit");
+                        issue.get_or_insert("wallet-list-limit");
                         break;
                     }
                 }
@@ -498,6 +504,8 @@ impl Workspace {
         password: &[u8],
     ) -> RunResult<Value> {
         let id = text(request, "id")?;
+        let path = self.path(prefs, id)?;
+        let _guard = wallet_file::mutation_lock(&path)?;
         let bytes = self.read_wallet(prefs, id)?;
         if text(request, "fileRef")? != reference(&bytes) {
             return Err("wallet-file-changed".into());
@@ -507,7 +515,6 @@ impl Workspace {
         if crypto::decode_address(self.network, text(request, "address")?)? != owner {
             return Err("wallet-file-changed".into());
         }
-        let path = self.path(prefs, id)?;
         let parent = self.directory(prefs);
         let quarantine = parent.join(format!(".cairn-delete-{}", random_id()?));
         fs::create_dir(&quarantine)?;
@@ -647,14 +654,40 @@ impl Workspace {
             .connect_peer(peer)
             .and_then(|mut client| client.status())
         {
-            Ok(status) => {
-                self.last_contact = Some(now());
-                Ok(
-                    json!({"state":"connected","endpoint":endpoint,"nodeType":if self.local_peer.is_some(){"local"}else{"wallet"},"lastContact":self.last_contact,"network":self.network.name(),"chain":{"height":status.height,"tip":hex::encode(status.tip),"network":self.network.name()}}),
-                )
-            }
+            Ok(status) => Ok(self.connected_status(peer, status)),
             Err(error) => Ok(
                 json!({"state":"disconnected","endpoint":endpoint,"problem":public_error(&error.to_string()),"lastContact":self.last_contact}),
+            ),
+        }
+    }
+
+    fn connected_status(&mut self, peer: Peer, status: Status) -> Value {
+        self.last_contact = Some(now());
+        json!({"state":"connected","endpoint":peer.endpoint.to_string(),"nodeType":if self.local_peer.is_some(){"local"}else{"wallet"},"lastContact":self.last_contact,"network":self.network.name(),"chain":{"height":status.height,"tip":hex::encode(status.tip),"network":self.network.name()}})
+    }
+
+    fn refresh(&mut self, prefs: &Preferences, request: &Value) -> RunResult<Value> {
+        let Some(selected) = self.selected.as_ref().filter(|_| request["wallet"] == true) else {
+            return Ok(json!({"node":self.node_status(prefs)?}));
+        };
+        let Ok(peer) = self.peer(prefs) else {
+            return Ok(json!({"node":{"state":"unconfigured","network":self.network.name()}}));
+        };
+        let known = request["known"].as_str().map(digest).transpose()?;
+        match self
+            .connect_peer(peer)
+            .and_then(|mut client| client.wallet_snapshot(&selected.wallet.owner(), known))
+        {
+            Ok(snapshot) => {
+                let revision = hex::encode(snapshot.revision);
+                let view = snapshot.changed.map(|(balance, page)| {
+                    wallet_view_data(&selected.wallet.address(), self.network, balance, &page)
+                });
+                let node = self.connected_status(peer, snapshot.status);
+                Ok(json!({"node":node,"view":view,"revision":revision,"unchanged":view.is_none()}))
+            }
+            Err(error) => Ok(
+                json!({"node":{"state":"disconnected","endpoint":peer.endpoint.to_string(),"problem":public_error(&error.to_string()),"lastContact":self.last_contact}}),
             ),
         }
     }
@@ -662,15 +695,15 @@ impl Workspace {
     fn wallet_view(&mut self, prefs: &Preferences) -> RunResult<Value> {
         let mut client = self.client(prefs)?;
         let selected = self.selected.as_ref().ok_or("wallet-locked")?;
-        let balance = selected.wallet.balance(&mut client)?;
-        let page = client.history(&selected.wallet.owner(), None)?;
-        if page.status != balance.status {
-            return Err("wallet-tip-changed".into());
-        }
+        let snapshot = client.wallet_snapshot(&selected.wallet.owner(), None)?;
+        let (balance, page) = snapshot.changed.ok_or("wallet-snapshot-revision")?;
         self.last_contact = Some(now());
-        Ok(
-            json!({"address":selected.wallet.address(),"height":balance.status.height,"tip":hex::encode(balance.status.tip),"history":history(&page,self.network),"balance":{"spendable":balance.spendable.to_string(),"immature":balance.immature.to_string(),"reserved":balance.reserved.to_string(),"unconfirmed":balance.incoming.to_string(),"confirmed":(balance.spendable+balance.immature+balance.reserved).to_string()}}),
-        )
+        Ok(wallet_view_data(
+            &selected.wallet.address(),
+            self.network,
+            balance,
+            &page,
+        ))
     }
 
     fn preview_fees(&self, prefs: &Preferences, request: &Value) -> RunResult<Value> {
@@ -749,12 +782,16 @@ impl Workspace {
             return Err("payment-review-expired".into());
         }
         let id = prefs.wallet.as_deref().ok_or("wallet-selection")?;
+        let _wallet_guard = wallet_file::mutation_lock(&self.path(prefs, id)?)?;
         let outbox = self.outbox(id)?;
         let _guard = lock_outbox(&outbox)?;
         let mut client = self.client(prefs)?;
         let bytes = self.read_wallet(prefs, id)?;
-        drop(Recovery::open(self.network, &bytes, password)?);
         let state = self.selected.as_mut().ok_or("wallet-locked")?;
+        if state.reference != reference(&bytes) {
+            return Err("wallet-file-changed".into());
+        }
+        drop(Recovery::open(self.network, &bytes, password)?);
         let tx = state.wallet.authorize_payment(&mut client, &outbox)?;
         self.broadcast(&mut client, tx, &outbox)
     }
@@ -875,6 +912,15 @@ fn history(page: &HistoryPage, network: Network) -> Value {
         json!({"txid":hex::encode(row.id),"net":row.net.to_string(),"time":row.timestamp,"height":row.height,"confirmations":confirmations,"coinbase":row.coinbase,"status":status})
     }).collect();
     json!({"entries":rows,"tip":hex::encode(page.status.tip),"cursor":page.next.map(|(height,id)|format!("{height}:{}",hex::encode(id))),"pendingKnown":true})
+}
+
+fn wallet_view_data(
+    address: &str,
+    network: Network,
+    balance: Balance,
+    page: &HistoryPage,
+) -> Value {
+    json!({"address":address,"height":balance.status.height,"tip":hex::encode(balance.status.tip),"history":history(page,network),"balance":{"spendable":balance.spendable.to_string(),"immature":balance.immature.to_string(),"reserved":balance.reserved.to_string(),"unconfirmed":balance.incoming.to_string(),"confirmed":(balance.spendable+balance.immature+balance.reserved).to_string()}})
 }
 
 fn price_for(request: &Value, name: &str) -> RunResult<Price> {

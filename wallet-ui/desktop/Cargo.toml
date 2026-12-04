@@ -1,6 +1,6 @@
 [package]
 name = "cairn-wallet-desktop"
-version = "0.8.8"
+version = "0.9.0"
 edition = "2024"
 rust-version = "1.100"
 license = "MIT"
@@ -10,9 +10,6 @@ autobins = false
 [[bin]]
 name = "cairn-wallet-desktop"
 path = "src/app.rs"
-
-[features]
-visual-fixtures = []
 
 [dependencies]
 cairn = { path = "../.." }

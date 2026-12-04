@@ -52,7 +52,7 @@ private actor WalletAccess {
         defer { scratch.resetBytes(in: 0..<scratch.count) }
         if handle == 0 {
             let filename = Data(root.path.utf8)
-            let context = Data(("work:" + network).utf8)
+            let context = Data(network.utf8)
             handle = filename.withUnsafeBytes { path in
                 context.withUnsafeBytes { net in
                     cairn_mobile_open(path.bindMemory(to: UInt8.self).baseAddress, filename.count,
@@ -84,7 +84,6 @@ private final class WalletWorkspace: ObservableObject {
     @Published var node = [String: Any]()
     @Published var snapshot = [String: Any]()
     @Published var history = [String: Any]()
-    @Published var notices = [[String: Any]]()
     @Published var current: Date?
     @Published var error = ""
     @Published var loading = false
@@ -182,8 +181,15 @@ private final class WalletWorkspace: ObservableObject {
         refreshing = true
         defer { refreshing = false }
         do {
-            let next = try await send(access, op: "wallet-view", fields: ["history": true], secret: Data())
+            var fields: [String: Any] = ["wallet": true]
+            if let known = snapshot["revision"] as? String { fields["known"] = known }
+            let response = try await send(access, op: "refresh", fields: fields, secret: Data())
             guard revision == stamp, opened, !Task.isCancelled else { return }
+            guard let status = response["node"] as? [String: Any] else { return }
+            node = status
+            if response["unchanged"] as? Bool == true { current = .now; return }
+            guard var next = response["view"] as? [String: Any] else { return }
+            next["revision"] = response["revision"]
             snapshot = next
             if let nextHistory = next["history"] as? [String: Any] {
                 let latest = nextHistory["entries"] as? [[String: Any]] ?? []
@@ -197,7 +203,6 @@ private final class WalletWorkspace: ObservableObject {
                     history = nextHistory
                 }
             }
-            node["state"] = "connected"
             current = .now
         } catch {
             if revision == stamp && opened { node["state"] = "disconnected" }
@@ -383,7 +388,7 @@ private struct Backup: FileDocument {
 private enum Destination: String, Hashable {
     case home = "Home", activity = "Activity", wallets = "Wallets", settings = "Settings"
     case network = "Network", send = "Send CRN", receive = "Receive CRN", scan = "Scan QR code"
-    case create = "Create wallet", restore = "Restore wallet", detail = "Transaction", inbox = "Notifications"
+    case create = "Create wallet", restore = "Restore wallet", detail = "Transaction"
 
     var symbol: String {
         switch self {
@@ -550,9 +555,6 @@ private struct WorkspaceScreen: View {
                     .padding(.horizontal, 8).frame(minHeight: 44)
                     .background(colors.selected, in: RoundedRectangle(cornerRadius: 8))
             }.buttonStyle(.plain).accessibilityLabel("Network \(network.capitalized)")
-            Button { path.append(.inbox); Task { await fetchInbox() } } label: {
-                Image(systemName: "bell").frame(width: 44, height: 44)
-            }.buttonStyle(.plain).accessibilityLabel("Notifications")
         }
         .padding(.horizontal, 16).padding(.vertical, 6).frame(maxWidth: 760)
         .frame(maxWidth: .infinity).background(colors.raised)
@@ -606,7 +608,6 @@ private struct WorkspaceScreen: View {
         case .wallets: walletsPage
         case .settings: settingsPage
         case .network: networkPage
-        case .inbox: inboxPage
         case .create, .restore: setupPage(page == .restore)
         case .scan where scannerMode == .node: scanner
         default:
@@ -1303,28 +1304,6 @@ private struct WorkspaceScreen: View {
                 }
                 action("Manage wallets") { tab = .wallets; path = [] }
             }
-        }
-    }
-
-    private var inboxPage: some View {
-        VStack(spacing: 8) {
-            if model.notices.isEmpty { card { Text("No wallet events in this session.").foregroundStyle(colors.quiet) } }
-            else {
-                action("Mark all as read") { Task { await fetchInbox(read: true) } }
-                ForEach(model.notices, id: \.walletIdentifier) { event in
-                    card((event["read"] as? Bool == true ? "" : "● ") + (event["title"] as? String ?? "")) {
-                        if let value = event["time"] as? TimeInterval {
-                            Text(Date(timeIntervalSince1970:value).formatted(date:.abbreviated,time:.shortened)).font(.footnote)
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    private func fetchInbox(read: Bool = false) async {
-        if let data = await model.call(read ? "read-notifications" : "notifications") {
-            model.notices = data["entries"] as? [[String:Any]] ?? []
         }
     }
 

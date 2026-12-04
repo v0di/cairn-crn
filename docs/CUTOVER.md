@@ -11,6 +11,6 @@ Cairn uses a separate chain identity, genesis, spending scheme, network transpor
 | Remote wallets | Both ends authenticate pinned identities. The node operator must authorize the wallet client's separate connection identity. |
 | Node endpoints | Current connection codes carry numeric IP endpoints. Invitations contain public identity information. |
 | Platform signing | Signed store and installer publication requires release signing inputs. Chain consensus and wallet transport never trust platform release signers. |
-| Update policy | The CLI verifies manifests against an explicit trusted root and sequence floor. Persistent release rollback and rotation management and store integration are separate from that verifier. |
+| Update policy | The CLI verifies manifests and persists the highest accepted sequence against an explicitly provisioned root and platform. Root rotation and store integration require separate procedures. |
 
 See the [validation report](../VALIDATION_REPORT.md) before promoting any artifacts.

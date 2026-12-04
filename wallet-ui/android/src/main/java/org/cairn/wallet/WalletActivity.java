@@ -43,14 +43,7 @@ import org.json.JSONObject;
 
 public final class WalletActivity extends AppCompatActivity implements WalletPane.Input {
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
-    private final ExecutorService walletWatcher=Executors.newSingleThreadExecutor();
-    // The observer's Rust session is used only on walletWatcher.
-    private RustBridge watchBridge;
-    private long watchBridgeVersion=-1;
-    private boolean watchPending,walletEventDirty;
-    private long walletEventVersion=-1;
     private String walletRevision;
-    private final Runnable watchWalletJob=this::watchWallet;
     private final Handler cycle=new Handler(Looper.getMainLooper());
     private final Controls controls=new Controls(this);
     private RustBridge core;
@@ -155,7 +148,6 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
         if(resume!=null&&!stale(localNetworkScope))resume.run();
         requestStatus(false);
         cycle.removeCallbacks(refreshTimer);cycle.postDelayed(refreshTimer,7000);
-        scheduleWalletWatch(0);
         cycle.removeCallbacks(walletScanTimer);cycle.postDelayed(walletScanTimer,350);
     }
 
@@ -165,7 +157,6 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
 
     @Override protected void onStop(){
         super.onStop();foreground=false;cycle.removeCallbacks(refreshTimer);cycle.removeCallbacks(walletScanTimer);
-        cycle.removeCallbacks(watchWalletJob);
         cycle.removeCallbacks(activitySearchJob);cycle.removeCallbacks(feePreviewJob);
         clearFeedback();closeDialog();stopCamera();
         if(screen==LOCKED){screen=unlockBackground;render();}
@@ -177,7 +168,6 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
         if(pendingBackup!=null)Arrays.fill(pendingBackup,(byte)0);
         super.onDestroy();
         worker.execute(()->{if(core!=null)core.close();});worker.shutdown();
-        walletWatcher.execute(this::closeWatchBridge);walletWatcher.shutdown();
     }
 
     static JSONObject command(String operation,Object... fields){
@@ -351,65 +341,7 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
         }
     }
 
-    private void scheduleWalletWatch(long delay){
-        cycle.removeCallbacks(watchWalletJob);
-        if(foreground&&!isDestroyed())cycle.postDelayed(watchWalletJob,delay);
-    }
-
-    private void closeWatchBridge(){
-        if(watchBridge!=null){watchBridge.close();watchBridge=null;}
-        watchBridgeVersion=-1;
-    }
-
-    private void watchWallet(){
-        if(watchPending||!foreground||isDestroyed())return;
-        if(!walletOpen()||(screen!=HOME&&screen!=ACTIVITY)||!node.optString("state").equals("connected")){
-            scheduleWalletWatch(1000);
-            return;
-        }
-        long scope=version;
-        if(walletEventVersion!=scope){
-            walletEventVersion=scope;walletRevision=null;walletEventDirty=false;
-        }
-        String known=walletRevision,target=network;
-        watchPending=true;
-        walletWatcher.execute(()->{
-            String revision=null,problem=null;
-            try{
-                if(watchBridge==null||watchBridgeVersion!=scope){
-                    closeWatchBridge();
-                    watchBridge=new RustBridge(getNoBackupFilesDir().getAbsolutePath(),target);
-                    watchBridgeVersion=scope;
-                }
-                var request=command("wallet-change","known",known==null?JSONObject.NULL:known);
-                revision=watchBridge.request(request,new byte[0]).getString("revision");
-            }catch(Exception error){
-                problem=error.getMessage();
-                closeWatchBridge();
-            }
-            String next=revision,reason=problem;
-            runOnUiThread(()->{
-                watchPending=false;
-                if(!foreground||isDestroyed())return;
-                if(stale(scope)){scheduleWalletWatch(0);return;}
-                if(next==null){
-                    walletRevision=null;
-                    scheduleWalletWatch("phone-method".equals(reason)||"rpc-method".equals(reason)?60000:3000);
-                    return;
-                }
-                if(!next.equals(walletRevision)){
-                    walletRevision=next;
-                    walletEventDirty=true;
-                    requestStatus(false,true);
-                }
-                scheduleWalletWatch(200);
-            });
-        });
-    }
-
-    void requestStatus(boolean reconnect){requestStatus(reconnect,false);}
-
-    private void requestStatus(boolean reconnect,boolean eventOnly){
+    void requestStatus(boolean reconnect){
         if(busy||requestingRefresh||loadingOlder||loadingProfile||storageFailed||!foreground)return;
         if(!reconnect&&profile.isNull("endpoint"))return;
         if(needsLocalNetworkPermission()&&localEndpoint(profile.optString("endpoint"))){
@@ -421,38 +353,20 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
             return;
         }
         long scope=version;
-        boolean walletOpen=walletOpen()&&(screen==HOME||screen==ACTIVITY)
-            &&(reconnect||!refreshed||walletEventVersion!=scope||walletRevision==null||walletEventDirty);
-        if(eventOnly&&!walletOpen)return;
-        if(walletOpen)walletEventDirty=false;
-        if(!eventOnly)nextStatus=android.os.SystemClock.elapsedRealtime()+4000;
+        boolean includeWallet=walletOpen()&&(screen==HOME||screen==ACTIVITY);
+        nextStatus=android.os.SystemClock.elapsedRealtime()+4000;
         requestingRefresh=true;
-        JSONObject statusRequest=eventOnly?null:command(reconnect?"reconnect":"node-status");
-        JSONObject walletRequest=walletOpen?command("wallet-view","history",true):null;
+        JSONObject request=command("refresh","wallet",includeWallet,
+            "known",includeWallet&&!reconnect&&walletRevision!=null?walletRevision:JSONObject.NULL);
         worker.execute(()->{
             try{
-                JSONObject status=statusRequest==null?null:core.request(statusRequest,new byte[0]);
-                JSONObject latestData=null;
-                if(walletOpen&&(status==null||status.optString("state").equals("connected"))){
-                    try{latestData=core.request(walletRequest,new byte[0]);}
-                    catch(Exception ignored){/* The authenticated node status is still available. */}
-                }
-                JSONObject data=latestData;
+                JSONObject reply=core.request(request,new byte[0]);
+                JSONObject status=reply.getJSONObject("node");
+                JSONObject data=reply.optJSONObject("view");
                 runOnUiThread(()->{
                     if(stale(scope))return;
                     requestingRefresh=false;
                     if(!foreground)return;
-                    if(eventOnly){
-                        if(data!=null){
-                            applyWalletView(data);
-                            refreshVisibleStatus(true);
-                        }else{
-                            walletRevision=null;
-                            scheduleWalletWatch(3000);
-                        }
-                        if(walletEventDirty)requestStatus(false,true);
-                        return;
-                    }
                     if(status.optString("state").equals("disconnected")){
                         if(!status.has("chain")&&node.has("chain"))put(status,"chain",node.opt("chain"));
                         if(status.optLong("lastContact")==0&&node.optLong("lastContact")!=0)
@@ -462,21 +376,27 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
                     String state=reportedNodeState(oldState,status.optString("state"),status.optString("problem"),reconnect);
                     put(status,"state",state);
                     node=status;
-                    if(data!=null)applyWalletView(data);
-                    if(walletOpen&&data==null)walletRevision=null;
+                    if(data!=null){
+                        applyWalletView(data);
+                        walletRevision=reply.optString("revision",null);
+                    }else if(includeWallet&&reply.optBoolean("unchanged")&&walletRevision!=null){
+                        refreshed=true;refreshedAt=System.currentTimeMillis();
+                    }else if(includeWallet){
+                        walletRevision=null;
+                    }
                     refreshVisibleStatus(data!=null);
-                    if(walletEventDirty)requestStatus(false,true);
                 });
             }catch(Exception error){runOnUiThread(()->{
                 if(stale(scope))return;
                 requestingRefresh=false;
                 if(!foreground)return;
-                if(eventOnly){walletRevision=null;scheduleWalletWatch(3000);return;}
+                walletRevision=null;
                 put(node,"state","disconnected");
                 refreshVisibleStatus(false);
             });}
         });
     }
+
 
     private void applyWalletView(JSONObject data){
         applyActivityRefresh(data);
@@ -565,7 +485,7 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
         imagePick=null;recipientAfterUnlock="";localNetworkRetry=null;localNetworkResume=null;
         activityScroll=new WalletPane.ActivityPosition(0,0);
         parsedHistory=null;parsedActivity=List.of();
-        pagedHistory=false;loadingOlder=false;olderFailed=false;nextStatus=0;
+        pagedHistory=false;loadingOlder=false;olderFailed=false;nextStatus=0;walletRevision=null;
         clearSetup();clearFeedback();refreshed=false;showingSnapshot=false;requestingRefresh=false;
     }
 

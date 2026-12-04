@@ -11,6 +11,7 @@ pub mod operator;
 pub mod payment;
 pub mod pow;
 pub mod release;
+pub mod release_policy;
 pub mod store;
 pub mod transaction;
 pub mod transport;

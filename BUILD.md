@@ -2,6 +2,8 @@
 
 Install Rust with rustup. The repository pins Rust 1.100.0. Cargo uses the committed lockfiles.
 
+Use `RUST_TEST_THREADS=1` for the core suite so separate tests do not compete for the process-wide key derivation budget. Set it with `$env:RUST_TEST_THREADS = '1'` in PowerShell.
+
 ```sh
 cargo build --locked --release
 cargo build --locked --release --manifest-path wallet-ui/desktop/Cargo.toml
@@ -21,6 +23,8 @@ pwsh ./tools/build-android.ps1 -Ndk (Join-Path $env:ANDROID_HOME 'ndk/30.0.16248
 ```
 
 The APK is a development installation and has a distinct application ID. The AAB requires approved Android signing for distribution. Keep signing material outside the repository.
+
+Run `pwsh ./tools/check-wallet-release.ps1` to check core and client version alignment. Use `tools/verify-android.ps1` to check the APK signature, package metadata and native library contents.
 
 ## iOS
 

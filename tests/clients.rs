@@ -33,7 +33,7 @@ impl Drop for Profile {
 fn shared_client_connects_mines_and_sends_with_an_independent_identity() {
     let profile = Profile::new();
     let network = Network::Regtest;
-    let mut wallet = Workspace::open(&profile.0, network.name(), false).unwrap();
+    let mut wallet = Workspace::open(&profile.0, network.name()).unwrap();
     let password = b"isolated wallet client fixture";
     let connection_password = b"isolated connection fixture";
     let identity = wallet
@@ -89,6 +89,15 @@ fn shared_client_connects_mines_and_sends_with_an_independent_identity() {
         thread::sleep(Duration::from_millis(250));
     }
     operator.stop_mining().unwrap();
+    let first = wallet
+        .execute(json!({"op":"refresh","wallet":true}), &[])
+        .unwrap();
+    assert_eq!(first["node"]["state"], "connected");
+    assert_eq!(first["view"]["tip"], first["node"]["chain"]["tip"]);
+    let known = json!({"op":"refresh","wallet":true,"known":first["revision"]});
+    let cached = wallet.execute(known.clone(), &[]).unwrap();
+    assert_eq!(cached["unchanged"], true);
+    assert!(cached["view"].is_null());
     let snapshot = wallet.execute(json!({"op":"wallet-view"}), &[]).unwrap();
     let height = snapshot["height"].as_u64().unwrap();
     let spendable = snapshot["balance"]["spendable"]
@@ -112,6 +121,11 @@ fn shared_client_connects_mines_and_sends_with_an_independent_identity() {
     let authorize = json!({"op":"send","approval":review["approval"]});
     let receipt = wallet.execute(authorize.clone(), password).unwrap();
     assert_eq!(receipt["state"], "mempool");
+    let updated = wallet.execute(known, &[]).unwrap();
+    assert_eq!(updated["unchanged"], false);
+    assert_eq!(updated["view"]["tip"], first["view"]["tip"]);
+    assert_ne!(updated["revision"], first["revision"]);
+    assert_eq!(updated["view"]["balance"]["reserved"], "5000000000");
     assert!(wallet.execute(authorize, password).is_err());
     let payment = wallet
         .execute(json!({"op":"payment-status","txid":receipt["txid"]}), &[])
@@ -123,4 +137,11 @@ fn shared_client_connects_mines_and_sends_with_an_independent_identity() {
         && row["net"] == "-125001000"
         && row["status"] == "pending"));
     operator.stop().unwrap();
+    wallet.execute(json!({"op":"lock"}), &[]).unwrap();
+    assert!(
+        wallet
+            .execute(json!({"op":"refresh","wallet":true}), &[])
+            .unwrap()["view"]
+            .is_null()
+    );
 }

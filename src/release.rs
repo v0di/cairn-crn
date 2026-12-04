@@ -23,7 +23,7 @@ pub enum Platform {
 }
 
 impl Platform {
-    fn decode(input: u8) -> Result<Self> {
+    pub(crate) fn decode(input: u8) -> Result<Self> {
         match input {
             1 => Ok(Self::WindowsX86_64),
             2 => Ok(Self::LinuxX86_64),
@@ -197,6 +197,7 @@ impl OfflineSigner {
     }
 }
 
+#[derive(Clone, Copy)]
 pub struct TrustedRoot {
     pub public_key: [u8; 64],
     pub version: u32,

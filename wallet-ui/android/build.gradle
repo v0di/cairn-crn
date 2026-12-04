@@ -31,6 +31,8 @@ buildscript {
 
 apply plugin: 'com.android.application'
 
+def releaseVersion = new groovy.json.JsonSlurper().parse(rootProject.file('../../wallet-release.json'))
+
 android {
     namespace 'org.cairn.wallet'
     enableKotlin = false
@@ -40,8 +42,8 @@ android {
         applicationId 'org.cairn.wallet'
         minSdk 29
         targetSdk 37
-        versionCode 41
-        versionName '0.8.8'
+        versionCode releaseVersion.build as int
+        versionName releaseVersion.version
         ndk { abiFilters 'arm64-v8a', 'x86_64' }
     }
     flavorDimensions += 'entry'

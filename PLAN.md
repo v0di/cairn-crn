@@ -7,5 +7,7 @@
 | Peer sync, trust and transaction relay | `cargo test --locked --release --test transport --test network`; use disposable loopback listeners |
 | Native clients | Run each active Cargo package's tests and strict lint. Build and launch exact Windows, Android and iOS artifacts on qualified platforms |
 | Source and artifact delivery | Audit locked dependencies, check binary privacy and hashes, smoke-test packaged binaries and compare clean builds |
+| Harden the current release | Verify conditional wallet refresh, native close admission, parser campaigns and persisted release sequence. See the [engineering record](docs/FINAL_ENGINEERING.md). |
+| Confirm cutover cleanup | Match retired data and modules to the prior protocol before removal. Confirm the Desktop checkout and GitHub source agree with the tested revision. |
 
 See [current status](STATUS.md) and [validation evidence](VALIDATION_REPORT.md).

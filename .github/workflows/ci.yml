@@ -24,6 +24,8 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y libgl1-mesa-dev libxkbcommon-dev libwayland-dev libx11-dev
       - run: rustup toolchain install 1.100.0 --profile minimal --component rustfmt --component clippy
       - run: cargo fmt --all --check
+      - shell: pwsh
+        run: ./tools/check-wallet-release.ps1
       - run: cargo fmt --all --manifest-path wallet-ui/desktop/Cargo.toml --check
       - run: cargo fmt --all --manifest-path mobile/rust/Cargo.toml --check
       - run: cargo clippy --locked --all-targets --all-features -- -D warnings

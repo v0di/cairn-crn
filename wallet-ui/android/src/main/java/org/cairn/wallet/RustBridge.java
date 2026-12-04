@@ -9,7 +9,7 @@ final class RustBridge implements AutoCloseable {
     private long session;
 
     RustBridge(String directory, String network) {
-        session = nativeOpen(directory.getBytes(StandardCharsets.UTF_8), ("work:" + network).getBytes(StandardCharsets.US_ASCII));
+        session = nativeOpen(directory.getBytes(StandardCharsets.UTF_8), network.getBytes(StandardCharsets.US_ASCII));
         if (session == 0) throw new IllegalStateException("workspace-unavailable");
     }
 

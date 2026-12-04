@@ -49,13 +49,7 @@ pub fn change_password(
 ) -> io::Result<()> {
     let parent = parent_dir(path)?;
     require_directory(parent)?;
-    let mut name = path
-        .file_name()
-        .ok_or_else(|| io::Error::other("wallet filename"))?
-        .to_os_string();
-    name.push(".lock");
-    let lock = open_mutation_lock(&parent.join(name))?;
-    lock.try_lock().map_err(io::Error::from)?;
+    let _lock = mutation_lock(path)?;
     let original = read(path)?;
     let recovery = Recovery::open(network, &original, current).map_err(io::Error::other)?;
     let envelope = recovery.seal(replacement).map_err(io::Error::other)?;
@@ -65,6 +59,19 @@ pub fn change_password(
     }
     fs::rename(&staged.0, path)?;
     sync_directory(parent)
+}
+
+pub(crate) fn mutation_lock(path: &Path) -> io::Result<File> {
+    let parent = parent_dir(path)?;
+    require_directory(parent)?;
+    let mut name = path
+        .file_name()
+        .ok_or_else(|| io::Error::other("wallet filename"))?
+        .to_os_string();
+    name.push(".lock");
+    let lock = open_mutation_lock(&parent.join(name))?;
+    lock.try_lock().map_err(io::Error::from)?;
+    Ok(lock)
 }
 
 fn open_mutation_lock(path: &Path) -> io::Result<File> {

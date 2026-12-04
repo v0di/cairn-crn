@@ -10,6 +10,8 @@ The [ledger protocol](PROTOCOL.md), [connection protocol](CONNECTION.md), and [t
 | Transport, authorization and peer discovery | `src/transport.rs`, `src/hybrid_tls.rs`, `src/discovery.rs`, `src/node.rs`, `tests/transport.rs`, `tests/kem.rs`, `tests/network.rs` |
 | Encryption and payment authorization | `src/wallet.rs`, `src/wallet_file.rs`, `src/payment.rs`, `src/wallet_client.rs`, `tests/chain.rs`, `tests/network.rs` |
 | Wallet clients | `wallet-ui/desktop`, `wallet-ui/android`, `clients/ios`, `mobile/rust` |
-| Authenticity and distribution | `src/release.rs`, `tests/release.rs`, platform build paths and [validation](VALIDATION_REPORT.md) |
+| Authenticity and distribution | `src/release.rs`, `src/release_policy.rs`, `tests/release.rs`, release metadata checker and [validation](VALIDATION_REPORT.md) |
+| Coherent wallet refresh | `src/node.rs`, `src/wallet_client.rs`, `tests/clients.rs` |
+| Canonical parser campaign and native session race | `tests/parsers.rs`, `mobile/rust/src/lib.rs` |
 
 Acceptance requires observed tests for the actual artifact and platform. A listed implementation path does not count as passing evidence.

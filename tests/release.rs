@@ -1,4 +1,5 @@
 use cairn::release::{Manifest, OfflineSigner, Platform, TrustedRoot, artifact_digest};
+use cairn::release_policy::ReleasePolicy;
 use slh_dsa::{Shake256s, Signature, VerifyingKey};
 use zeroize::Zeroizing;
 
@@ -124,4 +125,77 @@ fn signed_manifest_checks_artifact_policy_and_trust_root() {
         wrong_root.verify(&encoded, &signature, Platform::WindowsX86_64, 150),
         Err("release-signature-invalid")
     );
+
+    let mut suffix = [0; 16];
+    getrandom::getrandom(&mut suffix).unwrap();
+    let profile =
+        std::env::temp_dir().join(format!("cairn-release-policy-{}", hex::encode(suffix)));
+    std::fs::create_dir(&profile).unwrap();
+    let policy_file = profile.join("release.policy");
+    let payload = profile.join(&metadata.filename);
+    std::fs::write(&payload, artifact).unwrap();
+    let root = TrustedRoot {
+        minimum_sequence: 1,
+        ..wrong_root
+    };
+    let root = TrustedRoot {
+        public_key: signer.public_key(),
+        ..root
+    };
+    let platform = Platform::WindowsX86_64;
+    assert!(
+        ReleasePolicy::accept(&policy_file, &encoded, &signature, &payload, platform, 150).is_err()
+    );
+    ReleasePolicy::initialize(&policy_file, root, platform).unwrap();
+    let init = std::fs::read(&policy_file).unwrap();
+    assert!(ReleasePolicy::initialize(&policy_file, root, platform).is_err());
+    std::fs::write(&payload, altered).unwrap();
+    assert!(
+        ReleasePolicy::accept(&policy_file, &encoded, &signature, &payload, platform, 150).is_err()
+    );
+    assert_eq!(std::fs::read(&policy_file).unwrap(), init);
+    std::fs::write(&payload, artifact).unwrap();
+    assert_eq!(
+        ReleasePolicy::accept(&policy_file, &encoded, &signature, &payload, platform, 150).unwrap(),
+        metadata
+    );
+    let committed = std::fs::read(&policy_file).unwrap();
+    assert_ne!(init, committed);
+    assert!(
+        ReleasePolicy::accept(&policy_file, &encoded, &signature, &payload, platform, 150).is_ok()
+    );
+    let older = Manifest {
+        sequence: 7,
+        ..metadata.clone()
+    };
+    let error = ReleasePolicy::accept(
+        &policy_file,
+        &older.encode().unwrap(),
+        &signer.sign(&older).unwrap(),
+        &payload,
+        platform,
+        150,
+    )
+    .unwrap_err();
+    assert_eq!(error.to_string(), "release-rollback");
+    let conflicting = Manifest {
+        version: "1.0.0".into(),
+        ..metadata
+    };
+    let error = ReleasePolicy::accept(
+        &policy_file,
+        &conflicting.encode().unwrap(),
+        &signer.sign(&conflicting).unwrap(),
+        &payload,
+        platform,
+        150,
+    )
+    .unwrap_err();
+    assert_eq!(error.to_string(), "release-sequence-conflict");
+    assert_eq!(std::fs::read(&policy_file).unwrap(), committed);
+    std::fs::write(&policy_file, &committed[..32]).unwrap();
+    assert!(
+        ReleasePolicy::accept(&policy_file, &encoded, &signature, &payload, platform, 150).is_err()
+    );
+    std::fs::remove_dir_all(profile).unwrap();
 }

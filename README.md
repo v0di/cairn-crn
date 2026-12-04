@@ -1,6 +1,6 @@
 # Cairn (CRN)
 
-Cairn is a proof-of-work payment network with its own consensus, encrypted wallets and authenticated node connections. The CLI and the Windows, Android and iOS wallet clients use the same Rust core. [Ledger protocol](PROTOCOL.md) · [Connections](CONNECTION.md) · [Security boundaries](THREAT_MODEL.md) · [Validation](VALIDATION_REPORT.md)
+Cairn is a proof-of-work payment network with a 37 million CRN issuance cap and a five-minute Mainnet block target. It uses ML-DSA-87 for transaction and connection signatures, ML-KEM-1024 in its TLS key exchange, and memory-hard Argon2d mining. The CLI and the Windows, Android and iOS wallet clients share the same Rust core. [Build and installation](BUILD.md) · [Ledger protocol](PROTOCOL.md) · [Connections](CONNECTION.md) · [Security boundaries](THREAT_MODEL.md) · [Validation](VALIDATION_REPORT.md)
 
 From the Cairn repository, with the pinned Rust toolchain available, run:
 
@@ -30,7 +30,7 @@ cairn verify local.redb
 
 Wallet actions prompt for passwords on the console. `create-wallet` prints a public receiving address, and `address` verifies the wallet before deriving it. `sign` prints the recipient, payment, fee and total in grains and requires the user to type `SIGN`. `mine` fully validates the transaction and proof before persisting a block. One CRN represents 100,000,000 grains.
 
-Backup and restore publish the verified encrypted envelope using an atomic non-overwriting hard link. Use a trusted, user-owned directory on a filesystem that supports hard links and restricts access to the wallet's owner. Unix creation uses mode 0600 and synchronizes the parent directory. Windows inherits the destination directory ACL. Use `cairn change-password alice.cpw` to replace the password while preserving the wallet address and keys. Existing backups keep their original password. `.cpw` wallet envelopes and the `CPQDB002` archive format are separate from earlier development wallets and databases.
+Backup and restore publish the verified encrypted envelope using an atomic non-overwriting hard link. Use a trusted, user-owned directory on a filesystem that supports hard links and restricts access to the wallet's owner. Unix creation uses mode 0600 and synchronizes the parent directory. Windows inherits the destination directory ACL. Use `cairn change-password alice.cpw` to replace the password while preserving the wallet address and keys. Existing backups keep their original password. The current `.cpw` wallet envelope and `CRNDB002` archive require the current Cairn binaries.
 
 ## Run a local authenticated node
 

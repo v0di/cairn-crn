@@ -1,9 +1,12 @@
 #![deny(unsafe_op_in_unsafe_fn)]
-//! Native transport adapters. Wallet logic and crypto are in cairn-rust.
+//! Native adapters for the shared Cairn wallet.
 use std::{
     collections::BTreeMap,
     path::Path,
-    sync::{Arc, Mutex, OnceLock},
+    sync::{
+        Arc, Mutex, OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use cairn::{
@@ -12,7 +15,12 @@ use cairn::{
 };
 use serde_json::{Value, json};
 
-type Clients = BTreeMap<i64, Arc<Mutex<Workspace>>>;
+struct Session {
+    closed: AtomicBool,
+    workspace: Mutex<Option<Workspace>>,
+}
+
+type Clients = BTreeMap<i64, Arc<Session>>;
 static CLIENTS: OnceLock<Mutex<Clients>> = OnceLock::new();
 
 fn clients() -> &'static Mutex<Clients> {
@@ -23,11 +31,7 @@ fn open(path: &[u8], network: &[u8]) -> i64 {
     let result = (|| -> RunResult<i64> {
         let path = Path::new(std::str::from_utf8(path)?);
         let network = std::str::from_utf8(network)?;
-        let wallet = Workspace::open(
-            path,
-            network.strip_prefix("work:").unwrap_or(network),
-            false,
-        )?;
+        let wallet = Workspace::open(path, network)?;
         let mut clients = clients().lock().map_err(|_| "mobile-state")?;
         if clients.len() >= 8 {
             return Err("mobile-capacity".into());
@@ -36,7 +40,13 @@ fn open(path: &[u8], network: &[u8]) -> i64 {
         while id == 0 || clients.contains_key(&id) {
             id = random_handle()?;
         }
-        clients.insert(id, Arc::new(Mutex::new(wallet)));
+        clients.insert(
+            id,
+            Arc::new(Session {
+                closed: AtomicBool::new(false),
+                workspace: Mutex::new(Some(wallet)),
+            }),
+        );
         Ok(id)
     })();
     result.unwrap_or(0)
@@ -49,21 +59,37 @@ fn random_handle() -> RunResult<i64> {
 }
 
 fn close(id: i64) {
-    if let Ok(mut clients) = clients().lock() {
-        clients.remove(&id);
+    let session = clients().lock().ok().and_then(|mut clients| {
+        let session = clients.remove(&id)?;
+        session.closed.store(true, Ordering::Release);
+        Some(session)
+    });
+    if let Some(session) = session {
+        // A request that started before close may finish. Any queued request observes closed.
+        let mut workspace = session
+            .workspace
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        workspace.take();
     }
 }
 
 fn request(id: i64, command: &[u8], secret: &[u8]) -> String {
     let result = (|| -> RunResult<Value> {
-        let wallet = clients()
+        let session = clients()
             .lock()
             .map_err(|_| "mobile-state")?
             .get(&id)
             .cloned()
             .ok_or("mobile-closed")?;
-        let mut wallet = wallet.lock().map_err(|_| "mobile-state")?;
-        wallet.execute(serde_json::from_slice(command)?, secret)
+        let mut wallet = session.workspace.try_lock().map_err(|_| "mobile-busy")?;
+        if session.closed.load(Ordering::Acquire) {
+            return Err("mobile-closed".into());
+        }
+        wallet
+            .as_mut()
+            .ok_or("mobile-closed")?
+            .execute(serde_json::from_slice(command)?, secret)
     })();
     let response = match result {
         Ok(result) => json!({"result":result}),
@@ -247,7 +273,8 @@ mod tests {
             "cairn-native-workspace-{}",
             random_handle().unwrap()
         ));
-        let handle = open(path.to_str().unwrap().as_bytes(), b"work:testnet");
+        assert_eq!(open(path.to_str().unwrap().as_bytes(), b"work:testnet"), 0);
+        let handle = open(path.to_str().unwrap().as_bytes(), b"testnet");
         assert_ne!(handle, 0);
         let result: Value =
             serde_json::from_str(&request(handle, br#"{"op":"workspace"}"#, &[])).unwrap();
@@ -258,10 +285,36 @@ mod tests {
     }
 
     #[test]
+    fn close_invalidates_handle_before_waiting_for_in_flight_work() {
+        use std::time::{Duration, Instant};
+
+        let path =
+            std::env::temp_dir().join(format!("cairn-native-close-{}", random_handle().unwrap()));
+        let id = open(path.to_str().unwrap().as_bytes(), b"regtest");
+        assert_ne!(id, 0);
+        let session = clients().lock().unwrap().get(&id).unwrap().clone();
+        let admitted_work = session.workspace.lock().unwrap();
+        let command = br#"{"op":"workspace"}"#;
+        assert!(request(id, command, &[]).contains("mobile-busy"));
+        let closer = std::thread::spawn(move || close(id));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !session.closed.load(Ordering::Acquire) && Instant::now() < deadline {
+            std::thread::yield_now();
+        }
+        let invalidated = request(id, command, &[]).contains("mobile-closed");
+        assert!(admitted_work.is_some());
+        drop(admitted_work);
+        closer.join().unwrap();
+        assert!(invalidated);
+        assert!(session.workspace.lock().unwrap().is_none());
+        std::fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
     fn encrypted_wallet_backup_restore_and_wrong_password_through_bridge() {
         let path =
             std::env::temp_dir().join(format!("cairn-native-wallet-{}", random_handle().unwrap()));
-        let handle = open(path.to_str().unwrap().as_bytes(), b"work:regtest");
+        let handle = open(path.to_str().unwrap().as_bytes(), b"regtest");
         assert_ne!(handle, 0);
         let password = b"isolated bridge test password";
         let call = |id, action: Value, secret: &[u8]| {
@@ -294,7 +347,7 @@ mod tests {
         let envelope = backup["result"]["envelope"].as_str().unwrap();
         close(handle);
         let other = path.join("restored");
-        let handle = open(other.to_str().unwrap().as_bytes(), b"work:regtest");
+        let handle = open(other.to_str().unwrap().as_bytes(), b"regtest");
         let restored = call(
             handle,
             serde_json::json!({"op":"restore-wallet","name":"Restored","envelope":envelope}),

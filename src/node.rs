@@ -51,6 +51,7 @@ const ADVERTISE: u8 = 12;
 const PEERS: u8 = 13;
 const SIGNING_PREVOUTS: u8 = 14;
 const WALLET_HISTORY: u8 = 15;
+const WALLET_SNAPSHOT: u8 = 16;
 const ACTIVITY_PAGE: usize = 32;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -113,6 +114,7 @@ struct State {
     store: Store,
     pool: Pool,
     peers: BTreeMap<Digest, PeerRecord>,
+    snapshot_epoch: [u8; 32],
 }
 
 #[derive(Clone)]
@@ -145,6 +147,7 @@ struct Pool {
     entries: BTreeMap<Digest, Pending>,
     reserved: BTreeSet<Outpoint>,
     bytes: usize,
+    revision: u64,
 }
 
 impl Pool {
@@ -174,6 +177,10 @@ impl Pool {
         }
         let movements = chain.pending_movements(&tx)?;
         let timestamp = now()?;
+        self.revision = self
+            .revision
+            .checked_add(1)
+            .ok_or("mempool-revision-limit")?;
         self.reserved.extend(tx.body().inputs.iter().copied());
         self.entries.insert(
             id,
@@ -195,6 +202,12 @@ impl Pool {
             if !chain.pending_inputs_available(&entry.transaction)? {
                 expired.push(*id);
             }
+        }
+        if !expired.is_empty() {
+            self.revision = self
+                .revision
+                .checked_add(1)
+                .ok_or("mempool-revision-limit")?;
         }
         for id in expired {
             self.entries.remove(&id);
@@ -237,6 +250,8 @@ impl Pool {
 impl Node {
     pub fn new(mut store: Store) -> Result<Self> {
         let time = now()?;
+        let mut snapshot_epoch = [0; 32];
+        getrandom::getrandom(&mut snapshot_epoch).map_err(|_| "os-entropy")?;
         let network = store.chain().network();
         let peers = store
             .peer_records()?
@@ -252,6 +267,7 @@ impl Node {
                 store,
                 pool: Pool::default(),
                 peers,
+                snapshot_epoch,
             }),
         })
     }
@@ -795,6 +811,9 @@ impl State {
             WALLET_HISTORY if service == Service::Wallet => {
                 self.write_history(&mut out, payload)?
             }
+            WALLET_SNAPSHOT if service == Service::Wallet => {
+                self.write_snapshot(&mut out, payload)?
+            }
             SIGNING_PREVOUTS if service == Service::Wallet => {
                 self.write_previous_bodies(&mut out, payload)?
             }
@@ -1054,6 +1073,36 @@ impl State {
         }
         Ok(())
     }
+
+    fn write_snapshot(&self, out: &mut Vec<u8>, payload: &[u8]) -> Result<()> {
+        let mut query = Reader(payload);
+        let owner: Digest = query.fixed()?;
+        let previous = if query.0.is_empty() {
+            None
+        } else {
+            Some(query.fixed::<64>()?)
+        };
+        query.end()?;
+        let status = self.status();
+        let revision = crypto::hash(
+            18,
+            &[
+                &self.snapshot_epoch,
+                &status.tip,
+                &owner,
+                &self.pool.revision.to_be_bytes(),
+            ],
+        );
+        let unchanged = previous == Some(revision);
+        write_status(out, status);
+        out.extend_from_slice(&revision);
+        out.push(u8::from(unchanged));
+        if !unchanged {
+            self.write_balance(out, &owner)?;
+            self.write_history(out, &owner)?;
+        }
+        Ok(())
+    }
 }
 
 fn now() -> Result<u64> {
@@ -1123,6 +1172,12 @@ pub struct HistoryPage {
     pub entries: Vec<Activity>,
 }
 
+pub struct WalletSnapshot {
+    pub status: Status,
+    pub revision: Digest,
+    pub changed: Option<(Balance, HistoryPage)>,
+}
+
 #[derive(Debug)]
 pub struct Rejection(String);
 
@@ -1168,22 +1223,9 @@ impl Client {
     pub fn balance(&mut self, owner: &Digest) -> Result<Balance> {
         let response = self.checked(BALANCE, owner)?;
         let mut input = Reader(&response);
-        let status = read_status(&mut input)?;
-        let [spendable, immature, reserved, incoming] = [
-            read_amount(&mut input)?,
-            read_amount(&mut input)?,
-            read_amount(&mut input)?,
-            read_amount(&mut input)?,
-        ];
+        let balance = read_balance(&mut input)?;
         input.end()?;
-        transaction::add_amount(transaction::add_amount(spendable, immature)?, reserved)?;
-        Ok(Balance {
-            status,
-            spendable,
-            immature,
-            reserved,
-            incoming,
-        })
+        Ok(balance)
     }
 
     pub fn coins(&mut self, owner: &Digest) -> Result<(Status, Vec<AvailableCoin>)> {
@@ -1225,43 +1267,45 @@ impl Client {
             query.extend_from_slice(&id);
         }
         let response = self.checked(WALLET_HISTORY, &query)?;
-        let mut reader = Reader(&response);
-        let status = read_status(&mut reader)?;
-        if cursor.is_some_and(|(tip, _, _)| tip != status.tip) {
+        let page = read_history(Reader(&response))?;
+        if cursor.is_some_and(|(tip, _, _)| tip != page.status.tip) {
             return Err("activity-tip-changed".into());
         }
-        let next = match reader.fixed::<1>()? {
-            [0] => None,
-            [1] => Some((u32::from_be_bytes(reader.fixed()?), reader.fixed()?)),
-            _ => return Err("activity-cursor".into()),
-        };
-        let count = usize::from(reader.fixed::<1>()?[0]);
-        if count > ACTIVITY_PAGE * 2 || reader.0.len() != count * 85 {
-            return Err("activity-count".into());
+        Ok(page)
+    }
+
+    pub fn wallet_snapshot(
+        &mut self,
+        owner: &Digest,
+        known: Option<Digest>,
+    ) -> Result<WalletSnapshot> {
+        let mut request = owner.to_vec();
+        if let Some(known) = known {
+            request.extend_from_slice(&known);
         }
-        let mut rows = Vec::with_capacity(count);
-        for _ in 0..count {
-            let id = reader.fixed()?;
-            let net = i64::from_be_bytes(reader.fixed()?);
-            let height = u32::from_be_bytes(reader.fixed()?);
-            let timestamp = u64::from_be_bytes(reader.fixed()?);
-            let [flag] = reader.fixed()?;
-            if flag > 1 || net.unsigned_abs() > crate::MAX_MONEY || height > status.height {
-                return Err("activity-record".into());
+        let bytes = self.checked(WALLET_SNAPSHOT, &request)?;
+        let mut input = Reader(&bytes);
+        let status = read_status(&mut input)?;
+        let revision = input.fixed()?;
+        let changed = match input.fixed::<1>()? {
+            [0] if Some(revision) != known => {
+                let balance = read_balance(&mut input)?;
+                let history = read_history(input)?;
+                if balance.status != status || history.status != status {
+                    return Err("wallet-tip-changed".into());
+                }
+                Some((balance, history))
             }
-            rows.push(Activity {
-                id,
-                net,
-                height,
-                timestamp,
-                coinbase: flag == 1,
-            });
-        }
-        reader.end()?;
-        Ok(HistoryPage {
+            [1] if Some(revision) == known => {
+                input.end()?;
+                None
+            }
+            _ => return Err("wallet-snapshot-revision".into()),
+        };
+        Ok(WalletSnapshot {
             status,
-            next,
-            entries: rows,
+            revision,
+            changed,
         })
     }
 
@@ -1412,6 +1456,59 @@ fn read_amount(input: &mut Reader<'_>) -> Result<u64> {
         0,
         u64::from_be_bytes(input.fixed()?),
     )?)
+}
+
+fn read_balance(input: &mut Reader<'_>) -> Result<Balance> {
+    let status = read_status(input)?;
+    let spendable = read_amount(input)?;
+    let immature = read_amount(input)?;
+    let reserved = read_amount(input)?;
+    let incoming = read_amount(input)?;
+    transaction::add_amount(transaction::add_amount(spendable, immature)?, reserved)?;
+    Ok(Balance {
+        status,
+        spendable,
+        immature,
+        reserved,
+        incoming,
+    })
+}
+
+fn read_history(mut reader: Reader<'_>) -> Result<HistoryPage> {
+    let status = read_status(&mut reader)?;
+    let next = match reader.fixed::<1>()? {
+        [0] => None,
+        [1] => Some((u32::from_be_bytes(reader.fixed()?), reader.fixed()?)),
+        _ => return Err("activity-cursor".into()),
+    };
+    let count = usize::from(reader.fixed::<1>()?[0]);
+    if count > ACTIVITY_PAGE * 2 || reader.0.len() != count * 85 {
+        return Err("activity-count".into());
+    }
+    let mut entries = Vec::with_capacity(count);
+    for _ in 0..count {
+        let id = reader.fixed()?;
+        let net = i64::from_be_bytes(reader.fixed()?);
+        let height = u32::from_be_bytes(reader.fixed()?);
+        let timestamp = u64::from_be_bytes(reader.fixed()?);
+        let [flag] = reader.fixed()?;
+        if flag > 1 || net.unsigned_abs() > crate::MAX_MONEY || height > status.height {
+            return Err("activity-record".into());
+        }
+        entries.push(Activity {
+            id,
+            net,
+            height,
+            timestamp,
+            coinbase: flag == 1,
+        });
+    }
+    reader.end()?;
+    Ok(HistoryPage {
+        status,
+        next,
+        entries,
+    })
 }
 
 pub fn invitation(peer: Peer) -> String {

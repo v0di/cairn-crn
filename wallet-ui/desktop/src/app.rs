@@ -50,7 +50,7 @@ fn backend(
     let (send, jobs) = mpsc::sync_channel(2);
     let (replies, receive) = mpsc::sync_channel(2);
     let worker = thread::spawn(move || {
-        let result = Workspace::open(&root, network.name(), true);
+        let result = Workspace::open(&root, network.name());
         let mut app = match result {
             Ok(app) => app,
             Err(error) => {
@@ -133,12 +133,12 @@ fn backend(
                     operation = "refresh".to_owned();
                     (|| {
                         let profile = app.execute(json!({"op":"workspace"}), &[])?;
-                        let node = app.execute(json!({"op":"node-status"}), &[])?;
-                        let wallet = if profile["locked"] == false && node["state"] == "connected" {
-                            app.execute(json!({"op":"wallet-view"}), &[])?
-                        } else {
-                            Value::Null
-                        };
+                        let refresh = app.execute(
+                            json!({"op":"refresh","wallet":profile["locked"] == false}),
+                            &[],
+                        )?;
+                        let node = &refresh["node"];
+                        let wallet = &refresh["view"];
                         let mining:Vec<_>=nodes.iter().filter_map(|(network,node)|node.mining_status().map(|s|json!({"network":network.name(),"running":s.running,"seconds":s.elapsed.as_secs(),"attempts":s.attempts,"accepted":s.accepted}))).collect();
                         let local = nodes
                             .get(&app.network())

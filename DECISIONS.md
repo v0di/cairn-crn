@@ -1,5 +1,8 @@
 # Cairn architectural decisions
 
+- Refresh wallet balance and the first activity page against the same committed state. Use a node-session revision to skip repeated work and keep schema and consensus state independent of application polling.
+- Persist a verified release sequence beside the pinned root. Failed release verification changes neither executable nor policy state. Distribution remains an operator action.
+
 - Keep the cap and target pace. The deliberately incompatible cutover uses fresh chain identities and spending rules. Consensus labels and hash domains are fixed protocol bytes and changing them creates a different chain.
 - Use RustCrypto and Ring for published primitives. TLS 1.3 requires the standardized hybrid key exchange, and both endpoints prove their independent signing identity inside TLS. The temporary certificate alone grants no access.
 - Use a single network socket with service-specific admission. Bootstrap peers supply connection information and blocks. Every node computes its own chainwork and independently validates history.

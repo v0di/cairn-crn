@@ -13,6 +13,7 @@ use cairn::{
     ledger::Block,
     pow,
     release::{Platform, TrustedRoot},
+    release_policy::ReleasePolicy,
     store::Store,
     transaction::{Body, MAX_BYTES, Output, Transaction},
     wallet::Recovery,
@@ -38,6 +39,8 @@ const HELP: &str = "Cairn proof-of-work
   sign DB WALLET DESTINATION AMOUNT_GRAINS FEE_GRAINS TX_FILE
   mine DB REWARD_ADDRESS [TX_FILE]
   verify-release MANIFEST SIGNATURE ARTIFACT ROOT_KEY_HEX ROOT_VERSION MIN_SEQUENCE
+  init-release-policy POLICY ROOT_KEY_HEX ROOT_VERSION MIN_SEQUENCE
+  accept-release POLICY MANIFEST SIGNATURE ARTIFACT
   identity-create FILE
   identity-id FILE
   invitation ENDPOINT NODE_ID
@@ -82,6 +85,7 @@ fn run(args: &[String]) -> Result<()> {
     }
     match args {
         [] | ["--help" | "-h"] => println!("{HELP}"),
+        ["--version" | "-V"] => println!("cairn {}", env!("CARGO_PKG_VERSION")),
         ["init", path] => {
             let node = Store::create(network, Path::new(path))?;
             println!(
@@ -168,6 +172,27 @@ fn run(args: &[String]) -> Result<()> {
         }
         ["mine", db, address] => mine(network, db, address, None)?,
         ["mine", db, address, tx] => mine(network, db, address, Some(tx))?,
+        ["init-release-policy", file, root, version, floor] => {
+            ReleasePolicy::initialize(
+                Path::new(file),
+                release_root(root, version, floor)?,
+                native_platform()?,
+            )?;
+        }
+        ["accept-release", file, manifest, signature, artifact] => {
+            let accepted = ReleasePolicy::accept(
+                Path::new(file),
+                &read_bounded(manifest, 263)?,
+                &read_bounded(signature, 29_792)?,
+                Path::new(artifact),
+                native_platform()?,
+                clock()?,
+            )?;
+            println!(
+                "Verified release {}, sequence {}",
+                accepted.version, accepted.sequence
+            );
+        }
         [
             "verify-release",
             manifest,
@@ -177,14 +202,7 @@ fn run(args: &[String]) -> Result<()> {
             version,
             floor,
         ] => {
-            let public_key = hex::decode(root)?
-                .try_into()
-                .map_err(|_| "release-key length")?;
-            let root = TrustedRoot {
-                public_key,
-                version: version.parse()?,
-                minimum_sequence: floor.parse()?,
-            };
+            let root = release_root(root, version, floor)?;
             let metadata = root.verify(
                 &read_bounded(manifest, 263)?,
                 &read_bounded(signature, 29_792)?,
@@ -249,6 +267,16 @@ fn native_platform() -> Result<Platform> {
         ("macos", "aarch64") => Ok(Platform::MacArm64),
         _ => Err("unsupported release platform".into()),
     }
+}
+
+fn release_root(root: &str, version: &str, floor: &str) -> Result<TrustedRoot> {
+    Ok(TrustedRoot {
+        public_key: hex::decode(root)?
+            .try_into()
+            .map_err(|_| "release-key length")?,
+        version: version.parse()?,
+        minimum_sequence: floor.parse()?,
+    })
 }
 
 fn sign(
