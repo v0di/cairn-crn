@@ -44,3 +44,7 @@ The three all-platform desktop advisories report discontinued standalone crates,
 | iOS source ZIP | `2f3122f274566f47d5fb8893ad2424df82eb543e19d3eed190359b8f4b56b95f` |
 
 Build and install using [BUILD.md](BUILD.md). Verify the exact payloads against the distributed `SHA256SUMS`. The validation gate remains open for physical Android, hosted cross-platform CI, production signing and the unexecuted stress and instrumented suites.
+
+## Original client restoration at 0591afc
+
+The Windows and Android clients use the original presentation from Cairn revision `e70c5768`. The current protocol remains in use. [The restoration record](docs/ORIGINAL_CLIENT_RESTORATION.md) documents source provenance, desktop comparisons, packaging checks, the debug network failure and the successful optimized network rerun.

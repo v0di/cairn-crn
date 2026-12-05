@@ -55,3 +55,17 @@ The historical fixture executable was built from the exact exported commit. Its 
 The first comparison captured 18 states at 1228×865 and 420×820 in both themes, with 39 of 72 pairs pixel-identical. Inspection found that the original compact header could paint a long title under the wallet control. The final header measures the remaining gap and clips the title to it. Inspection also found that the new identity form skipped drawing its action until a password was entered. The action is now always visible and becomes enabled when entered. The database and cryptographic interfaces were untouched by these corrections.
 
 iOS source packaging was verified for 45 files with zero privacy-scanner findings. No Xcode or iOS runtime was available. ADB detected no physical Android device, and the software emulator could not reach a usable ADB state, so device layout, camera and physical installation remain unverified.
+
+### Final desktop candidate
+
+Source revision `0591afc3aaabb0d3c5fdb5c0232ad79fb5d06d49`. The final visual comparison has all 72 pairs, with no dimension mismatches or missing outputs. Eighteen pairs are pixel-identical. The compact header adjustment changes the 420-point captures. Current addresses, node listener settings, identity authentication and CPU settings account for the largest remaining differences. The capture matrix covers fixture stills. It does not measure motion or cover every native picker and operating-system dialog.
+
+The exact non-fixture Windows binary rendered and exited cleanly in 3.53 seconds. SHA-256 `a69e7ad34dc41af0c11d16cc32a9721a48c749684696e16563917f77fe4dc387`. The CLI artifact matched the prior verified core binary. After running with normal Windows file permissions, it checked all three genesis blocks, mined one disposable Regtest block, independently replayed and recovered the chain, and confirmed 5,000,000,000 immature grains.
+
+The debug core reruns exposed a second idle-session gap before the initial balance check and a separate timeout waiting for the shorter chain to converge while other workloads were active. The fixture now renews its sessions at each mining and synchronization boundary. The debug evidence includes both passing and failing five-node runs. Release-profile test evidence is recorded separately.
+
+The optimized five-node suite passed all three tests in 63.13 seconds, including authenticated sync, transaction relay, the shorter greater-work fork, seed shutdown and recovery. The earlier debug convergence timeout remains recorded. No timeout or protocol limit was relaxed.
+
+`cargo test --release --workspace --locked --offline -- --test-threads=1` passed all 32 core tests on Windows x64. This includes the five-node suite, canonical encoding and signature vectors, chain replay and recovery, shared wallet payments, authenticated transport, and signed release metadata policy.
+
+The Windows installer verified all package checksums and installed the candidate in a separate verification directory. The Desktop and Start menu shortcuts now resolve to the matching executable. It passed the disposable launch smoke in 1.26 seconds. The release ZIP and its checksum are in the Desktop project's `dist` folder.
