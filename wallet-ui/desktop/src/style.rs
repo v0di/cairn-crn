@@ -293,7 +293,8 @@ pub fn card(ui: &mut Ui, theme: Theme, padding: i8, add: impl FnOnce(&mut Ui)) {
 fn adjacent_controls_keep_a_subtle_gutter() {
     let ctx = egui::Context::default();
     fonts(&ctx);
-    let mut output = ctx.run_ui(
+    let _ = crate::headless_frame(
+        &ctx,
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
@@ -317,7 +318,6 @@ fn adjacent_controls_keep_a_subtle_gutter() {
             );
         },
     );
-    output.textures_delta.clear();
 }
 
 #[derive(Clone, Copy)]
@@ -329,12 +329,15 @@ pub enum Icon {
     NetworkOff,
     Lightning,
     LightningOff,
+    Download,
+    Upload,
     Cpu,
     Folder,
     Settings,
     Send,
     Receive,
     Reward,
+    Scan,
     Eye,
     EyeOff,
     Lock,
@@ -354,15 +357,18 @@ impl Icon {
             Self::Activity => '\u{e3ec}',  // receipt
             Self::Wallet => '\u{e68a}',
             Self::Network => '\u{edde}',
-            Self::NetworkOff => '\u{eddc}',
+            Self::NetworkOff => '\u{eddc}', // network-slash
             Self::Lightning => '\u{e2de}',
             Self::LightningOff => '\u{e2e0}', // lightning-slash
+            Self::Download => '\u{e20a}',
+            Self::Upload => '\u{e4be}',
             Self::Cpu => '\u{e610}',
             Self::Folder => '\u{e256}',   // folder-open
             Self::Settings => '\u{e434}', // sliders-horizontal
             Self::Send => '\u{e522}',     // arrow-fat-line-up
             Self::Receive => '\u{e51c}',  // arrow-fat-line-down
             Self::Reward => '\u{e1da}',   // cube
+            Self::Scan => '\u{ebb6}',
             Self::Eye => '\u{e220}',
             Self::EyeOff => '\u{e224}',   // eye-slash
             Self::Lock => '\u{e308}',     // lock-simple
@@ -629,7 +635,8 @@ mod icon_tests {
             fonts(&ctx);
             let bounds = std::cell::Cell::new(Rect::NOTHING);
             let fill = |time, events| {
-                let mut output = ctx.run_ui(
+                let output = crate::headless_frame(
+                    &ctx,
                     egui::RawInput {
                         time: Some(time),
                         events,
@@ -642,7 +649,6 @@ mod icon_tests {
                         );
                     },
                 );
-                output.textures_delta.clear();
                 output
                     .shapes
                     .iter()
@@ -676,6 +682,7 @@ mod icon_tests {
             Icon::Send,
             Icon::Receive,
             Icon::Reward,
+            Icon::Scan,
             Icon::Eye,
             Icon::EyeOff,
             Icon::Lock,
@@ -683,8 +690,9 @@ mod icon_tests {
             Icon::Backup,
             Icon::Trash,
             Icon::Copy,
-            Icon::Pencil,
             Icon::Plus,
+            Icon::Download,
+            Icon::Upload,
         ];
         let ctx = egui::Context::default();
         fonts(&ctx);
@@ -695,7 +703,7 @@ mod icon_tests {
                 .get_mut(&egui::ViewportId::ROOT)
                 .unwrap()
                 .native_pixels_per_point = Some(density);
-            let mut output = ctx.run_ui(input, |ui| {
+            let _ = crate::headless_frame(&ctx, input, |ui| {
                 for extent in [16., 18., 21.] {
                     let mut glyphs = std::collections::BTreeSet::new();
                     for glyph in icons {
@@ -712,7 +720,6 @@ mod icon_tests {
                     }
                 }
             });
-            output.textures_delta.clear();
         }
     }
 }

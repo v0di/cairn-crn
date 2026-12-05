@@ -418,6 +418,9 @@ fn five_nodes_sync_mine_relay_and_reorganize_over_authenticated_transport() {
     assert_eq!(confirmed.entries[0].height, 4);
     assert_eq!(confirmed.status.tip, fourth.header.id());
 
+    // Mining and syncing the competing branch can outlast a session's idle budget.
+    drop(source_wallet);
+    drop(source_miner);
     let mut rival = Process::start(&scratch.0.join("node-5.redb"), &wallet, None);
     let mut rival_miner = Client::connect(rival.peer, &miner, Service::Peer).unwrap();
     let mut alternate = Vec::new();
@@ -429,9 +432,11 @@ fn five_nodes_sync_mine_relay_and_reorganize_over_authenticated_transport() {
             50 + step,
         ));
     }
+    let mut source_miner = Client::connect(source.peer, &miner, Service::Peer).unwrap();
     for (position, block) in alternate.iter().enumerate() {
         assert_eq!(source_miner.submit_block(block).unwrap(), position == 2);
     }
+    drop(source_miner);
     let winning = alternate.last().unwrap().header.id();
     for follower in &followers {
         await_result("shorter greater-work network fork", || {
@@ -445,6 +450,7 @@ fn five_nodes_sync_mine_relay_and_reorganize_over_authenticated_transport() {
                 })
         });
     }
+    let mut source_wallet = Client::connect(source.peer, &wallet, Service::Wallet).unwrap();
     assert_eq!(
         source_wallet.transaction_status(&id).unwrap(),
         TransactionStatus::Unknown

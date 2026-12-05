@@ -1,5 +1,17 @@
-use super::*;
+use crate::preferences;
+use cairn::{
+    Network, RunResult, node,
+    operator::{Launch, RunningNode},
+};
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs::File,
+    io::Read,
+    net::SocketAddr,
+    path::PathBuf,
+};
 
 const FILE: &str = "desktop-nodes.json";
 const MAX_SIZE: u64 = 256 * 1024;
@@ -158,35 +170,45 @@ impl Profiles {
         if next.len() > MAX_PROFILES || serde_json::to_vec(&next)?.len() as u64 > MAX_SIZE {
             return Err("local-node-catalog-size".into());
         }
-        presentation::save_json(root, FILE, &next)?;
+        preferences::save_json(root, FILE, &next)?;
         self.0 = next;
         Ok(())
     }
 
-    pub fn rows(&self, nodes: &BTreeMap<Network, RunningNode>, profile: &Value) -> Vec<Value> {
+    pub fn rows(
+        &self,
+        nodes: &BTreeMap<PathBuf, RunningNode>,
+        selected: Option<&str>,
+    ) -> Vec<Value> {
         self.0.iter().map(|saved| {
-            let network = Network::named(&saved.network).ok();
-            let running = network.and_then(|net| nodes.get(&net))
-                .filter(|node| node.directory() == saved.directory && node.running());
+            let running = nodes.get(&saved.directory).filter(|node| node.running());
             let invitation = running.map(RunningNode::invitation);
             let peer = invitation.as_deref().and_then(|code| node::parse_invitation(code).ok());
-            let chain = running.and_then(|node| node.local_status().ok()).map(|local| json!({
-                "height":local.status.height,"tip":hex::encode(local.status.tip),
-                "connections":local.peer_sessions,"lastPeerCheck":local.last_peer_check,
-                "mempool":local.pending,"nextBlockWork":local.next_block_work,"chainWork":local.chain_work
-            }));
+            let listen = running.map(RunningNode::listen);
+            let id = saved.id();
             json!({
-                "local":true,"id":saved.id(),"name":saved.name,"network":saved.network,
+                "local":true,"nodeType":"local","id":id,"name":saved.name,"network":saved.network,
                 "state":if running.is_some(){"running"}else{"stopped"},
-                "active":running.is_some()&&profile["localConnection"]==true&&profile["network"]==saved.network,
+                "active":selected==Some(id.as_str()),"folder":saved.directory,
                 "endpoint":peer.map(|peer|peer.endpoint.to_string()),
                 "fingerprint":peer.map(|peer|hex::encode(peer.id)),
-                "listen":running.map(|node|node.listen().to_string()),
+                "listen":listen.map(|address|address.to_string()),
+                "lastPorts":{"peer":listen.map(|address|address.port())},
                 "bytes":saved.directory.join("chain.redb").symlink_metadata().ok().filter(|meta|meta.is_file()).map(|meta|meta.len()),
-                "code":invitation,"chain":chain,"configuration":saved
+                "chain":running.and_then(chain),"configuration":saved
             })
         }).collect()
     }
+}
+
+pub(super) fn chain(node: &RunningNode) -> Option<Value> {
+    let local = node.local_status().ok()?;
+    Some(json!({
+        "height":local.status.height,"tip":hex::encode(local.status.tip),
+        "connections":local.peer_sessions,"lastPeerCheck":local.last_peer_check,
+        "mempool":local.pending,"nextBlockWork":local.next_block_work,"chainWork":local.chain_work,
+        "bytes":node.directory().join("chain.redb").metadata().ok().map(|metadata|metadata.len())
+    }))
 }
 
 #[cfg(test)]
@@ -209,7 +231,7 @@ mod tests {
             catalog.save(&root, profile)?;
             catalog.rename(&root, &id, "Test archive")?;
             let mut reopened = Profiles::load(&root)?;
-            let rows = reopened.rows(&BTreeMap::new(), &Value::Null);
+            let rows = reopened.rows(&BTreeMap::new(), None);
             assert_eq!(rows[0]["name"], "Test archive");
             assert_eq!(rows[0]["state"], "stopped");
             assert_eq!(rows[0]["active"], false);

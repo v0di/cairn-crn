@@ -29,6 +29,7 @@ if ($LinuxCli) { $entries['install-linux.sh'] = Join-Path $PSScriptRoot 'install
 foreach ($name in 'LICENSE','README.md','BUILD.md','VALIDATION_REPORT.md') {
     $entries[$name] = Join-Path $repo $name
 }
+$entries['docs/ORIGINAL_CLIENT_RESTORATION.md'] = Join-Path $repo 'docs/ORIGINAL_CLIENT_RESTORATION.md'
 foreach ($name in 'OFL-Inter.txt','LICENSE-Phosphor.txt') {
     $entries["licenses/$name"] = Join-Path $repo "wallet-ui/assets/$name"
 }

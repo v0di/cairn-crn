@@ -27,7 +27,6 @@ final class Controls {
     private final WalletActivity owner;
     private final Set<String> expandedNodes=new HashSet<>();
     private final HashMap<String,String> testedNodes=new HashMap<>();
-    private final HashMap<String,JSONObject> testedChains=new HashMap<>();
     private LinearLayout selectedNodeCard;
     private TextView resultTitle,resultDetails;
     private View retryResult;
@@ -260,31 +259,25 @@ final class Controls {
                 String key=row.optString("network",owner.network)+":"+row.optString("id");
                 String cardState=row.optBoolean("active")?owner.node.optString("state"):
                     testedNodes.getOrDefault(key,"untested");
-                var card=SavedNodeCard.create(ui,row.optString("name"),row.optString("endpoint"),
-                    WalletActivity.networkTitle(row.optString("network",owner.network)),row.optString("fingerprint"),cardState,
+                var card=SavedNodeCard.create(ui,row.optString("name"),row.optString("endpoint"),cardState,
                     row.optBoolean("active"),expandedNodes.contains(key),expanded->{
                         if(expanded)expandedNodes.add(key);
                         else expandedNodes.remove(key);
                     },()->owner.nodeAction("test-node",row),()->owner.nodeAction("use-node",row),
                     ()->owner.rename(row,false),()->owner.nodeAction("remove-node",row));
                 if(row.optBoolean("active"))selectedNodeCard=card;
-                else SavedNodeCard.updateChain(card,testedChains.get(key));
                 ui.add(body,card,6);
             }
             if(visible.size()==(selected==null?0:1)&&(networkFilter!=0||typeFilter!=0||statusFilter!=0))
                 description(ui,body,"No other saved nodes match these filters.");
             expandedNodes.retainAll(savedIds);
             testedNodes.keySet().retainAll(savedIds);
-            testedChains.keySet().retainAll(savedIds);
-        }else{expandedNodes.clear();testedNodes.clear();testedChains.clear();description(ui,body,"No saved nodes yet.");}
+        }else{expandedNodes.clear();testedNodes.clear();description(ui,body,"No saved nodes yet.");}
         var panel=box(ui,body,"Add a node");
         button(ui,panel,"Connect to wallet endpoint",LIGHTNING,true,owner::showNodeForm);
     }
 
-    void updateNodeStatus(JSONObject status){
-        SavedNodeCard.updateStatus(selectedNodeCard,status.optString("state"));
-        SavedNodeCard.updateChain(selectedNodeCard,status.optJSONObject("chain"));
-    }
+    void updateNodeStatus(String state){SavedNodeCard.updateStatus(selectedNodeCard,state);}
 
     void clearNodeStatusView(){selectedNodeCard=null;}
 
@@ -294,11 +287,8 @@ final class Controls {
                 state.equals(switch(statusFilter){case 1->"untested";case 2->"reachable";default->"unreachable";}));
     }
 
-    void nodeTested(String network,String id,JSONObject response){
-        String key=network+":"+id;
-        testedNodes.put(key,response==null?"unreachable":"reachable");
-        if(response==null) testedChains.remove(key);
-        else testedChains.put(key,response.optJSONObject("chain"));
+    void nodeTested(String network,String id,boolean reached){
+        testedNodes.put(network+":"+id,reached?"reachable":"unreachable");
     }
 
     private void connectionForm(Ink ui,WalletPane pane,LinearLayout body){

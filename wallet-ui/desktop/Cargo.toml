@@ -12,7 +12,7 @@ visual-fixtures = []
 
 [[bin]]
 name = "cairn-wallet-desktop"
-path = "src/app.rs"
+path = "src/main.rs"
 
 [dependencies]
 cairn = { path = "../.." }

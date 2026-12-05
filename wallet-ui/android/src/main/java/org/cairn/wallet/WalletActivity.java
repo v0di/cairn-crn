@@ -339,7 +339,7 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
             pane.updateConnectionSummary(label,activeNodeName(),heightLabel(chain),elapsed(node.optLong("lastContact")*1000),
                 state.equals("disconnected")&&!issue.isEmpty()?message(issue):"");
         }
-        if(screen==NETWORK)controls.updateNodeStatus(node);
+        if(screen==NETWORK)controls.updateNodeStatus(state);
         if(screen==HOME){
             pane.updateWallet(view.optJSONObject("balance"),balanceFreshness());
             if(walletDataChanged&&!busy)pane.updateRecent(activityEntries(false));
@@ -998,24 +998,23 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
         worker.execute(()->{
             try{
                 var request=command("test-node","id",id);
-                JSONObject reply;
                 if(current){
                     if(core==null)throw new IllegalStateException("workspace-unavailable");
-                    reply=core.request(request,new byte[0]);
+                    core.request(request,new byte[0]);
                 }else try(var candidate=new RustBridge(getNoBackupFilesDir().getAbsolutePath(),target)){
-                    reply=candidate.request(request,new byte[0]);
+                    candidate.request(request,new byte[0]);
                 }
-                runOnUiThread(()->finishNodeTest(scope,id,target,reply,null));
+                runOnUiThread(()->finishNodeTest(scope,id,target,null));
             }catch(Exception error){
-                runOnUiThread(()->finishNodeTest(scope,id,target,null,error));
+                runOnUiThread(()->finishNodeTest(scope,id,target,error));
             }
         });
     }
 
-    private void finishNodeTest(long scope,String id,String target,JSONObject response,Exception error){
+    private void finishNodeTest(long scope,String id,String target,Exception error){
         testingNode=false;
         if(stale(scope)||screen!=NETWORK)return;
-        controls.nodeTested(target,id,response);
+        controls.nodeTested(target,id,error==null);
         render();
         if(error==null)confirm("Node connection verified");
         else showFeedback("Connection test failed. "+message(error.getMessage()),WalletPane.NoticeTone.ERROR);
@@ -1608,7 +1607,7 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
         int scrollPosition=pane!=null&&page==renderedPage&&network.equals(renderedNetwork)
             ?pane.scrollPosition():0;
         controls.clearNodeStatusView();
-        pane=new WalletPane(this,ink,account,this,hidden,busy,680);
+        pane=new WalletPane(this,ink,account,this,hidden,busy,0);
         setContentView(pane.build(page));
         pane.setWalletEndpoint(!profile.isNull("endpoint"));
         refreshVisibleStatus(false);
@@ -1655,11 +1654,9 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
         if(busy)return;
         var prompt=new WalletDialog(this,ink,"Choose wallet","");
         controls.walletRows(ink,prompt.content,true);
-        var footer=ink.row();
-        ink.adjacent(footer,ink.button("Close",null,false,this::closeDialog),true);
-        ink.adjacent(footer,ink.button("Add wallet",Ink.Glyph.WALLET,true,()->choice("Add wallet",
-            List.of("Create wallet","Restore wallet"),index->setup(index==0?"create-wallet":"restore-wallet"))),true);
-        ink.add(prompt.content,footer,9);
+        prompt.action("Create wallet",false,()->{closeDialog();setup("create-wallet");});
+        prompt.action("Restore wallet",false,()->{closeDialog();setup("restore-wallet");});
+        prompt.action("Close",false,this::closeDialog);
         showDialog(prompt,null);
         pickerOpen=true;
     }
