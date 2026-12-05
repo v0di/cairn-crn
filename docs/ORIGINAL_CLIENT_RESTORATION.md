@@ -60,7 +60,7 @@ iOS source packaging was verified for 45 files with zero privacy-scanner finding
 
 Source revision `0591afc3aaabb0d3c5fdb5c0232ad79fb5d06d49`. The final visual comparison has all 72 pairs, with no dimension mismatches or missing outputs. Eighteen pairs are pixel-identical. The compact header adjustment changes the 420-point captures. Current addresses, node listener settings, identity authentication and CPU settings account for the largest remaining differences. The capture matrix covers fixture stills. It does not measure motion or cover every native picker and operating-system dialog.
 
-The exact non-fixture Windows binary rendered and exited cleanly in 3.53 seconds. SHA-256 `a69e7ad34dc41af0c11d16cc32a9721a48c749684696e16563917f77fe4dc387`. The CLI artifact matched the prior verified core binary. After running with normal Windows file permissions, it checked all three genesis blocks, mined one disposable Regtest block, independently replayed and recovered the chain, and confirmed 5,000,000,000 immature grains.
+The exact non-fixture Windows binary rendered and exited cleanly in 3.53 seconds. SHA-256 `a69e7ad34dc41af0c11d16cc32a9721a48c749684696e16563917f77fe4dc387`. The original CLI smoke covered the earlier core binary. The CLI actually bundled in the restoration package was smoke-tested separately during the peer setting update. That build checked all three genesis blocks, mined one disposable Regtest block, independently replayed and recovered the chain, and confirmed 5,000,000,000 immature grains.
 
 The debug core reruns exposed a second idle-session gap before the initial balance check and a separate timeout waiting for the shorter chain to converge while other workloads were active. The fixture now renews its sessions at each mining and synchronization boundary. The debug evidence includes both passing and failing five-node runs. Release-profile test evidence is recorded separately.
 
@@ -75,3 +75,5 @@ The Windows installer verified all package checksums and installed the candidate
 The Create a node dialog enables authenticated public peers on Mainnet, Testnet and Regtest. The checkbox is in Advanced settings, which starts collapsed. Saved profiles retain their peer admission setting when reopened. The default listen address remains loopback, and wallet admission follows the separately authorized wallet identities. The desktop regression tests check both the launch setting and the checkbox's visibility in the two dialog states.
 
 Formatting and strict Clippy passed. The desktop suite passed 24 tests, including both peer setting regressions. The separate manual rendering benchmark was left out of this targeted run.
+
+The Windows build from `20fb632` installed successfully. Both shortcuts point to the verified executable, which rendered a disposable Regtest workspace and shut down cleanly. The collapsed Create a node dialog was captured with synthetic data.
