@@ -19,6 +19,10 @@ pub(super) enum Overlay {
     Delete,
     NodeStatus,
     LocalNode,
+    CreateNode,
+    AddWallet,
+    RenameLocalNode,
+    RemoveLocalNode,
     RemoteNode,
     ConnectionDetails,
     Transaction,
@@ -50,30 +54,34 @@ impl Preferences {
     }
 
     pub(super) fn save(self, root: &Path) -> RunResult<()> {
-        static NEXT: AtomicU32 = AtomicU32::new(0);
-        let stage = root.join(format!(
-            ".desktop-appearance-{}-{}.tmp",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        std::fs::create_dir_all(root)?;
-        let mut file = std::fs::OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .open(&stage)?;
-        let result = (|| {
-            serde_json::to_writer(&mut file, &self)?;
-            file.flush()?;
-            file.sync_all()?;
-            drop(file);
-            std::fs::rename(&stage, root.join("desktop-appearance.json"))?;
-            Ok(())
-        })();
-        if result.is_err() {
-            let _ = std::fs::remove_file(&stage);
-        }
-        result
+        save_json(root, "desktop-appearance.json", &self)
     }
+}
+
+pub(super) fn save_json(root: &Path, filename: &str, value: &impl Serialize) -> RunResult<()> {
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let stage = root.join(format!(
+        ".{filename}-{}-{}.tmp",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::create_dir_all(root)?;
+    let mut file = std::fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(&stage)?;
+    let result = (|| {
+        serde_json::to_writer(&mut file, value)?;
+        file.flush()?;
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(&stage, root.join(filename))?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&stage);
+    }
+    result
 }
 
 pub(super) fn load_mark(ctx: &egui::Context) -> Option<egui::TextureHandle> {
@@ -112,6 +120,11 @@ pub(super) fn error_text(code: &str) -> String {
                 .into()
         }
         "connection-identity-locked" => "Unlock your wallet connection identity first.".into(),
+        "local-node-name" => "Enter a node name with up to 48 characters.".into(),
+        "local-node-catalog" => "Saved local profiles could not be read. Check desktop-nodes.json in the Cairn data directory.".into(),
+        "node-file-type" | "archive-identity" => "Choose a folder containing a compatible Cairn chain.redb archive.".into(),
+        "local-node-catalog-size" => "The saved local profile list is full.".into(),
+        "stop-node-first" => "Stop the running node on this network before starting another local profile.".into(),
         _ => format!("Cairn could not complete the operation ({code})."),
     }
 }

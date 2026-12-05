@@ -8,6 +8,7 @@
 mod backdrop;
 #[cfg(feature = "visual-fixtures")]
 mod fixture;
+mod local_profiles;
 mod presentation;
 mod screens;
 mod style;
@@ -30,6 +31,7 @@ use cairn::{
     wallet_client::{Workspace, public_error},
 };
 use eframe::egui::{self, Color32, RichText};
+use local_profiles::{LocalProfile, Profiles};
 use presentation::{Overlay, Preferences};
 use serde_json::{Value, json};
 use style::{Icon, Theme, action, card, copy_value, heading, headline};
@@ -39,7 +41,10 @@ enum Job {
     Request(Value, Zeroizing<Vec<u8>>),
     Import(PathBuf, String, Zeroizing<Vec<u8>>),
     Backup(PathBuf, String, Zeroizing<Vec<u8>>),
-    Start(Launch, Zeroizing<Vec<u8>>),
+    Start(Launch, String, bool, Zeroizing<Vec<u8>>),
+    SaveLocal(PathBuf),
+    RenameLocal(String, String),
+    RemoveLocal(String),
     StopNode(Network),
     UseLocal(Network),
     Mine(String, u16, u32),
@@ -74,6 +79,7 @@ fn backend(
             }
         };
         let mut nodes = BTreeMap::new();
+        let mut profiles = Profiles::load(&root);
         while let Ok(job) = jobs.recv() {
             let operation;
             let result = match job {
@@ -93,17 +99,71 @@ fn backend(
                     operation = "backup".to_owned();
                     app.export_backup(&id, &path, &password).map(|()| json!({}))
                 }
-                Job::Start(config, password) => {
+                Job::Start(mut config, name, existing, password) => {
                     operation = "start-node".to_owned();
                     (|| {
                         let network = config.network;
                         if nodes.contains_key(&network) {
                             return Err("stop-node-first".into());
                         }
-                        let running = RunningNode::start(config, &password)?;
+                        let catalog = profiles.as_mut().map_err(|_| "local-node-catalog")?;
+                        if !existing {
+                            std::fs::create_dir_all(&config.directory)?;
+                        }
+                        config.directory = config.directory.canonicalize()?;
+                        let saved = LocalProfile::from_launch(&config, &name)?;
+                        let running = if existing {
+                            RunningNode::start_existing(config, &password)?
+                        } else {
+                            RunningNode::start(config, &password)?
+                        };
+                        catalog.save(&root, saved)?;
                         let invitation = running.invitation();
                         nodes.insert(network, running);
                         Ok(json!({"invitation":invitation,"network":network.name(),"running":true}))
+                    })()
+                }
+                Job::SaveLocal(directory) => {
+                    operation = "save-local-profile".to_owned();
+                    (|| {
+                        let catalog = profiles.as_mut().map_err(|_| "local-node-catalog")?;
+                        let directory = directory.canonicalize()?;
+                        if catalog.find_directory(&directory).is_none() {
+                            let profile = LocalProfile::existing(directory)?;
+                            catalog.save(&root, profile)?;
+                        }
+                        Ok(json!({}))
+                    })()
+                }
+                Job::RenameLocal(id, name) => {
+                    operation = "rename-local-profile".to_owned();
+                    (|| {
+                        profiles
+                            .as_mut()
+                            .map_err(|_| "local-node-catalog")?
+                            .rename(&root, &id, &name)?;
+                        Ok(json!({}))
+                    })()
+                }
+                Job::RemoveLocal(id) => {
+                    operation = "remove-local-profile".to_owned();
+                    (|| {
+                        let catalog = profiles.as_mut().map_err(|_| "local-node-catalog")?;
+                        let row = catalog.find(&id)?;
+                        let network = Network::named(&row.network)?;
+                        if nodes
+                            .get(&network)
+                            .is_some_and(|node| node.directory() == row.directory)
+                        {
+                            if network == app.network() {
+                                app.detach_local();
+                            }
+                            if let Some(mut node) = nodes.remove(&network) {
+                                node.stop()?;
+                            }
+                        }
+                        catalog.remove(&root, &id)?;
+                        Ok(json!({}))
                     })()
                 }
                 Job::StopNode(network) => {
@@ -171,7 +231,19 @@ fn backend(
                             json!({"op":"refresh","wallet":profile["locked"] == false,"known":known}),
                             &[],
                         )?;
-                        let node = &refresh["node"];
+                        let mut node = refresh["node"].clone();
+                        let local_profiles = profiles
+                            .as_ref()
+                            .map(|catalog| catalog.rows(&nodes, &profile))
+                            .unwrap_or_default();
+                        if profile["localConnection"] == true
+                            && node["state"] == "connected"
+                            && let Some(selected) =
+                                local_profiles.iter().find(|row| row["active"] == true)
+                            && selected["chain"]["tip"] == node["chain"]["tip"]
+                        {
+                            node["chain"] = selected["chain"].clone();
+                        }
                         let wallet = &refresh["view"];
                         let mining:Vec<_>=nodes.iter().filter_map(|(network,node)|node.mining_status().map(|s|json!({"network":network.name(),"running":s.running,"seconds":s.elapsed.as_secs(),"attempts":s.attempts,"accepted":s.accepted}))).collect();
                         let local = nodes
@@ -184,7 +256,7 @@ fn backend(
                             .map(|(network, node)| (network.name(), node.invitation()))
                             .collect();
                         Ok(
-                            json!({"profile":profile,"node":node,"wallet":wallet,"mining":mining,"local":local,"localNodes":local_nodes,"revision":refresh["revision"],"unchanged":refresh["unchanged"]}),
+                            json!({"profile":profile,"node":node,"wallet":wallet,"mining":mining,"local":local,"localNodes":local_nodes,"localProfiles":local_profiles,"localProfilesUnavailable":profiles.is_err(),"revision":refresh["revision"],"unchanged":refresh["unchanged"]}),
                         )
                     })()
                 }
@@ -226,11 +298,17 @@ struct App {
     notice: Option<(Instant, String, bool)>,
     local: Option<String>,
     local_nodes: Value,
+    local_profiles: Vec<Value>,
+    local_profiles_unavailable: bool,
     inspected_connection: Option<String>,
     launch_network: Network,
+    launch_name: String,
+    launch_existing: bool,
+    launch_advanced: bool,
     node_network_filter: usize,
     node_type_filter: usize,
     node_status_filter: usize,
+    node_page: usize,
     root: PathBuf,
     directory: Option<PathBuf>,
     wallet_name: String,
@@ -302,11 +380,17 @@ impl App {
             notice: None,
             local: None,
             local_nodes: json!({}),
+            local_profiles: Vec::new(),
+            local_profiles_unavailable: false,
             inspected_connection: None,
             launch_network: network,
+            launch_name: String::new(),
+            launch_existing: false,
+            launch_advanced: false,
             node_network_filter: 0,
             node_type_filter: 0,
             node_status_filter: 0,
+            node_page: 0,
             root,
             directory: None,
             wallet_name: String::new(),
@@ -436,6 +520,11 @@ impl App {
                         self.mining = value["mining"].clone();
                         self.local = value["local"].as_str().map(str::to_owned);
                         self.local_nodes = value["localNodes"].clone();
+                        self.local_profiles = value["localProfiles"]
+                            .as_array()
+                            .cloned()
+                            .unwrap_or_default();
+                        self.local_profiles_unavailable = value["localProfilesUnavailable"] == true;
                         let history = &value["wallet"]["history"];
                         if let Some(tip) = history["tip"].as_str()
                             && Some(tip) != self.activity_tip.as_deref()
@@ -475,6 +564,9 @@ impl App {
                         }
                     }
                     "test-node" => {
+                        if self.overlay == Some(Overlay::SavedNode) {
+                            self.selected_detail["chain"] = value["chain"].clone();
+                        }
                         self.notify("Connection verified", false);
                     }
                     "use-node" | "use-local" => {
@@ -530,13 +622,27 @@ impl App {
                             }
                             if network == self.network {
                                 self.local = None;
-                                self.clear_private();
-                                self.node = Value::Null;
+                                if self.profile["localConnection"] == true {
+                                    self.clear_private();
+                                    self.node = Value::Null;
+                                }
                             }
                         }
                         self.overlay = None;
                         self.refresh_now();
                         self.notify("Node stopped", false);
+                    }
+                    "save-local-profile" | "rename-local-profile" | "remove-local-profile" => {
+                        self.overlay = None;
+                        self.refresh_now();
+                        self.notify(
+                            match reply.operation.as_str() {
+                                "save-local-profile" => "Local profile saved",
+                                "rename-local-profile" => "Node name saved",
+                                _ => "Local profile removed",
+                            },
+                            false,
+                        );
                     }
                     "backup" => {
                         self.overlay = None;
@@ -1020,6 +1126,41 @@ mod tests {
         assert_eq!(app.qr_cache.as_ref().unwrap().1.id(), first);
         app.clear_private();
         assert!(app.qr_cache.is_none());
+    }
+
+    #[test]
+    fn compact_activity_renders_more_than_the_first_history_row() {
+        let mut fixture = Fixture::new();
+        let app = fixture.app.as_mut().unwrap();
+        app.page = Page::Activity;
+        app.wallet["history"]["entries"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({
+                "txid":"second-transaction","net":"-1250000","status":"confirmed",
+                "confirmations":2,"time":1794614390
+            }));
+        let _ = fixture.frame(420., false);
+        let rendered = fixture.frame(420., false);
+        let displayed = text(&rendered);
+        assert!(displayed.contains(&"+0.92713 CRN"));
+        assert!(displayed.contains(&"−0.0125 CRN"));
+    }
+
+    #[test]
+    fn local_node_chooser_keeps_folder_selection_separate_from_launch() {
+        let mut fixture = Fixture::new();
+        fixture
+            .app
+            .as_mut()
+            .unwrap()
+            .open_overlay(Overlay::LocalNode);
+        let _ = fixture.frame(420., false);
+        let rendered = fixture.frame(420., false);
+        let displayed = text(&rendered);
+        assert!(displayed.contains(&"Create node"));
+        assert!(displayed.contains(&"Open local profile"));
+        assert!(!displayed.contains(&"Node identity password"));
     }
 
     #[test]

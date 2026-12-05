@@ -62,6 +62,18 @@ fn check_identity(read: &redb::ReadTransaction, network: Network) -> Result<()> 
 }
 
 impl Store {
+    /// Identify an existing archive without opening it for writing or repairing it.
+    pub fn archive_network(path: &Path) -> Result<Network> {
+        let db = Database::builder().open_read_only(path)?;
+        let read = db.begin_read()?;
+        let meta = read.open_table(META)?;
+        let stored = meta.get(1)?.ok_or("archive-identity")?;
+        [Network::Mainnet, Network::Testnet, Network::Regtest]
+            .into_iter()
+            .find(|network| stored.value() == identity(*network))
+            .ok_or_else(|| "archive-identity".into())
+    }
+
     pub fn create(network: Network, path: &Path) -> Result<Self> {
         let parent = path
             .parent()

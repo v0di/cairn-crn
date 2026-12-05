@@ -4,7 +4,7 @@ use std::{
     net::{IpAddr, Shutdown, SocketAddr, TcpListener, TcpStream},
     sync::{
         Arc, Mutex, MutexGuard, TryLockError,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
     thread::{self, JoinHandle},
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -60,6 +60,16 @@ pub struct Status {
     pub tip: Digest,
 }
 
+/// Local operator information, separate from the network status response.
+pub struct LocalStatus {
+    pub status: Status,
+    pub pending: usize,
+    pub chain_work: String,
+    pub next_block_work: String,
+    pub peer_sessions: usize,
+    pub last_peer_check: Option<u64>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Balance {
     pub status: Status,
@@ -108,6 +118,23 @@ impl Admission {
 pub struct Node {
     state: Mutex<State>,
     proofs: Mutex<Verifier>,
+    peer_sessions: AtomicUsize,
+    last_peer_check: AtomicU64,
+}
+
+struct PeerSession<'a>(&'a AtomicUsize);
+
+impl<'a> PeerSession<'a> {
+    fn new(count: &'a AtomicUsize) -> Self {
+        count.fetch_add(1, Ordering::Relaxed);
+        Self(count)
+    }
+}
+
+impl Drop for PeerSession<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
 }
 
 struct State {
@@ -263,6 +290,8 @@ impl Node {
             .collect();
         Ok(Self {
             proofs: Mutex::new(store.take_verifier()?),
+            peer_sessions: AtomicUsize::new(0),
+            last_peer_check: AtomicU64::new(0),
             state: Mutex::new(State {
                 store,
                 pool: Pool::default(),
@@ -278,6 +307,24 @@ impl Node {
 
     pub fn status(&self) -> Result<Status> {
         Ok(self.lock()?.status())
+    }
+
+    pub(crate) fn local_status(&self) -> Result<LocalStatus> {
+        let state = try_lock(&self.state)?;
+        let chain = state.store.chain();
+        let tip = chain.tip();
+        let target = crate::ledger::target_for(chain.network(), tip.height, tip.time);
+        Ok(LocalStatus {
+            status: state.status(),
+            pending: state.pool.entries.len(),
+            chain_work: chain.chainwork().to_string(),
+            next_block_work: crate::pow::work(&target)?.to_string(),
+            peer_sessions: self.peer_sessions.load(Ordering::Relaxed),
+            last_peer_check: std::num::NonZeroU64::new(
+                self.last_peer_check.load(Ordering::Relaxed),
+            )
+            .map(std::num::NonZeroU64::get),
+        })
     }
 
     pub(crate) fn mining_template(&self, owner: &Digest, extra: u64) -> Result<Block> {
@@ -449,10 +496,16 @@ impl Node {
                 break;
             }
             if let Ok(mut client) = Client::connect(peer, identity, Service::Peer) {
+                let _session = PeerSession::new(&self.peer_sessions);
                 let mut discover_at = std::time::Instant::now();
                 while !stop.load(Ordering::Relaxed) {
                     match self.synchronize(&mut client, stop) {
-                        Ok(_) => delay = 1,
+                        Ok(_) => {
+                            delay = 1;
+                            if let Ok(time) = now() {
+                                self.last_peer_check.fetch_max(time, Ordering::Relaxed);
+                            }
+                        }
                         Err(error)
                             if error
                                 .downcast_ref::<Rejection>()
@@ -556,6 +609,8 @@ impl Node {
                             }) else {
                                 return;
                             };
+                            let _session = (channel.service() == Service::Peer)
+                                .then(|| PeerSession::new(&node.peer_sessions));
                             for _ in 0..MAX_REQUESTS {
                                 if stopping.load(Ordering::Relaxed) {
                                     break;

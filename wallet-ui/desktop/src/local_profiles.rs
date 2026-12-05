@@ -1,0 +1,250 @@
+use super::*;
+use serde::{Deserialize, Serialize};
+
+const FILE: &str = "desktop-nodes.json";
+const MAX_SIZE: u64 = 256 * 1024;
+const MAX_PROFILES: usize = 64;
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct LocalProfile {
+    pub directory: PathBuf,
+    pub name: String,
+    pub network: String,
+    pub bind: SocketAddr,
+    pub advertise: Option<SocketAddr>,
+    pub bootstrap: Vec<String>,
+    pub wallet_ids: Vec<String>,
+    pub open_peers: bool,
+}
+
+impl LocalProfile {
+    pub fn from_launch(launch: &Launch, name: &str) -> RunResult<Self> {
+        Ok(Self {
+            directory: launch.directory.clone(),
+            name: name_label(name)?.to_owned(),
+            network: launch.network.name().into(),
+            bind: launch.bind,
+            advertise: launch.advertise,
+            bootstrap: launch
+                .bootstrap
+                .iter()
+                .copied()
+                .map(node::invitation)
+                .collect(),
+            wallet_ids: launch.wallet_ids.iter().map(hex::encode).collect(),
+            open_peers: launch.open_peers,
+        })
+    }
+
+    pub fn existing(directory: PathBuf) -> RunResult<Self> {
+        let directory = directory.canonicalize()?;
+        let archive = directory.join("chain.redb");
+        if !archive
+            .symlink_metadata()
+            .is_ok_and(|metadata| metadata.is_file())
+        {
+            return Err("node-file-type".into());
+        }
+        let network = cairn::store::Store::archive_network(&archive)?;
+        let name = directory
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(|name| name_label(name).ok())
+            .unwrap_or("Local node")
+            .to_owned();
+        Self::from_launch(
+            &Launch {
+                network,
+                directory,
+                bind: SocketAddr::from(([127, 0, 0, 1], network.port())),
+                advertise: None,
+                bootstrap: Vec::new(),
+                wallet_ids: BTreeSet::new(),
+                open_peers: false,
+            },
+            &name,
+        )
+    }
+
+    pub fn id(&self) -> String {
+        // Paths are compared as native paths before the profile is added.
+        self.directory.to_string_lossy().into_owned()
+    }
+}
+
+fn name_label(name: &str) -> RunResult<&str> {
+    let name = name.trim();
+    if name.is_empty() || name.chars().count() > 48 || name.chars().any(char::is_control) {
+        return Err("local-node-name".into());
+    }
+    Ok(name)
+}
+
+#[derive(Default)]
+pub(super) struct Profiles(Vec<LocalProfile>);
+
+impl Profiles {
+    pub fn load(root: &std::path::Path) -> RunResult<Self> {
+        let file = match File::open(root.join(FILE)) {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(Self::default());
+            }
+            Err(error) => return Err(error.into()),
+        };
+        let mut bytes = Vec::new();
+        file.take(MAX_SIZE + 1).read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > MAX_SIZE {
+            return Err("local-node-catalog-size".into());
+        }
+        let profiles: Vec<LocalProfile> = serde_json::from_slice(&bytes)?;
+        let mut directories = BTreeSet::new();
+        if profiles.len() > MAX_PROFILES
+            || profiles.iter().any(|row| {
+                !row.directory.is_absolute()
+                    || name_label(&row.name).is_err()
+                    || Network::named(&row.network).is_err()
+                    || !directories.insert(&row.directory)
+            })
+        {
+            return Err("local-node-catalog".into());
+        }
+        Ok(Self(profiles))
+    }
+
+    pub fn save(&mut self, root: &std::path::Path, mut profile: LocalProfile) -> RunResult<()> {
+        profile.directory = profile.directory.canonicalize()?;
+        let mut next = self.0.clone();
+        if let Some(current) = next
+            .iter_mut()
+            .find(|row| row.directory == profile.directory)
+        {
+            *current = profile;
+        } else {
+            next.push(profile);
+        }
+        self.commit(root, next)
+    }
+
+    pub fn remove(&mut self, root: &std::path::Path, id: &str) -> RunResult<()> {
+        let mut next = self.0.clone();
+        next.retain(|row| row.id() != id);
+        self.commit(root, next)
+    }
+
+    pub fn find_directory(&self, directory: &std::path::Path) -> Option<&LocalProfile> {
+        self.0.iter().find(|row| row.directory == directory)
+    }
+
+    pub fn find(&self, id: &str) -> RunResult<&LocalProfile> {
+        self.0
+            .iter()
+            .find(|row| row.id() == id)
+            .ok_or_else(|| "local-node-profile".into())
+    }
+
+    pub fn rename(&mut self, root: &std::path::Path, id: &str, name: &str) -> RunResult<()> {
+        let mut next = self.0.clone();
+        let profile = next
+            .iter_mut()
+            .find(|row| row.id() == id)
+            .ok_or("local-node-profile")?;
+        profile.name = name_label(name)?.to_owned();
+        self.commit(root, next)
+    }
+
+    fn commit(&mut self, root: &std::path::Path, next: Vec<LocalProfile>) -> RunResult<()> {
+        if next.len() > MAX_PROFILES || serde_json::to_vec(&next)?.len() as u64 > MAX_SIZE {
+            return Err("local-node-catalog-size".into());
+        }
+        presentation::save_json(root, FILE, &next)?;
+        self.0 = next;
+        Ok(())
+    }
+
+    pub fn rows(&self, nodes: &BTreeMap<Network, RunningNode>, profile: &Value) -> Vec<Value> {
+        self.0.iter().map(|saved| {
+            let network = Network::named(&saved.network).ok();
+            let running = network.and_then(|net| nodes.get(&net))
+                .filter(|node| node.directory() == saved.directory && node.running());
+            let invitation = running.map(RunningNode::invitation);
+            let peer = invitation.as_deref().and_then(|code| node::parse_invitation(code).ok());
+            let chain = running.and_then(|node| node.local_status().ok()).map(|local| json!({
+                "height":local.status.height,"tip":hex::encode(local.status.tip),
+                "connections":local.peer_sessions,"lastPeerCheck":local.last_peer_check,
+                "mempool":local.pending,"nextBlockWork":local.next_block_work,"chainWork":local.chain_work
+            }));
+            json!({
+                "local":true,"id":saved.id(),"name":saved.name,"network":saved.network,
+                "state":if running.is_some(){"running"}else{"stopped"},
+                "active":running.is_some()&&profile["localConnection"]==true&&profile["network"]==saved.network,
+                "endpoint":peer.map(|peer|peer.endpoint.to_string()),
+                "fingerprint":peer.map(|peer|hex::encode(peer.id)),
+                "listen":running.map(|node|node.listen().to_string()),
+                "bytes":saved.directory.join("chain.redb").symlink_metadata().ok().filter(|meta|meta.is_file()).map(|meta|meta.len()),
+                "code":invitation,"chain":chain,"configuration":saved
+            })
+        }).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn existing_profile_is_saved_without_starting_and_removal_preserves_archive() {
+        let root = std::env::temp_dir().join(format!("cairn-profile-test-{}", std::process::id()));
+        let directory = root.join("node");
+        std::fs::create_dir(&root).unwrap();
+        let result = (|| -> RunResult<()> {
+            std::fs::create_dir(&directory)?;
+            let archive = directory.join("chain.redb");
+            drop(cairn::store::Store::create(Network::Regtest, &archive)?);
+            let mut catalog = Profiles::default();
+            let profile = LocalProfile::existing(directory.clone())?;
+            let id = profile.id();
+            assert_eq!(profile.network, "regtest");
+            catalog.save(&root, profile)?;
+            catalog.rename(&root, &id, "Test archive")?;
+            let mut reopened = Profiles::load(&root)?;
+            let rows = reopened.rows(&BTreeMap::new(), &Value::Null);
+            assert_eq!(rows[0]["name"], "Test archive");
+            assert_eq!(rows[0]["state"], "stopped");
+            assert_eq!(rows[0]["active"], false);
+            assert!(rows[0]["chain"].is_null());
+            reopened.remove(&root, &id)?;
+            assert!(Profiles::load(&root)?.0.is_empty());
+            assert_eq!(
+                cairn::store::Store::archive_network(&archive)?,
+                Network::Regtest
+            );
+            assert!(!directory.join("node.idn").exists());
+            Ok(())
+        })();
+        std::fs::remove_dir_all(root).unwrap();
+        result.unwrap();
+    }
+
+    #[test]
+    fn starting_an_existing_profile_cannot_recreate_its_missing_archive() {
+        let directory =
+            std::env::temp_dir().join(format!("cairn-missing-archive-{}", std::process::id()));
+        assert!(!directory.exists());
+        let result = RunningNode::start_existing(
+            Launch {
+                network: Network::Regtest,
+                directory: directory.clone(),
+                bind: "127.0.0.1:0".parse().unwrap(),
+                advertise: None,
+                bootstrap: Vec::new(),
+                wallet_ids: BTreeSet::new(),
+                open_peers: false,
+            },
+            b"Disposable identity password",
+        );
+        assert!(result.is_err());
+        assert!(!directory.exists());
+    }
+}

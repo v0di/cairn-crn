@@ -61,7 +61,8 @@ pub(super) fn launch() -> Option<eframe::Result> {
     Some((|| {
         let invalid = || {
             eframe::Error::AppCreation(
-            "Use --fixture overview|unlock|lock|activity|transaction|send|review|authorize|receive|network|connection|wallets|create|restore|mining|settings light|dark WIDTH HEIGHT OUTPUT.png".into())
+                "Use --fixture SCREEN light|dark WIDTH HEIGHT OUTPUT.png".into(),
+            )
         };
         let [_, view, theme, width, height, output] = args.as_slice() else {
             return Err(invalid());
@@ -77,6 +78,9 @@ pub(super) fn launch() -> Option<eframe::Result> {
             Some("receive") => (Page::Receive, None),
             Some("network") => (Page::Network, None),
             Some("connection") => (Page::Network, Some(Overlay::NodeStatus)),
+            Some("node-details") => (Page::Network, Some(Overlay::SavedNode)),
+            Some("local-picker") => (Page::Network, Some(Overlay::LocalNode)),
+            Some("create-node") => (Page::Network, Some(Overlay::CreateNode)),
             Some("wallets") => (Page::Overview, Some(Overlay::Wallets)),
             Some("create") => (Page::Overview, Some(Overlay::Create)),
             Some("restore") => (Page::Overview, Some(Overlay::Restore)),
@@ -139,6 +143,25 @@ pub(super) fn launch() -> Option<eframe::Result> {
                         {"net":"1000000000","txid":"1".repeat(128),"status":"confirmed","time":1796290000,"confirmations":18}]}});
                 app.contact = Some(Instant::now());
                 app.node = json!({"state":"connected","nodeType":"wallet","chain":{"height":144}});
+                if page == Page::Network {
+                    app.node = json!({"state":"connected","nodeType":"local","chain":{
+                        "height":144,"connections":2,"mempool":1,"nextBlockWork":"4","chainWork":"580",
+                        "tip":"4".repeat(128)},"lastContact":1796414600});
+                    let profile = json!({"id":"local-fixture","name":"Regtest archive","network":"regtest","local":true,
+                        "active":true,"state":"running","chain":app.node["chain"],"listen":"127.0.0.1:39703",
+                        "bytes":524288,"configuration":{"directory":"Example / nodes / regtest"}});
+                    app.local_profiles = vec![
+                        profile.clone(),
+                        json!({"id":"stopped-fixture","name":"Testnet archive",
+                        "network":"testnet","local":true,"state":"stopped","active":false}),
+                    ];
+                    app.profile["nodes"][0]["active"] = json!(false);
+                    if overlay == Some(Overlay::SavedNode) {
+                        app.selected_detail = profile;
+                    }
+                    app.directory = Some("Example / nodes / regtest".into());
+                    app.launch_name = "Regtest archive".into();
+                }
                 if review {
                     app.review = json!({"approval":"fixture-only","address":crypto::address(Network::Regtest,&[2;64]),
                         "amount":"250000000","fee":"4800","total":"250004800","inputs":1});

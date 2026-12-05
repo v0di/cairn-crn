@@ -13,6 +13,16 @@ fn button(ui: &mut Ui, t: Theme, label: &str, glyph: Option<Icon>, primary: bool
     action(ui, t, label, glyph, primary, vec2(0., 36.)).clicked()
 }
 
+fn centered(ui: &mut Ui, max_width: f32, body: impl FnOnce(&mut Ui)) {
+    let width = ui.available_width().min(max_width);
+    ui.vertical_centered(|ui| {
+        ui.allocate_ui_with_layout(vec2(width, 0.), Layout::top_down(Align::Min), |ui| {
+            ui.set_width(width);
+            body(ui);
+        });
+    });
+}
+
 fn field(ui: &mut Ui, t: Theme, title: &str, value: &mut String, hint: &str) {
     let label = ui.label(heading(title, 13., t.ink));
     ui.add_sized(
@@ -35,6 +45,29 @@ fn info(ui: &mut Ui, t: Theme, label: &str, value: &str) {
                 ui.label(value);
             });
         });
+    }
+}
+
+fn chain_facts(ui: &mut Ui, t: Theme, chain: &Value, local: bool) {
+    for (label, key) in [
+        ("Chain height", "height"),
+        ("Peer sessions", "connections"),
+        ("Queued transactions", "mempool"),
+        ("Next block work", "nextBlockWork"),
+        ("Cumulative work", "chainWork"),
+    ] {
+        let value = chain[key]
+            .as_u64()
+            .map(|n| n.to_string())
+            .or_else(|| chain[key].as_str().map(str::to_owned));
+        if let Some(value) = value {
+            info(ui, t, label, &value);
+        } else if local {
+            info(ui, t, label, "—");
+        }
+    }
+    if let Some(time) = chain["lastPeerCheck"].as_u64() {
+        info(ui, t, "Last peer check", &timestamp(&json!({"time":time})));
     }
 }
 
@@ -137,12 +170,21 @@ impl App {
             }
             Page::Network => self.network_screen(ui, t),
             Page::Mining => self.mining_screen(ui, t),
-            Page::Settings => self.settings_screen(ui, t),
-            Page::Send => self.send_screen(ui, t),
-            Page::Receive => {
+            Page::Settings => centered(ui, 710., |ui| self.settings_screen(ui, t)),
+            Page::Send => {
+                let width = if self.authorize_review {
+                    590.
+                } else if self.outcome.is_object() || self.profile["uncertain"].is_string() {
+                    740.
+                } else {
+                    735.
+                };
+                centered(ui, width, |ui| self.send_screen(ui, t));
+            }
+            Page::Receive => centered(ui, 692., |ui| {
                 headline(ui, t, "Receive CRN");
                 self.receive_screen(ui, t);
-            }
+            }),
         }
     }
 
@@ -351,9 +393,9 @@ impl App {
             ui.add_space(6.);
         }
         let search = if recent {
-            String::new()
+            ""
         } else {
-            self.activity_search.trim().to_owned()
+            self.activity_search.trim()
         };
         let rows: Vec<_> = first
             .iter()
@@ -370,7 +412,7 @@ impl App {
                         3 => row["coinbase"] == true,
                         _ => true,
                     };
-                included && row["txid"].as_str().is_some_and(|id| id.contains(&search))
+                included && row["txid"].as_str().is_some_and(|id| id.contains(search))
             })
             .take(if recent { 4 } else { 544 })
             .collect();
@@ -407,7 +449,10 @@ impl App {
                 .mul_add(0.53, 0.)
                 .clamp(165., 470.);
             let scoped = egui::ScrollArea::vertical()
-                .id_salt(("activity-rows", self.activity_filter, search.to_owned()))
+                .id_salt(("activity-rows", self.activity_filter, search))
+                .min_scrolled_height(
+                    height.min(rows.len() as f32 * (row_height + ui.spacing().item_spacing.y)),
+                )
                 .max_height(height)
                 .show_rows(ui, row_height, rows.len(), |ui, visible| {
                     let near_end = visible.end >= rows.len().saturating_sub(3);
@@ -640,21 +685,40 @@ impl App {
 
     fn review_payment(&mut self, ui: &mut Ui, t: Theme) {
         let review = self.review.clone();
-        let title = if self.authorize_review {
-            "Authorize payment"
-        } else {
-            "Review payment"
-        };
+        if self.authorize_review {
+            card(ui, t, 24, |ui| {
+                ui.label(heading("Authorize payment", 24., t.ink));
+                info(
+                    ui,
+                    t,
+                    "Total debit",
+                    &format!("{} CRN", self.money(&review["total"])),
+                );
+                ui.label(
+                    RichText::new(
+                        "Use your wallet password to sign and submit the reviewed transaction.",
+                    )
+                    .color(t.quiet),
+                );
+                let enter = self.credentials(ui, t, "Wallet password", false);
+                if (button(ui, t, "Sign and submit", Some(Icon::Lock), true) || enter)
+                    && !self.password.is_empty()
+                {
+                    self.authenticate(json!({"op":"send","approval":review["approval"]}));
+                }
+                if button(ui, t, "Back to review", None, false) {
+                    self.clear_credentials();
+                    self.authorize_review = false;
+                }
+            });
+            return;
+        }
         ui.label(
-            RichText::new(if self.authorize_review {
-                "Send CRN · Step 3 of 3"
-            } else {
-                "Send CRN · Step 2 of 3"
-            })
-            .color(t.quiet)
-            .size(13.),
+            RichText::new("Send CRN · Step 2 of 3")
+                .color(t.quiet)
+                .size(13.),
         );
-        headline(ui, t, title);
+        headline(ui, t, "Review payment");
         style::split(
             ui,
             self,
@@ -671,15 +735,6 @@ impl App {
                     ui.label(heading("Recipient address", 13., t.quiet));
                     if copy_value(ui, t, string(&review, "address"), "Copy recipient address") {
                         app.notify("Address copied", false);
-                    }
-                    if app.authorize_review {
-                        ui.add_space(8.);
-                        let enter = app.credentials(ui, t, "Wallet password", false);
-                        if (button(ui, t, "Authorize and send", Some(Icon::Send), true) || enter)
-                            && !app.password.is_empty()
-                        {
-                            app.authenticate(json!({"op":"send","approval":review["approval"]}));
-                        }
                     }
                 })
             },
@@ -701,9 +756,7 @@ impl App {
                     if let Some(n) = review["inputs"].as_u64() {
                         info(ui, t, "Inputs", &n.to_string());
                     }
-                    if !app.authorize_review
-                        && button(ui, t, "Continue to authorization", None, true)
-                    {
+                    if button(ui, t, "Continue to authorization", None, true) {
                         app.authorize_review = true;
                         app.focus_password = true;
                     }
@@ -711,12 +764,7 @@ impl App {
             },
         );
         ui.add_space(8.);
-        if self.authorize_review {
-            if button(ui, t, "Back to review", None, false) {
-                self.clear_credentials();
-                self.authorize_review = false;
-            }
-        } else if button(ui, t, "Edit payment", None, false) {
+        if button(ui, t, "Edit payment", None, false) {
             self.review = Value::Null;
             self.request(json!({"op":"cancel"}));
         }
@@ -738,117 +786,187 @@ impl App {
         if wallets.is_empty() {
             ui.label("There are no wallets in this directory.");
         }
-        for row in wallets {
-            let selected = row["active"] == true;
-            style::panel(
-                ui,
-                t,
-                if selected { t.selected } else { t.paper },
-                9,
-                |ui| {
-                    ui.horizontal(|ui| {
-                        let controls_width = 5. * 29. + 4. * ui.spacing().item_spacing.x;
-                        let width =
-                            (ui.available_width() - controls_width - ui.spacing().item_spacing.x)
-                                .max(40.);
-                        ui.allocate_ui_with_layout(
-                            vec2(width, 43.),
-                            Layout::top_down(Align::Min),
-                            |ui| {
-                                ui.set_width(width);
-                                ui.add(
-                                    egui::Label::new(heading(string(&row, "name"), 14., t.ink))
-                                        .truncate(),
-                                );
-                                if let Some(address) = row["address"].as_str() {
-                                    ui.add(
-                                        egui::Label::new(
-                                            RichText::new(address)
-                                                .monospace()
-                                                .size(11.)
-                                                .color(t.quiet),
+        egui::ScrollArea::vertical()
+            .id_salt("saved-wallets")
+            .max_height(390.)
+            .show(ui, |ui| {
+                for row in wallets
+                    .iter()
+                    .filter(|row| row["active"] == true)
+                    .chain(wallets.iter().filter(|row| row["active"] != true))
+                {
+                    let selected = row["active"] == true;
+                    style::panel(
+                        ui,
+                        t,
+                        if selected { t.selected } else { t.paper },
+                        6,
+                        |ui| {
+                            ui.horizontal(|ui| {
+                                let controls_width = 5. * 29. + 4. * ui.spacing().item_spacing.x;
+                                let width = (ui.available_width()
+                                    - controls_width
+                                    - ui.spacing().item_spacing.x)
+                                    .max(40.);
+                                ui.allocate_ui_with_layout(
+                                    vec2(width, 34.),
+                                    Layout::top_down(Align::Min),
+                                    |ui| {
+                                        ui.set_width(width);
+                                        ui.spacing_mut().item_spacing.y = 1.;
+                                        ui.add(
+                                            egui::Label::new(heading(
+                                                string(row, "name"),
+                                                14.,
+                                                t.ink,
+                                            ))
+                                            .truncate(),
                                         )
-                                        .truncate(),
-                                    );
-                                } else {
-                                    ui.label(
-                                        RichText::new("Address available after unlock")
-                                            .color(t.quiet)
-                                            .size(11.),
-                                    );
-                                }
-                            },
-                        );
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            for (glyph, label, dialog, color) in [
-                                (Icon::Trash, "Delete wallet", Some(Overlay::Delete), t.red),
-                                (
-                                    Icon::Backup,
-                                    "Back up wallet",
-                                    Some(Overlay::CopyBackup),
-                                    t.ink,
-                                ),
-                                (Icon::Pencil, "Rename wallet", Some(Overlay::Rename), t.ink),
-                                (Icon::Copy, "Copy address", None, t.quiet),
-                                (
-                                    if selected && self.profile["locked"] == false {
-                                        Icon::LockOpen
-                                    } else {
-                                        Icon::Lock
-                                    },
-                                    "Lock or unlock wallet",
-                                    None,
-                                    t.ink,
-                                ),
-                            ] {
-                                if ui
-                                    .add_enabled_ui(
-                                        !matches!(glyph, Icon::Copy) || row["address"].is_string(),
-                                        |ui| {
-                                            icon_button(ui, t, glyph, label, color, vec2(29., 32.))
-                                        },
-                                    )
-                                    .inner
-                                    .clicked()
-                                {
-                                    if let Some(dialog) = dialog {
-                                        self.open_overlay(dialog);
-                                        self.selected_detail = row.clone();
-                                        self.pending_name = string(&row, "name").to_owned();
-                                        self.backup_path = None;
-                                    } else if matches!(glyph, Icon::Copy) {
+                                        .on_hover_text(string(row, "name"));
                                         if let Some(address) = row["address"].as_str() {
-                                            ui.ctx().copy_text(address.to_owned());
-                                            self.notify("Address copied", false);
-                                        }
-                                    } else if selected {
-                                        self.open_overlay(if self.profile["locked"] == false {
-                                            Overlay::Lock
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(address)
+                                                        .monospace()
+                                                        .size(11.)
+                                                        .color(t.quiet),
+                                                )
+                                                .truncate(),
+                                            )
+                                            .on_hover_text(address);
                                         } else {
-                                            Overlay::Unlock
-                                        });
-                                    } else {
-                                        self.request(json!({"op":"select-wallet","id":row["id"]}));
+                                            ui.label(
+                                                RichText::new("Address available after unlock")
+                                                    .color(t.quiet)
+                                                    .size(11.),
+                                            );
+                                        }
+                                    },
+                                );
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    for (glyph, label, dialog, color) in [
+                                        (
+                                            Icon::Trash,
+                                            "Delete wallet",
+                                            Some(Overlay::Delete),
+                                            t.red,
+                                        ),
+                                        (
+                                            Icon::Backup,
+                                            "Back up wallet",
+                                            Some(Overlay::CopyBackup),
+                                            t.ink,
+                                        ),
+                                        (
+                                            Icon::Pencil,
+                                            "Rename wallet",
+                                            Some(Overlay::Rename),
+                                            t.ink,
+                                        ),
+                                        (Icon::Copy, "Copy address", None, t.quiet),
+                                        (
+                                            if selected && self.profile["locked"] == false {
+                                                Icon::LockOpen
+                                            } else {
+                                                Icon::Lock
+                                            },
+                                            "Lock or unlock wallet",
+                                            None,
+                                            t.ink,
+                                        ),
+                                    ] {
+                                        if ui
+                                            .add_enabled_ui(
+                                                !matches!(glyph, Icon::Copy)
+                                                    || row["address"].is_string(),
+                                                |ui| {
+                                                    icon_button(
+                                                        ui,
+                                                        t,
+                                                        glyph,
+                                                        label,
+                                                        color,
+                                                        vec2(29., 32.),
+                                                    )
+                                                },
+                                            )
+                                            .inner
+                                            .clicked()
+                                        {
+                                            if let Some(dialog) = dialog {
+                                                self.open_overlay(dialog);
+                                                self.selected_detail = row.clone();
+                                                self.pending_name = string(row, "name").to_owned();
+                                                self.backup_path = None;
+                                            } else if matches!(glyph, Icon::Copy) {
+                                                if let Some(address) = row["address"].as_str() {
+                                                    ui.ctx().copy_text(address.to_owned());
+                                                    self.notify("Address copied", false);
+                                                }
+                                            } else if selected {
+                                                self.open_overlay(
+                                                    if self.profile["locked"] == false {
+                                                        Overlay::Lock
+                                                    } else {
+                                                        Overlay::Unlock
+                                                    },
+                                                );
+                                            } else {
+                                                self.request(
+                                                    json!({"op":"select-wallet","id":row["id"]}),
+                                                );
+                                            }
+                                        }
                                     }
-                                }
-                            }
-                        });
-                    });
-                },
-            );
-            ui.add_space(4.);
-        }
-        style::control_row(ui, |ui| {
-            if button(ui, t, "Create wallet", Some(Icon::Plus), true) {
-                self.wallet_name.clear();
-                self.open_overlay(Overlay::Create);
+                                });
+                            });
+                        },
+                    );
+                    ui.add_space(4.);
+                }
+            });
+        ui.horizontal(|ui| {
+            if button(ui, t, "Close", None, false) {
+                self.overlay = None;
+                self.clear_credentials();
             }
-            if button(ui, t, "Restore wallet", Some(Icon::Backup), false) {
-                self.wallet_name.clear();
-                self.backup_path = None;
-                self.open_overlay(Overlay::Restore);
-            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if button(ui, t, "Add wallet", Some(Icon::Plus), true) {
+                    self.open_overlay(Overlay::AddWallet);
+                }
+            });
         });
+    }
+
+    fn add_wallet_dialog(&mut self, ui: &mut Ui, t: Theme) {
+        let width = ui.available_width();
+        if action(
+            ui,
+            t,
+            "Create wallet",
+            Some(Icon::Plus),
+            true,
+            vec2(width, 38.),
+        )
+        .clicked()
+        {
+            self.wallet_name.clear();
+            self.open_overlay(Overlay::Create);
+        }
+        if action(
+            ui,
+            t,
+            "Restore wallet",
+            Some(Icon::Backup),
+            false,
+            vec2(width, 38.),
+        )
+        .clicked()
+        {
+            self.wallet_name.clear();
+            self.backup_path = None;
+            self.open_overlay(Overlay::Restore);
+        }
     }
 
     fn settings_screen(&mut self, ui: &mut Ui, t: Theme) {
@@ -1051,32 +1169,40 @@ impl App {
             Overlay::Unlock => ("Unlock wallet", 392.),
             Overlay::Lock => ("Lock this wallet?", 392.),
             Overlay::Wallets => ("Choose wallet", 420.),
+            Overlay::AddWallet => ("Add wallet", 328.),
             Overlay::Create => ("Create wallet", 420.),
             Overlay::Restore => ("Restore wallet", 420.),
             Overlay::CopyBackup => ("Back up wallet", 420.),
             Overlay::Rename => ("Rename wallet", 420.),
             Overlay::Delete => ("Permanently delete wallet?", 480.),
             Overlay::NodeStatus => ("Connection details", 450.),
-            Overlay::LocalNode => ("Connect to a local node", 520.),
+            Overlay::LocalNode => ("Connect to a local node", 328.),
+            Overlay::CreateNode if self.launch_existing => ("Start saved node", 490.),
+            Overlay::CreateNode => ("Create a node", 490.),
+            Overlay::RenameLocalNode => ("Rename node", 360.),
+            Overlay::RemoveLocalNode => ("Remove saved node?", 386.),
             Overlay::RemoteNode => ("Connect to a wallet endpoint", 520.),
             Overlay::ConnectionDetails => ("Wallet connection details", 460.),
             Overlay::Transaction => ("Transaction details", 490.),
-            Overlay::SavedNode => ("Saved node details", 490.),
+            Overlay::SavedNode => ("Saved node details", 466.),
         };
         let response = style::dialog(ctx, t, title, width, |ui| {
             if dialog == Overlay::Unlock {
                 self.mark(ui, 66.);
                 ui.add_space(6.);
             }
-            ui.label(heading(
-                title,
-                if dialog == Overlay::Unlock { 27. } else { 23. },
-                t.ink,
-            ));
+            if dialog != Overlay::SavedNode {
+                ui.label(heading(
+                    title,
+                    if dialog == Overlay::Unlock { 27. } else { 23. },
+                    t.ink,
+                ));
+            }
             ui.add_space(5.);
             ui.add_enabled_ui(!self.busy, |ui| match dialog {
                 Overlay::Unlock | Overlay::Lock => self.auth_dialog(ui, t, dialog),
                 Overlay::Wallets => self.wallet_rows(ui, t),
+                Overlay::AddWallet => self.add_wallet_dialog(ui, t),
                 Overlay::Create | Overlay::Restore => {
                     self.setup_dialog(ui, t, dialog == Overlay::Restore)
                 }
@@ -1084,7 +1210,11 @@ impl App {
                     self.wallet_action_dialog(ui, t, dialog)
                 }
                 Overlay::NodeStatus => self.node_status_dialog(ui, t),
-                Overlay::LocalNode => self.local_dialog(ui, t),
+                Overlay::LocalNode => self.local_picker(ui, t),
+                Overlay::CreateNode => self.local_dialog(ui, t),
+                Overlay::RenameLocalNode | Overlay::RemoveLocalNode => {
+                    self.local_profile_action(ui, t, dialog)
+                }
                 Overlay::RemoteNode => self.remote_dialog(ui, t),
                 Overlay::ConnectionDetails => self.connection_dialog(ui, t),
                 Overlay::Transaction => self.transaction_dialog(ui, t),
@@ -1094,8 +1224,24 @@ impl App {
                 ui.spinner();
             }
             ui.add_space(4.);
-            ui.add_enabled_ui(!self.busy, |ui| button(ui, t, "Close", None, false))
-                .inner
+            ui.add_enabled_ui(!self.busy && dialog != Overlay::Wallets, |ui| {
+                dialog != Overlay::Wallets
+                    && button(
+                        ui,
+                        t,
+                        if matches!(
+                            dialog,
+                            Overlay::LocalNode | Overlay::AddWallet | Overlay::CreateNode
+                        ) {
+                            "Cancel"
+                        } else {
+                            "Close"
+                        },
+                        None,
+                        false,
+                    )
+            })
+            .inner
         });
         if (response.inner || response.should_close()) && !self.busy && self.overlay == Some(dialog)
         {
@@ -1311,9 +1457,7 @@ impl App {
             if state == "Connected" { t.green } else { t.red },
             14.,
         );
-        if let Some(height) = self.node["chain"]["height"].as_u64() {
-            info(ui, t, "Height", &height.to_string());
-        }
+        self.connection_facts(ui, t);
         if let Some(endpoint) = self.node["endpoint"].as_str() {
             ui.label("Endpoint");
             copy_value(ui, t, endpoint, "Copy endpoint");
@@ -1327,7 +1471,52 @@ impl App {
         }
     }
 
+    fn connection_facts(&self, ui: &mut Ui, t: Theme) {
+        let active = self
+            .local_profiles
+            .iter()
+            .find(|row| row["active"] == true)
+            .or_else(|| {
+                self.profile["nodes"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .find(|row| row["active"] == true)
+            });
+        info(
+            ui,
+            t,
+            "Active node",
+            active
+                .map(|row| string(row, "name"))
+                .unwrap_or("No active node"),
+        );
+        if let Some(row) = active {
+            info(
+                ui,
+                t,
+                "Connection",
+                if row["local"] == true {
+                    "Local node"
+                } else {
+                    "Wallet endpoint"
+                },
+            );
+        }
+        chain_facts(ui, t, &self.node["chain"], false);
+        if let Some(time) = self.node["lastContact"].as_u64() {
+            info(ui, t, "Last contact", &timestamp(&json!({"time":time})));
+        }
+        if let Some(problem) = self.node["problem"].as_str() {
+            ui.add(egui::Label::new(presentation::error_text(problem)).wrap());
+        }
+    }
+
     fn network_screen(&mut self, ui: &mut Ui, t: Theme) {
+        centered(ui, 1020., |ui| self.network_contents(ui, t));
+    }
+
+    fn network_contents(&mut self, ui: &mut Ui, t: Theme) {
         headline(ui, t, "Node connections");
         card(ui, t, 18, |ui| {
             ui.label(heading("Wallet connection", 18., t.ink));
@@ -1338,12 +1527,7 @@ impl App {
             };
             style::signal(ui, t, label, tone, 13.);
             ui.add(egui::Separator::default().spacing(13.));
-            if let Some(endpoint) = self.node["endpoint"].as_str() {
-                copy_value(ui, t, endpoint, "Copy wallet endpoint");
-            }
-            if let Some(height) = self.node["chain"]["height"].as_u64() {
-                info(ui, t, "Height", &height.to_string());
-            }
+            self.connection_facts(ui, t);
             style::control_row(ui, |ui| {
                 ui.label("App network");
                 let mut network = Network::named(&self.network).unwrap_or(Network::Regtest);
@@ -1376,76 +1560,110 @@ impl App {
                     self.open_overlay(Overlay::RemoteNode);
                 }
             });
-            ui.add_space(6.);
-            let mut nodes = self.profile["nodes"]
-                .as_array()
-                .cloned()
-                .unwrap_or_default();
-            let locals = self.local_nodes.as_object();
-            if let Some(locals) = locals {
-                for (network, code) in locals {
-                    let Some(code) = code.as_str() else { continue };
-                    let Ok(peer) = node::parse_invitation(code) else {
-                        continue;
-                    };
-                    let selected = network == &self.network
-                        && self.profile["endpoint"].is_string()
-                        && !nodes.iter().any(|row| row["active"] == true);
-                    nodes.push(json!({"name":"Local node","id":hex::encode(peer.id),
-                        "endpoint":peer.endpoint.to_string(),"network":network,"local":true,"active":selected,"code":code}));
-                }
-            }
-            nodes.sort_by_key(|row| (row["active"] != true, row["local"] != true));
-            if nodes.is_empty() {
-                ui.label("No saved nodes on this network.");
-                return;
-            }
-            style::control_row(ui, |ui| {
-                filter_choice(
-                    ui,
-                    "saved-node-network",
-                    &mut self.node_network_filter,
-                    &["All networks", "Mainnet", "Testnet", "Regtest"],
-                );
-                filter_choice(
-                    ui,
-                    "saved-node-type",
-                    &mut self.node_type_filter,
-                    &["All types", "Local node", "Wallet endpoint"],
-                );
-                filter_choice(
-                    ui,
-                    "saved-node-status",
-                    &mut self.node_status_filter,
-                    &["All statuses", "Running", "Saved"],
-                );
-                if [
-                    self.node_network_filter,
-                    self.node_type_filter,
-                    self.node_status_filter,
-                ] != [0; 3]
-                    && button(ui, t, "Clear filters", None, false)
-                {
-                    self.node_network_filter = 0;
-                    self.node_type_filter = 0;
-                    self.node_status_filter = 0;
-                }
-            });
-            let mut shown = 0;
-            for row in nodes
-                .iter()
-                .filter(|row| self.node_matches(row))
-                .cloned()
-                .collect::<Vec<_>>()
+        });
+        if self.local_profiles_unavailable {
+            style::signal(ui, t, "Couldn’t read saved local profiles.", t.amber, 13.);
+        }
+        let mut nodes = self.profile["nodes"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        nodes.extend(self.local_profiles.iter().cloned());
+        nodes.sort_by_key(|row| (row["active"] != true, row["local"] != true));
+        if nodes.is_empty() {
+            ui.label("No saved nodes yet.");
+            return;
+        }
+        let filters = [
+            self.node_network_filter,
+            self.node_type_filter,
+            self.node_status_filter,
+        ];
+        style::control_row(ui, |ui| {
+            filter_choice(
+                ui,
+                "saved-node-network",
+                &mut self.node_network_filter,
+                &["All networks", "Mainnet", "Testnet", "Regtest"],
+            );
+            filter_choice(
+                ui,
+                "saved-node-type",
+                &mut self.node_type_filter,
+                &["All types", "Local node", "Wallet endpoint"],
+            );
+            filter_choice(
+                ui,
+                "saved-node-status",
+                &mut self.node_status_filter,
+                &["All statuses", "Running", "Stopped", "Saved endpoint"],
+            );
+            if [
+                self.node_network_filter,
+                self.node_type_filter,
+                self.node_status_filter,
+            ] != [0; 3]
+                && button(ui, t, "Clear filters", None, false)
             {
-                self.node_card(ui, t, &row);
-                ui.add_space(5.);
-                shown += 1;
-            }
-            if shown == 0 {
-                ui.label("No nodes match these filters.");
+                self.node_network_filter = 0;
+                self.node_type_filter = 0;
+                self.node_status_filter = 0;
             }
         });
+        if filters
+            != [
+                self.node_network_filter,
+                self.node_type_filter,
+                self.node_status_filter,
+            ]
+        {
+            self.node_page = 0;
+        }
+        const PAGE_SIZE: usize = 12;
+        let pinned = nodes.iter().find(|row| row["active"] == true);
+        let matching: Vec<_> = nodes
+            .iter()
+            .filter(|row| row["active"] != true && self.node_matches(row))
+            .collect();
+        let pages = matching.len().div_ceil(PAGE_SIZE);
+        self.node_page = self.node_page.min(pages.saturating_sub(1));
+        for row in pinned.into_iter().chain(
+            matching
+                .into_iter()
+                .skip(self.node_page * PAGE_SIZE)
+                .take(PAGE_SIZE),
+        ) {
+            self.node_card(ui, t, row);
+            ui.add_space(5.);
+        }
+        if pages == 0 {
+            ui.label(if pinned.is_some() {
+                "No other saved nodes match these filters."
+            } else {
+                "No saved nodes match these filters."
+            });
+        }
+        if pages > 1 {
+            style::control_row(ui, |ui| {
+                if ui
+                    .add_enabled_ui(self.node_page > 0, |ui| {
+                        button(ui, t, "Previous", None, false)
+                    })
+                    .inner
+                {
+                    self.node_page -= 1;
+                }
+                ui.label(format!("Page {} of {pages}", self.node_page + 1));
+                if ui
+                    .add_enabled_ui(self.node_page + 1 < pages, |ui| {
+                        button(ui, t, "Next", None, false)
+                    })
+                    .inner
+                {
+                    self.node_page += 1;
+                }
+            });
+        }
     }
 
     fn node_matches(&self, row: &Value) -> bool {
@@ -1454,13 +1672,19 @@ impl App {
         row["active"] == true
             || (network.is_empty() || row["network"] == network)
                 && (self.node_type_filter == 0 || (self.node_type_filter == 1) == local)
-                && (self.node_status_filter == 0 || (self.node_status_filter == 1) == local)
+                && match self.node_status_filter {
+                    1 => row["state"] == "running",
+                    2 => row["state"] == "stopped",
+                    3 => !local,
+                    _ => true,
+                }
     }
 
     fn node_card(&mut self, ui: &mut Ui, t: Theme, row: &Value) {
         let local = row["local"] == true;
         let selected = row["active"] == true;
         let (state, tint, glyph) = match (local, selected, self.node["state"].as_str()) {
+            (true, _, _) if row["state"] == "stopped" => ("Stopped", t.red, Icon::NetworkOff),
             (true, true, Some("disconnected")) => ("Node unreachable", t.red, Icon::NetworkOff),
             (true, _, _) => ("Running", t.green, Icon::Network),
             (false, true, Some("connected")) => ("Connected", t.green, Icon::Lightning),
@@ -1532,29 +1756,117 @@ impl App {
     }
 
     fn saved_node_dialog(&mut self, ui: &mut Ui, t: Theme) {
-        let row = self.selected_detail.clone();
-        ui.label(heading(string(&row, "name"), 15., t.ink));
+        let row = self
+            .local_profiles
+            .iter()
+            .find(|row| {
+                self.selected_detail["local"] == true && row["id"] == self.selected_detail["id"]
+            })
+            .unwrap_or(&self.selected_detail)
+            .clone();
+        ui.label(heading(string(&row, "name"), 21., t.ink));
+        ui.label(heading(
+            if row["local"] == true {
+                "Local node"
+            } else {
+                "Wallet endpoint"
+            },
+            13.,
+            t.quiet,
+        ));
+        info(ui, t, "Network", network_name(string(&row, "network")));
+        let chain = if row["local"] != true
+            && row["active"] == true
+            && self.node["state"] == "connected"
+            && row["endpoint"] == self.node["endpoint"]
+            && self.node["chain"].is_object()
+        {
+            &self.node["chain"]
+        } else {
+            &row["chain"]
+        };
+        chain_facts(ui, t, chain, row["local"] == true);
+        if let Some(tip) = chain["tip"].as_str() {
+            ui.label(heading("Chain tip", 13., t.ink));
+            copy_value(ui, t, tip, "Copy chain tip");
+        }
         if row["local"] == true {
             let Ok(network) = Network::named(string(&row, "network")) else {
                 return;
             };
-            info(ui, t, "Network", network_name(network.name()));
-            if self.local_nodes[network.name()].is_null() {
-                style::signal(ui, t, "Node stopped", t.red, 13.);
-                return;
+            let running = row["state"] == "running";
+            style::signal(
+                ui,
+                t,
+                if running { "Running" } else { "Stopped" },
+                if running { t.green } else { t.red },
+                13.,
+            );
+            if let Some(bytes) = row["bytes"].as_u64() {
+                info(
+                    ui,
+                    t,
+                    "Database size",
+                    &format!("{} KiB", bytes.div_ceil(1024)),
+                );
             }
-            style::signal(ui, t, "Running", t.green, 13.);
+            if let Some(listen) = row["listen"].as_str() {
+                info(ui, t, "Listening on", listen);
+            }
+            if let Some(endpoint) = row["endpoint"].as_str() {
+                ui.label(heading("Wallet endpoint", 13., t.ink));
+                copy_value(ui, t, endpoint, "Copy wallet endpoint");
+            }
+            if let Some(folder) = row["configuration"]["directory"].as_str() {
+                ui.label(heading("Data folder", 13., t.ink));
+                ui.add(
+                    egui::Label::new(RichText::new(folder).monospace())
+                        .wrap()
+                        .selectable(true),
+                );
+            }
             style::control_row(ui, |ui| {
-                if button(ui, t, "Use this node", Some(Icon::Network), true) {
+                if running
+                    && row["active"] != true
+                    && button(ui, t, "Use this node", Some(Icon::Network), true)
+                {
                     self.submit(Job::UseLocal(network));
                 }
-                if button(ui, t, "Wallet connection details", None, false) {
+                if running && button(ui, t, "Wallet connection details", None, false) {
                     self.open_overlay(Overlay::ConnectionDetails);
-                    self.inspected_connection =
-                        self.local_nodes[network.name()].as_str().map(str::to_owned);
+                    self.inspected_connection = row["code"].as_str().map(str::to_owned);
                 }
-                if button(ui, t, "Stop node", None, false) {
+                if running && button(ui, t, "Stop", None, false) {
                     self.submit(Job::StopNode(network));
+                }
+                if !running
+                    && button(ui, t, "Configure and start", Some(Icon::Network), true)
+                    && let Ok(profile) =
+                        serde_json::from_value::<LocalProfile>(row["configuration"].clone())
+                {
+                    self.launch_network = network;
+                    self.launch_name = profile.name;
+                    self.directory = Some(profile.directory);
+                    self.bind = profile.bind.to_string();
+                    self.advert = profile
+                        .advertise
+                        .map(|value| value.to_string())
+                        .unwrap_or_default();
+                    self.seed = profile.bootstrap.join("\n");
+                    self.allowed = profile.wallet_ids.join(" ");
+                    self.public = profile.open_peers;
+                    self.launch_existing = true;
+                    self.launch_advanced = false;
+                    self.open_overlay(Overlay::CreateNode);
+                }
+                if button(ui, t, "Rename", Some(Icon::Pencil), false) {
+                    self.open_overlay(Overlay::RenameLocalNode);
+                    self.selected_detail = row.clone();
+                    self.pending_name = string(&row, "name").to_owned();
+                }
+                if button(ui, t, "Remove", Some(Icon::Trash), false) {
+                    self.open_overlay(Overlay::RemoveLocalNode);
+                    self.selected_detail = row.clone();
                 }
             });
             return;
@@ -1579,7 +1891,8 @@ impl App {
             if button(ui, t, "Test connection", None, false) {
                 self.request(json!({"op":"test-node","id":row["id"]}));
             }
-            if button(ui, t, "Use this node", Some(Icon::Lightning), true) {
+            if row["active"] != true && button(ui, t, "Use this node", Some(Icon::Lightning), true)
+            {
                 self.request(json!({"op":"use-node","id":row["id"]}));
             }
             if button(ui, t, "Remove saved endpoint", Some(Icon::Trash), false) {
@@ -1588,52 +1901,167 @@ impl App {
         });
     }
 
+    fn local_profile_action(&mut self, ui: &mut Ui, t: Theme, dialog: Overlay) {
+        let id = string(&self.selected_detail, "id").to_owned();
+        if dialog == Overlay::RenameLocalNode {
+            field(ui, t, "Node name", &mut self.pending_name, "Local node");
+            if button(ui, t, "Save name", Some(Icon::Pencil), true) {
+                self.submit(Job::RenameLocal(id, self.pending_name.trim().to_owned()));
+            }
+        } else {
+            ui.label(heading(string(&self.selected_detail, "name"), 16., t.ink));
+            ui.add(egui::Label::new("A running node will shut down before its profile is removed. Its database and identity files stay in the data folder.").wrap());
+            if button(ui, t, "Remove saved profile", Some(Icon::Trash), false) {
+                self.submit(Job::RemoveLocal(id));
+            }
+        }
+    }
+
+    fn local_picker(&mut self, ui: &mut Ui, t: Theme) {
+        let width = ui.available_width();
+        if action(
+            ui,
+            t,
+            "Create node",
+            Some(Icon::Plus),
+            true,
+            vec2(width, 38.),
+        )
+        .clicked()
+        {
+            self.launch_network = Network::named(&self.network).unwrap_or(Network::Regtest);
+            self.launch_name = "Local node".into();
+            self.launch_existing = false;
+            self.launch_advanced = false;
+            self.directory = None;
+            self.bind = format!("127.0.0.1:{}", self.launch_network.port());
+            self.advert.clear();
+            self.allowed.clear();
+            self.seed.clear();
+            self.public = false;
+            self.open_overlay(Overlay::CreateNode);
+        }
+        ui.label(RichText::new("Configure a new node on this computer").color(t.quiet));
+        ui.add_space(8.);
+        if action(
+            ui,
+            t,
+            "Open local profile",
+            Some(Icon::Folder),
+            false,
+            vec2(width, 38.),
+        )
+        .clicked()
+            && let Some(path) = rfd::FileDialog::new().pick_folder()
+        {
+            self.submit(Job::SaveLocal(path));
+        }
+        ui.label(RichText::new("Save an existing node folder for later use").color(t.quiet));
+    }
+
     fn local_dialog(&mut self, ui: &mut Ui, t: Theme) {
         let before = self.launch_network;
-        ui.horizontal(|ui| {
-            ui.label("Node network");
-            choose_network(ui, "new-node-network", &mut self.launch_network);
+        ui.horizontal_wrapped(|ui| {
+            for network in [Network::Mainnet, Network::Testnet, Network::Regtest] {
+                if button(
+                    ui,
+                    t,
+                    network_name(network.name()),
+                    None,
+                    self.launch_network == network,
+                ) && !self.launch_existing
+                {
+                    self.launch_network = network;
+                }
+            }
         });
         if before != self.launch_network {
             self.bind = format!("127.0.0.1:{}", self.launch_network.port());
         }
-        if button(ui, t, "Choose local profile", Some(Icon::Folder), false) {
-            self.directory = rfd::FileDialog::new().pick_folder();
+        field(ui, t, "Node name", &mut self.launch_name, "Local node");
+        if !self.launch_existing
+            && button(ui, t, "Choose data folder", Some(Icon::Folder), false)
+            && let Some(path) = rfd::FileDialog::new().pick_folder()
+        {
+            self.directory = Some(path);
         }
-        if let Some(directory) = &self.directory {
-            ui.add(egui::Label::new(directory.display().to_string()).wrap());
-        }
-        field(ui, t, "Bind address", &mut self.bind, "127.0.0.1:39701");
-        field(
-            ui,
-            t,
-            "Advertised address",
-            &mut self.advert,
-            "Optional reachable IP and port",
+        let directory = self
+            .directory
+            .clone()
+            .unwrap_or_else(|| self.root.join("nodes").join(self.launch_network.name()));
+        ui.add(
+            egui::Label::new(
+                RichText::new(directory.display().to_string())
+                    .small()
+                    .color(t.quiet),
+            )
+            .wrap(),
         );
-        field(
-            ui,
-            t,
-            "Bootstrap peer",
-            &mut self.seed,
-            "Optional connection code",
-        );
-        field(
-            ui,
-            t,
-            "Allow wallet identity",
-            &mut self.allowed,
-            "Optional public wallet connection identity",
+        ui.label(
+            RichText::new("Wallet connection details are available after the node starts.")
+                .color(t.quiet),
         );
         style::toggle(ui, t, &mut self.public, "Accept network peers");
+        if button(
+            ui,
+            t,
+            if self.launch_advanced {
+                "Hide advanced settings"
+            } else {
+                "Advanced settings"
+            },
+            None,
+            false,
+        ) {
+            self.launch_advanced = !self.launch_advanced;
+        }
+        if self.launch_advanced {
+            field(ui, t, "Bind address", &mut self.bind, "127.0.0.1:39701");
+            field(
+                ui,
+                t,
+                "Advertised address",
+                &mut self.advert,
+                "Optional reachable IP and port",
+            );
+            field(
+                ui,
+                t,
+                "Bootstrap peer",
+                &mut self.seed,
+                "Optional connection code",
+            );
+            field(
+                ui,
+                t,
+                "Allow wallet identity",
+                &mut self.allowed,
+                "Optional public wallet connection identity",
+            );
+        }
         let enter = self.credentials(ui, t, "Node identity password", false);
-        if (button(ui, t, "Start node", Some(Icon::Network), true) || enter)
+        if (button(
+            ui,
+            t,
+            if self.launch_existing {
+                "Start node"
+            } else {
+                "Create and start"
+            },
+            Some(Icon::Network),
+            true,
+        ) || enter)
             && !self.password.is_empty()
         {
             match self.launch() {
                 Ok(config) => {
                     let password = self.secret();
-                    self.submit(Job::Start(config, password));
+                    self.submit(Job::Start(
+                        config,
+                        self.launch_name.trim().to_owned(),
+                        self.launch_existing,
+                        password,
+                    ));
                 }
                 Err(error) => self.notify(
                     presentation::error_text(public_error(&error.to_string())),

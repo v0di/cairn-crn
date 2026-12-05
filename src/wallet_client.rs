@@ -104,9 +104,10 @@ impl Workspace {
     }
 
     pub fn detach_local(&mut self) {
-        self.local_peer = None;
-        self.last_contact = None;
-        self.cancel_review();
+        if self.local_peer.take().is_some() {
+            self.last_contact = None;
+            self.cancel_review();
+        }
     }
 
     pub fn export_backup(&self, id: &str, destination: &Path, password: &[u8]) -> RunResult<()> {
@@ -423,7 +424,7 @@ impl Workspace {
             None
         };
         Ok(
-            json!({"network":self.network.name(),"hasWallet":current.is_some(),"locked":self.selected.is_none(),"name":current.map(|row| &row["name"]),"walletId":current.map(|row| &row["id"]),"wallets":wallets,"address":address,"endpoint":endpoint,"nodes":nodes,"savedCatalog":nodes,"walletDirectory":directory,"walletDirectoryIssue":issue,"lastContact":self.last_contact,"uncertain":pending,"connectionIdentity":self.identity_public()}),
+            json!({"network":self.network.name(),"hasWallet":current.is_some(),"locked":self.selected.is_none(),"name":current.map(|row| &row["name"]),"walletId":current.map(|row| &row["id"]),"wallets":wallets,"address":address,"endpoint":endpoint,"nodes":nodes,"savedCatalog":nodes,"walletDirectory":directory,"walletDirectoryIssue":issue,"lastContact":self.last_contact,"uncertain":pending,"connectionIdentity":self.identity_public(),"localConnection":self.local_peer.is_some()}),
         )
     }
 

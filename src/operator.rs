@@ -39,10 +39,20 @@ pub struct RunningNode {
     done: Arc<AtomicBool>,
     join: Option<JoinHandle<RunResult<()>>>,
     miner: Option<Mining>,
+    directory: PathBuf,
+    listen: SocketAddr,
 }
 
 impl RunningNode {
     pub fn start(config: Launch, password: &[u8]) -> RunResult<Self> {
+        Self::launch(config, password, true)
+    }
+
+    pub fn start_existing(config: Launch, password: &[u8]) -> RunResult<Self> {
+        Self::launch(config, password, false)
+    }
+
+    fn launch(config: Launch, password: &[u8], create_archive: bool) -> RunResult<Self> {
         if config.bootstrap.len() > 16 || config.wallet_ids.len() > 256 {
             return Err("node-admission-limit".into());
         }
@@ -53,7 +63,12 @@ impl RunningNode {
         {
             return Err("node-network".into());
         }
-        fs::create_dir_all(&config.directory)?;
+        let database = config.directory.join("chain.redb");
+        if create_archive {
+            fs::create_dir_all(&config.directory)?;
+        } else if !fs::symlink_metadata(&database).is_ok_and(|entry| entry.is_file()) {
+            return Err("node-file-type".into());
+        }
         let listener = TcpListener::bind(config.bind)?;
         let actual = listener.local_addr()?;
         let advertise = config.advertise.unwrap_or(actual);
@@ -84,11 +99,10 @@ impl RunningNode {
             return Err("desktop-node-bind-use-loopback-or-wildcard".into());
         };
         let client_peer = Peer { endpoint, ..peer };
-        let database = config.directory.join("chain.redb");
         let store = match fs::symlink_metadata(&database) {
             Ok(entry) if entry.is_file() => Store::open(config.network, &database, now())?,
             Ok(_) => return Err("node-file-type".into()),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            Err(error) if create_archive && error.kind() == std::io::ErrorKind::NotFound => {
                 Store::create(config.network, &database)?
             }
             Err(error) => return Err(error.into()),
@@ -103,6 +117,7 @@ impl RunningNode {
             peers: config.bootstrap.iter().map(|peer| peer.id).collect(),
         });
         let identity = Arc::new(identity);
+        let directory = config.directory;
         let done = Arc::new(AtomicBool::new(false));
         let task_flag = Arc::clone(&done);
         let service = Arc::clone(&node);
@@ -130,6 +145,8 @@ impl RunningNode {
             done,
             join: Some(join),
             miner: None,
+            directory,
+            listen: actual,
         })
     }
 
@@ -141,6 +158,18 @@ impl RunningNode {
     }
     pub fn status(&self) -> RunResult<Status> {
         self.node.status()
+    }
+
+    pub fn directory(&self) -> &std::path::Path {
+        &self.directory
+    }
+
+    pub fn listen(&self) -> SocketAddr {
+        self.listen
+    }
+
+    pub fn local_status(&self) -> RunResult<node::LocalStatus> {
+        self.node.local_status()
     }
     pub fn attach(&self, workspace: &mut crate::wallet_client::Workspace) -> RunResult<()> {
         workspace.local_connection(self.client_peer, Arc::clone(&self.client_key))
