@@ -1,4 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="wallet_unlock_verifying">Verifying…</string>
+    <string name="payment_result_unknown">Submission status unknown</string>
+    <string name="payment_result_confirmed">Transaction confirmed</string>
+    <string name="payment_result_replaced">Transaction replaced</string>
+    <string name="payment_result_pending">Awaiting confirmation</string>
+    <string name="payment_result_missing">The current node has no record of this transaction yet.</string>
+    <plurals name="payment_result_confirmations">
+        <item quantity="one">%1$d confirmation</item>
+        <item quantity="other">%1$d confirmations</item>
+    </plurals>
 </resources>

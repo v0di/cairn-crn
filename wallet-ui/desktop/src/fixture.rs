@@ -61,7 +61,7 @@ pub(super) fn launch() -> Option<eframe::Result> {
     Some((|| {
         let invalid = || {
             eframe::Error::AppCreation(
-            "Use --fixture overview|unlock|activity|send|network|wallets|mining light|dark WIDTH HEIGHT OUTPUT.png".into())
+            "Use --fixture overview|unlock|lock|activity|transaction|send|review|authorize|receive|network|connection|wallets|create|restore|mining|settings light|dark WIDTH HEIGHT OUTPUT.png".into())
         };
         let [_, view, theme, width, height, output] = args.as_slice() else {
             return Err(invalid());
@@ -69,11 +69,19 @@ pub(super) fn launch() -> Option<eframe::Result> {
         let (page, overlay) = match view.to_str() {
             Some("overview") => (Page::Overview, None),
             Some("unlock") => (Page::Overview, Some(Overlay::Unlock)),
+            Some("lock") => (Page::Overview, Some(Overlay::Lock)),
             Some("activity") => (Page::Activity, None),
+            Some("transaction") => (Page::Activity, Some(Overlay::Transaction)),
             Some("send") => (Page::Send, None),
+            Some("review" | "authorize") => (Page::Send, None),
+            Some("receive") => (Page::Receive, None),
             Some("network") => (Page::Network, None),
+            Some("connection") => (Page::Network, Some(Overlay::NodeStatus)),
             Some("wallets") => (Page::Overview, Some(Overlay::Wallets)),
+            Some("create") => (Page::Overview, Some(Overlay::Create)),
+            Some("restore") => (Page::Overview, Some(Overlay::Restore)),
             Some("mining") => (Page::Mining, None),
+            Some("settings") => (Page::Settings, None),
             _ => return Err(invalid()),
         };
         let dark = match theme.to_str() {
@@ -81,6 +89,8 @@ pub(super) fn launch() -> Option<eframe::Result> {
             Some("dark") => true,
             _ => return Err(invalid()),
         };
+        let review = matches!(view.to_str(), Some("review" | "authorize"));
+        let authorize = view == "authorize";
         let size = |value: &std::ffi::OsStr| {
             value
                 .to_str()?
@@ -129,10 +139,19 @@ pub(super) fn launch() -> Option<eframe::Result> {
                         {"net":"1000000000","txid":"1".repeat(128),"status":"confirmed","time":1796290000,"confirmations":18}]}});
                 app.contact = Some(Instant::now());
                 app.node = json!({"state":"connected","nodeType":"wallet","chain":{"height":144}});
+                if review {
+                    app.review = json!({"approval":"fixture-only","address":crypto::address(Network::Regtest,&[2;64]),
+                        "amount":"250000000","fee":"4800","total":"250004800","inputs":1});
+                    app.authorize_review = authorize;
+                }
                 if let Some(overlay) = overlay {
-                    app.profile["locked"] = json!(true);
-                    app.profile["address"] = Value::Null;
-                    app.clear_private();
+                    if overlay == Overlay::Unlock {
+                        app.profile["locked"] = json!(true);
+                        app.profile["address"] = Value::Null;
+                        app.clear_private();
+                    } else if overlay == Overlay::Transaction {
+                        app.selected_detail = app.wallet["history"]["entries"][2].clone();
+                    }
                     app.open_overlay(overlay);
                 }
                 Ok(Box::new(Capture {

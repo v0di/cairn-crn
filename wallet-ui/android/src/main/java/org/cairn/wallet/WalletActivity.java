@@ -100,6 +100,8 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
     private List<WalletPane.Entry> parsedActivity=List.of();
     private boolean pagedHistory,loadingOlder,olderFailed;
     private long nextStatus;
+    private long retryStatusAfter;
+    private int consecutiveStatusFailures;
     private final Runnable activitySearchJob=this::applyActivitySearch;
     private String appliedQuery="";
 
@@ -152,7 +154,12 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
     }
 
     private final Runnable refreshTimer=new Runnable(){
-        @Override public void run(){if(!foreground)return;if(screen==RESULT)refreshPayment();else requestStatus(false);cycle.postDelayed(this,7000);}
+        @Override public void run(){
+            if(!foreground)return;
+            if(screen==RESULT)refreshPayment();else requestStatus(false);
+            boolean active=screen==RESULT||screen==HOME||screen==NETWORK||screen==ACTIVITY;
+            cycle.postDelayed(this,active?7000:20000);
+        }
     };
 
     @Override protected void onStop(){
@@ -344,6 +351,7 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
     void requestStatus(boolean reconnect){
         if(busy||requestingRefresh||loadingOlder||loadingProfile||storageFailed||!foreground)return;
         if(!reconnect&&profile.isNull("endpoint"))return;
+        if(!reconnect&&android.os.SystemClock.elapsedRealtime()<retryStatusAfter)return;
         if(needsLocalNetworkPermission()&&localEndpoint(profile.optString("endpoint"))){
             if(reconnect)allowLocalNetwork(()->requestStatus(true));
             else if(!node.optString("problem").equals("android-local-permission")){
@@ -373,6 +381,7 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
                             put(status,"lastContact",node.optLong("lastContact"));
                     }
                     String oldState=node.optString("state");
+                    recordStatusAttempt(status.optString("state").equals("connected"));
                     String state=reportedNodeState(oldState,status.optString("state"),status.optString("problem"),reconnect);
                     put(status,"state",state);
                     node=status;
@@ -391,6 +400,7 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
                 requestingRefresh=false;
                 if(!foreground)return;
                 walletRevision=null;
+                recordStatusAttempt(false);
                 put(node,"state","disconnected");
                 refreshVisibleStatus(false);
             });}
@@ -407,6 +417,19 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
         var history=view.optJSONObject("history");
         return history==null||history.optBoolean("pendingSupported",true);
     }
+
+    private void recordStatusAttempt(boolean connected){
+        if(connected){
+            consecutiveStatusFailures=0;
+            retryStatusAfter=0;
+        }else{
+            retryStatusAfter=android.os.SystemClock.elapsedRealtime()
+                +retryDelayMillis(consecutiveStatusFailures);
+            consecutiveStatusFailures=Math.min(consecutiveStatusFailures+1,3);
+        }
+    }
+
+    static long retryDelayMillis(int failures){return 7000L<<Math.min(3,Math.max(0,failures));}
 
     private void applyActivityRefresh(JSONObject data){
         var latest=data.optJSONObject("history");
@@ -474,6 +497,7 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
     }
 
     private void wipePrivate(){
+        controls.clearReceivingCode();
         historyMode=0;
         appliedQuery="";cycle.removeCallbacks(activitySearchJob);
 
@@ -486,6 +510,7 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
         activityScroll=new WalletPane.ActivityPosition(0,0);
         parsedHistory=null;parsedActivity=List.of();
         pagedHistory=false;loadingOlder=false;olderFailed=false;nextStatus=0;walletRevision=null;
+        retryStatusAfter=0;consecutiveStatusFailures=0;
         clearSetup();clearFeedback();refreshed=false;showingSnapshot=false;requestingRefresh=false;
     }
 
@@ -1279,7 +1304,7 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
             JSONObject status=next;
             runOnUiThread(()->{
                 checkingPayment=false;
-                if(stale(scope)||screen!=RESULT||!id.equals(outcome.optString("txid"))||status==null)return;
+                if(stale(scope)||!foreground||screen!=RESULT||!id.equals(outcome.optString("txid"))||status==null)return;
                 String state=status.optString("state");
                 long count=status.optLong("confirmations",0);
                 if(state.equals(outcome.optString("state"))&&count==outcome.optLong("confirmations",0))return;
@@ -1287,7 +1312,7 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
                 if(state.equals("mempool")||state.startsWith("confirmed")||state.equals("replaced")){
                     put(outcome,"uncertain",false);profile.remove("uncertain");
                 }
-                render();
+                controls.updatePaymentResult();
             });
         });
     }

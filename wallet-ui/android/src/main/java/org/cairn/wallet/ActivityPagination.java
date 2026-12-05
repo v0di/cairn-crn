@@ -1,5 +1,7 @@
 package org.cairn.wallet;
 
+import java.util.List;
+
 final class ActivityPagination {
     private ActivityPagination() {}
 
@@ -15,5 +17,11 @@ final class ActivityPagination {
 
     static boolean advances(String tip,String cursor,String pageTip,String pageCursor){
         return !tip.isEmpty()&&tip.equals(pageTip)&&!cursor.equals(pageCursor);
+    }
+
+    static int findTransaction(List<WalletPane.Entry> rows,String txid){
+        if(txid.isEmpty())return -1;
+        for(int index=0;index<rows.size();index++)if(txid.equals(rows.get(index).txid()))return index;
+        return -1;
     }
 }

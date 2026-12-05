@@ -59,7 +59,7 @@ final class WalletPane {
     private final Input input;
     private final boolean hidden;
     private final int widthCap;
-    private LinearLayout root, content;
+    private LinearLayout root, content, navigation;
     private ScrollView scroll;
     private ListView activityList;
     private ActivityRows activityRows;
@@ -67,7 +67,9 @@ final class WalletPane {
     private boolean queuedOlder;
     private TextView activityHint;
     private View pendingHistoryHint;
-    record ActivityPosition(int first,int top) {}
+    record ActivityPosition(int first,int top,String txid) {
+        ActivityPosition(int first,int top){this(first,top,"");}
+    }
     private FrameLayout viewport;
     private View notice;
     private final boolean busy;
@@ -99,6 +101,7 @@ final class WalletPane {
             int device=activity.getResources().getDisplayMetrics().widthPixels;
             int extra=widthCap>0?Math.max(0,(device-ui.dp(widthCap))/2):0;
             view.setPadding(bars.left+extra,bars.top,bars.right+extra,Math.max(bars.bottom,ime.bottom));
+            setVisible(navigation,!insets.isVisible(WindowInsetsCompat.Type.ime()));
             return insets;
         });
         header();
@@ -393,7 +396,8 @@ final class WalletPane {
     }
 
     private void tabs(Screen selected){
-        ui.rule(root,0);
+        navigation=ui.column();
+        ui.rule(navigation,0);
         var bar=ui.row();bar.setPadding(ui.dp(7),ui.dp(5),ui.dp(7),ui.dp(5));bar.setBackgroundColor(ui.p.paper());
         record Item(Screen screen,String label,Ink.Glyph icon){}
         for(var item:List.of(new Item(Screen.HOME,"Home",GRID),new Item(Screen.ACTIVITY,"Activity",LIST),new Item(Screen.WALLETS,"Wallets",WALLET),new Item(Screen.NETWORK,"Network",NETWORK),new Item(Screen.SETTINGS,"Settings",GEAR))){
@@ -406,7 +410,8 @@ final class WalletPane {
             var slot=new LinearLayout.LayoutParams(0,-2,1);slot.setMarginStart(ui.dp(2));slot.setMarginEnd(ui.dp(2));
             bar.addView(tab,slot);
         }
-        ui.add(root,bar,0);
+        ui.add(navigation,bar,0);
+        ui.add(root,navigation,0);
     }
 
     private void home(){
@@ -601,11 +606,18 @@ final class WalletPane {
 
     ActivityPosition activityPosition(){
         if(activityList==null||activityList.getChildCount()==0)return new ActivityPosition(0,0);
-        return new ActivityPosition(activityList.getFirstVisiblePosition(),activityList.getChildAt(0).getTop());
+        int first=activityList.getFirstVisiblePosition();
+        Object row=activityList.getItemAtPosition(first);
+        String txid=row instanceof Entry entry?entry.txid():"";
+        return new ActivityPosition(first,activityList.getChildAt(0).getTop(),txid);
     }
 
     void restoreActivity(ActivityPosition position){
-        if(activityList!=null)activityList.setSelectionFromTop(position.first(),position.top());
+        if(activityList==null)return;
+        int anchor=ActivityPagination.findTransaction(activityRows.entries,position.txid());
+        int first=anchor<0?Math.min(position.first(),activityList.getCount()-1)
+            :anchor+activityList.getHeaderViewsCount();
+        activityList.setSelectionFromTop(first,position.top());
     }
 
     void updateHistory(List<Entry> entries){
@@ -624,7 +636,7 @@ final class WalletPane {
             activityRows.notifyDataSetChanged();
             // The filter field belongs to the list header. Repositioning while
             // it has focus can dismiss the keyboard and discard the cursor.
-            if(preservePosition)restoreActivity(position);
+            if(preservePosition&&position.first()>0)restoreActivity(position);
             else if(position.first()>0)restoreActivity(new ActivityPosition(0,0));
         }
         historyFooter();

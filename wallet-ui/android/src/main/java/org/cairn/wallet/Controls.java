@@ -12,6 +12,7 @@ import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.TextView;
 import androidx.camera.view.PreviewView;
 import java.util.HashSet;
 import java.util.HashMap;
@@ -27,6 +28,10 @@ final class Controls {
     private final Set<String> expandedNodes=new HashSet<>();
     private final HashMap<String,String> testedNodes=new HashMap<>();
     private LinearLayout selectedNodeCard;
+    private TextView resultTitle,resultDetails;
+    private View retryResult;
+    private String receiveQrAddress="";
+    private Bitmap receiveQrImage;
     private int networkFilter,typeFilter,statusFilter;
     private static final List<String> NODE_NETWORKS=List.of("All networks","Mainnet","Testnet","Regtest");
     private static final List<String> NODE_TYPES=List.of("All types","Wallet endpoints");
@@ -35,6 +40,7 @@ final class Controls {
 
     void mount(WalletPane.Screen page,WalletPane pane,LinearLayout body){
         Ink ui=pane.ui;
+        resultTitle=null;resultDetails=null;retryResult=null;
         switch(page){
             case HOME->emptyHome(ui,body);
             case SETUP->setup(ui,pane,body);
@@ -356,16 +362,37 @@ final class Controls {
     }
 
     private void result(Ink ui,LinearLayout body){
-        boolean uncertain=owner.outcome.optBoolean("uncertain");
-        String state=owner.outcome.optString("state");
-        var panel=box(ui,body,uncertain?"Submission status unknown":state.startsWith("confirmed")?"Transaction confirmed":state.equals("replaced")?"Transaction replaced":"Awaiting confirmation");
+        var panel=ui.card(12);
+        resultTitle=ui.label("",17,ui.p.text(),true);
+        resultTitle.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        ui.add(panel,resultTitle,0);
+        ui.add(body,panel,8);
         description(ui,panel,"Transaction ID");
         String id=owner.outcome.optString("txid");ui.add(panel,ui.identifier(id),6);
-        if(state.equals("unknown"))description(ui,panel,"The current node has no record of this transaction yet.");
-        long confirmations=owner.outcome.optLong("confirmations");
-        if(confirmations>0)description(ui,panel,confirmations==1?"1 confirmation":confirmations+" confirmations");
+        resultDetails=ui.label("",13,ui.p.quiet(),false);
+        ui.add(panel,resultDetails,8);
         button(ui,panel,"Copy ID",COPY,false,()->owner.copy(id,"Transaction ID copied"));
-        if(uncertain&&state.equals("unknown"))button(ui,panel,"Retry same transaction",SEND,false,()->owner.paymentStatus(true));
+        retryResult=ui.button("Retry same transaction",SEND,false,()->owner.paymentStatus(true));
+        ui.add(panel,retryResult,8);
+        updatePaymentResult();
+    }
+
+    void updatePaymentResult(){
+        if(resultTitle==null||resultDetails==null||retryResult==null)return;
+        boolean uncertain=owner.outcome.optBoolean("uncertain");
+        String state=owner.outcome.optString("state");
+        int title=uncertain?R.string.payment_result_unknown:state.startsWith("confirmed")
+            ?R.string.payment_result_confirmed:state.equals("replaced")
+            ?R.string.payment_result_replaced:R.string.payment_result_pending;
+        String label=owner.getString(title);
+        if(!label.contentEquals(resultTitle.getText()))resultTitle.setText(label);
+        long confirmations=owner.outcome.optLong("confirmations");
+        String detail=state.equals("unknown")?owner.getString(R.string.payment_result_missing)
+            :confirmations>0?owner.getResources().getQuantityString(R.plurals.payment_result_confirmations,
+                (int)Math.min(confirmations,Integer.MAX_VALUE),confirmations):"";
+        if(!detail.contentEquals(resultDetails.getText()))resultDetails.setText(detail);
+        resultDetails.setVisibility(detail.isEmpty()?View.GONE:View.VISIBLE);
+        retryResult.setVisibility(uncertain&&state.equals("unknown")?View.VISIBLE:View.GONE);
     }
 
     private void receive(Ink ui,LinearLayout body){
@@ -374,10 +401,14 @@ final class Controls {
         String address=owner.profile.optString("address");
         if(address.isEmpty()){description(ui,panel,"Unlock your wallet to view its receiving address.");return;}
         try{
-            var code=new com.google.zxing.qrcode.QRCodeWriter().encode(address,com.google.zxing.BarcodeFormat.QR_CODE,432,432);
-            int side=code.getWidth();int[] dots=new int[side*side];
-            for(int y=0;y<side;y++)for(int x=0;x<side;x++)dots[y*side+x]=code.get(x,y)?Color.BLACK:Color.WHITE;
-            var qr=new ImageView(owner);qr.setImageBitmap(Bitmap.createBitmap(dots,side,side,Bitmap.Config.ARGB_8888));
+            if(!address.equals(receiveQrAddress)||receiveQrImage==null){
+                var code=new com.google.zxing.qrcode.QRCodeWriter().encode(address,com.google.zxing.BarcodeFormat.QR_CODE,432,432);
+                int side=code.getWidth();int[] dots=new int[side*side];
+                for(int y=0;y<side;y++)for(int x=0;x<side;x++)dots[y*side+x]=code.get(x,y)?Color.BLACK:Color.WHITE;
+                receiveQrImage=Bitmap.createBitmap(dots,side,side,Bitmap.Config.ARGB_8888);
+                receiveQrAddress=address;
+            }
+            var qr=new ImageView(owner);qr.setImageBitmap(receiveQrImage);
             qr.setContentDescription("Receiving address QR code");qr.setScaleType(ImageView.ScaleType.FIT_CENTER);
             var size=new LinearLayout.LayoutParams(-1,ui.dp(246));size.topMargin=ui.dp(14);qr.setLayoutParams(size);panel.addView(qr);
         }catch(com.google.zxing.WriterException error){description(ui,panel,"QR code could not be generated.");}
@@ -386,6 +417,11 @@ final class Controls {
         addressRow.addView(ui.iconButton(COPY,"Copy receiving address",()->owner.copy(address,"Address copied")));
         ui.add(panel,addressRow,11);
         button(ui,panel,"Share address",null,false,()->owner.share(address));
+    }
+
+    void clearReceivingCode(){
+        receiveQrAddress="";
+        receiveQrImage=null;
     }
 
     private void scan(Ink ui,LinearLayout body,boolean nodeCode){

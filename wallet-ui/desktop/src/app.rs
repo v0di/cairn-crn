@@ -265,6 +265,7 @@ struct App {
     backup_path: Option<PathBuf>,
     wallet_directory_network: Network,
     allocation: Option<egui::TextureHandle>,
+    qr_cache: Option<(String, egui::TextureHandle)>,
     preferences: Preferences,
     fee_choice: usize,
     fees: Value,
@@ -340,6 +341,7 @@ impl App {
             backup_path: None,
             wallet_directory_network: network,
             allocation: mark,
+            qr_cache: None,
             preferences,
             fee_choice: 1,
             fees: Value::Null,
@@ -435,9 +437,11 @@ impl App {
                         self.local = value["local"].as_str().map(str::to_owned);
                         self.local_nodes = value["localNodes"].clone();
                         let history = &value["wallet"]["history"];
-                        if history["tip"].as_str() != self.activity_tip.as_deref() {
+                        if let Some(tip) = history["tip"].as_str()
+                            && Some(tip) != self.activity_tip.as_deref()
+                        {
                             self.clear_activity();
-                            self.activity_tip = history["tip"].as_str().map(str::to_owned);
+                            self.activity_tip = Some(tip.to_owned());
                             self.history_cursor = history["cursor"].as_str().map(str::to_owned);
                         }
                     }
@@ -603,6 +607,7 @@ impl App {
 
     fn clear_private(&mut self) {
         self.clear_activity();
+        self.qr_cache = None;
         self.clear_credentials();
         self.wallet_revision = None;
         self.contact = None;
@@ -684,11 +689,23 @@ impl eframe::App for App {
         {
             self.lock_now();
         }
-        if !self.busy && self.last_refresh.elapsed() > Duration::from_secs(3) {
+        if !self.busy && self.last_refresh.elapsed() >= Duration::from_secs(3) {
             self.last_refresh = Instant::now();
             self.submit(Job::Refresh(self.wallet_revision.clone()));
         }
-        context.request_repaint_after(Duration::from_millis(250));
+        let next_refresh = if self.busy || self.refreshing {
+            Duration::from_secs(3)
+        } else {
+            Duration::from_secs(3).saturating_sub(self.last_refresh.elapsed())
+        };
+        let next_frame = if !self.busy && self.profile["locked"] == false {
+            let idle = Duration::from_secs(self.preferences.idle_minutes * 60)
+                .saturating_sub(self.last_action.elapsed());
+            next_refresh.min(idle)
+        } else {
+            next_refresh
+        };
+        context.request_repaint_after(next_frame);
         let dark = match self.theme {
             1 => false,
             2 => true,
@@ -726,30 +743,35 @@ fn amount_label(value: &Value) -> String {
     let sign = if raw < 0 { "−" } else { "" };
     format!("{sign}{grouped}.{}", &fraction[..precision])
 }
-fn qr(ui: &mut egui::Ui, data: &str) {
-    let Ok(code) = qrcode::QrCode::new(data.as_bytes()) else {
-        return;
-    };
-    let width = code.width();
-    let side = (ui.available_width().min(230.0) / (width + 8) as f32)
-        .floor()
-        .max(1.0);
-    let (rect, _) = ui.allocate_exact_size(
-        egui::Vec2::splat(side * (width + 8) as f32),
-        egui::Sense::hover(),
-    );
-    ui.painter().rect_filled(rect, 0.0, Color32::WHITE);
-    for y in 0..width {
-        for x in 0..width {
-            if code[(x, y)] == qrcode::Color::Dark {
-                let start = rect.min + egui::vec2((x + 4) as f32 * side, (y + 4) as f32 * side);
-                ui.painter().rect_filled(
-                    egui::Rect::from_min_size(start, egui::Vec2::splat(side)),
-                    0.0,
-                    Color32::BLACK,
-                );
+fn qr(ui: &mut egui::Ui, data: &str, cache: &mut Option<(String, egui::TextureHandle)>) {
+    if cache.as_ref().is_none_or(|(payload, _)| payload != data) {
+        let Ok(code) = qrcode::QrCode::new(data.as_bytes()) else {
+            *cache = None;
+            return;
+        };
+        let width = code.width();
+        let pitch = width + 8;
+        let mut pixels = vec![255; pitch * pitch];
+        for y in 0..width {
+            for x in 0..width {
+                if code[(x, y)] == qrcode::Color::Dark {
+                    pixels[(y + 4) * pitch + x + 4] = 0;
+                }
             }
         }
+        let texture = ui.ctx().load_texture(
+            "cairn-qr",
+            egui::ColorImage::from_gray([pitch, pitch], &pixels),
+            egui::TextureOptions::NEAREST,
+        );
+        *cache = Some((data.to_owned(), texture));
+    }
+    if let Some((_, texture)) = cache {
+        let pitch = texture.size()[0] as f32;
+        let pixels_per_point = ui.ctx().pixels_per_point();
+        let available = ui.available_width().min(230.) * pixels_per_point;
+        let span = (available / pitch).floor().max(1.) * pitch / pixels_per_point;
+        ui.add(egui::Image::new((texture.id(), egui::Vec2::splat(span))).alt_text("QR code"));
     }
 }
 
@@ -863,7 +885,7 @@ mod tests {
 
         fn frame(&mut self, width: f32, dark: bool) -> egui::FullOutput {
             let app = self.app.as_mut().unwrap();
-            self.ctx.run_ui(
+            let mut frame = self.ctx.run_ui(
                 egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(
                         egui::Pos2::ZERO,
@@ -872,7 +894,10 @@ mod tests {
                     ..Default::default()
                 },
                 |ui| app.shell(ui, Theme::new(dark)),
-            )
+            );
+            // This fixture inspects layout shapes and does not initialize a renderer.
+            frame.textures_delta.clear();
+            frame
         }
     }
     impl Drop for Fixture {
@@ -945,6 +970,56 @@ mod tests {
                 .iter()
                 .all(|label| !label.contains("0.92713") && !label.contains("private-"))
         );
+    }
+
+    #[test]
+    fn conditional_refresh_preserves_loaded_history_and_cursor() {
+        let mut fixture = Fixture::new();
+        let app = fixture.app.as_mut().unwrap();
+        app.send.take();
+        app.receive.take();
+        app.worker.take().unwrap().join().unwrap();
+        let (replies, receiver) = std::sync::mpsc::channel();
+        app.receive = Some(receiver);
+        app.activity = vec![json!({"txid":"older-tx"})];
+        app.activity_tip = Some("same-tip".into());
+        app.history_cursor = Some("older-page".into());
+        replies
+            .send(Reply {
+                operation: "refresh".into(),
+                result: Ok(json!({
+                    "profile":app.profile,
+                    "node":app.node,
+                    "wallet":null,
+                    "unchanged":true
+                })),
+            })
+            .unwrap();
+        app.poll();
+        assert_eq!(app.activity[0]["txid"], "older-tx");
+        assert_eq!(app.activity_tip.as_deref(), Some("same-tip"));
+        assert_eq!(app.history_cursor.as_deref(), Some("older-page"));
+    }
+
+    #[test]
+    fn receive_reuses_the_qr_texture_until_wallet_context_is_cleared() {
+        let mut fixture = Fixture::new();
+        fixture.app.as_mut().unwrap().page = Page::Receive;
+        let _ = fixture.frame(420., false);
+        let first = fixture
+            .app
+            .as_ref()
+            .unwrap()
+            .qr_cache
+            .as_ref()
+            .unwrap()
+            .1
+            .id();
+        let _ = fixture.frame(420., true);
+        let app = fixture.app.as_mut().unwrap();
+        assert_eq!(app.qr_cache.as_ref().unwrap().1.id(), first);
+        app.clear_private();
+        assert!(app.qr_cache.is_none());
     }
 
     #[test]

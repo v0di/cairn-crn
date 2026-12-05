@@ -293,7 +293,7 @@ pub fn card(ui: &mut Ui, theme: Theme, padding: i8, add: impl FnOnce(&mut Ui)) {
 fn adjacent_controls_keep_a_subtle_gutter() {
     let ctx = egui::Context::default();
     fonts(&ctx);
-    let _ = ctx.run_ui(
+    let mut output = ctx.run_ui(
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
@@ -317,6 +317,7 @@ fn adjacent_controls_keep_a_subtle_gutter() {
             );
         },
     );
+    output.textures_delta.clear();
 }
 
 #[derive(Clone, Copy)]
@@ -628,7 +629,7 @@ mod icon_tests {
             fonts(&ctx);
             let bounds = std::cell::Cell::new(Rect::NOTHING);
             let fill = |time, events| {
-                let output = ctx.run_ui(
+                let mut output = ctx.run_ui(
                     egui::RawInput {
                         time: Some(time),
                         events,
@@ -641,6 +642,7 @@ mod icon_tests {
                         );
                     },
                 );
+                output.textures_delta.clear();
                 output
                     .shapes
                     .iter()
@@ -693,7 +695,7 @@ mod icon_tests {
                 .get_mut(&egui::ViewportId::ROOT)
                 .unwrap()
                 .native_pixels_per_point = Some(density);
-            let _ = ctx.run_ui(input, |ui| {
+            let mut output = ctx.run_ui(input, |ui| {
                 for extent in [16., 18., 21.] {
                     let mut glyphs = std::collections::BTreeSet::new();
                     for glyph in icons {
@@ -710,6 +712,7 @@ mod icon_tests {
                     }
                 }
             });
+            output.textures_delta.clear();
         }
     }
 }

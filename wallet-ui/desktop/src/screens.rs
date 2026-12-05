@@ -460,6 +460,7 @@ impl App {
                 .max_rect(bounds.shrink2(vec2(0., 5.)))
                 .layout(Layout::left_to_right(Align::Center)),
         );
+        inner.set_clip_rect(ui.clip_rect().intersect(bounds));
         if wide {
             table_cells(
                 &mut inner,
@@ -509,7 +510,7 @@ impl App {
             ui.vertical_centered(|ui| {
                 ui.label(heading(network_name(&self.network), 15., t.ink));
                 ui.add_space(6.);
-                qr(ui, &address);
+                qr(ui, &address, &mut self.qr_cache);
             });
             ui.add_space(10.);
             if copy_value(ui, t, &address, "Copy receiving address") {
@@ -580,9 +581,14 @@ impl App {
                         "Enter or paste a CRN address",
                     );
                     field(ui, t, "Amount in CRN", &mut app.amount, "0.00");
-                    let with_fees = app.fees_for.as_ref().is_some_and(|key| {
-                        key == &(app.recipient.clone(), app.amount.clone(), app.fee.clone())
-                    });
+                    let with_fees =
+                        app.fees_for
+                            .as_ref()
+                            .is_some_and(|(recipient, amount, fee)| {
+                                recipient == &app.recipient
+                                    && amount == &app.amount
+                                    && fee == &app.fee
+                            });
                     ui.label(heading("Network fee", 13., t.ink));
                     style::control_row(ui, |ui| {
                         for (index, (label, key)) in FEES.iter().enumerate() {
@@ -1698,7 +1704,7 @@ impl App {
             ui.label("Node identity fingerprint");
             copy_value(ui, t, &hex::encode(peer.id), "Copy node fingerprint");
             ui.add_space(7.);
-            qr(ui, code);
+            qr(ui, code, &mut self.qr_cache);
             if button(ui, t, "Copy connection code", Some(Icon::Copy), false) {
                 ui.ctx().copy_text(code.clone());
             }

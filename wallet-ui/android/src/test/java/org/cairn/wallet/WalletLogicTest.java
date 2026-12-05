@@ -4,6 +4,13 @@ import static org.junit.Assert.assertEquals;
 import org.junit.Test;
 
 public final class WalletLogicTest {
+    @Test public void repeatedConnectionFailuresHaveBoundedBackoff(){
+        assertEquals(7000,WalletActivity.retryDelayMillis(0));
+        assertEquals(14000,WalletActivity.retryDelayMillis(1));
+        assertEquals(28000,WalletActivity.retryDelayMillis(2));
+        assertEquals(56000,WalletActivity.retryDelayMillis(3));
+        assertEquals(56000,WalletActivity.retryDelayMillis(Integer.MAX_VALUE));
+    }
     @Test public void nodeFiltersCombineNetworkTypeAndObservedStatus(){
         assertEquals(true,Controls.matchesNode("mainnet","wallet","reachable",1,1,2));
         assertEquals(false,Controls.matchesNode("regtest","wallet","reachable",1,1,2));

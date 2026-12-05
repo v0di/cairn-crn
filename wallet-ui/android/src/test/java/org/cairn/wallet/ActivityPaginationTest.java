@@ -22,4 +22,13 @@ public class ActivityPaginationTest {
         assertFalse(ActivityPagination.advances("tip","50","tip","50"));
         assertFalse(ActivityPagination.advances("tip","50","new tip","100"));
     }
+
+    @Test public void retainsTheFirstVisibleTransactionWhenPendingRowsMove(){
+        var anchor=new WalletPane.Entry("Sent","","0","Confirmed",false,false,"anchor");
+        var pending=new WalletPane.Entry("Received","","0","Pending",true,false,"new");
+        assertEquals(0,ActivityPagination.findTransaction(java.util.List.of(anchor),"anchor"));
+        assertEquals(1,ActivityPagination.findTransaction(java.util.List.of(pending,anchor),"anchor"));
+        assertEquals(-1,ActivityPagination.findTransaction(java.util.List.of(pending),"anchor"));
+        assertEquals(-1,ActivityPagination.findTransaction(java.util.List.of(anchor),""));
+    }
 }
