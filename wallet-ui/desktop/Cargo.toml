@@ -6,6 +6,7 @@ rust-version = "1.100"
 license = "MIT"
 publish = false
 autobins = false
+default-run = "cairn-wallet-desktop"
 
 [features]
 visual-fixtures = []
@@ -13,6 +14,14 @@ visual-fixtures = []
 [[bin]]
 name = "cairn-wallet-desktop"
 path = "src/main.rs"
+
+[[bin]]
+name = "cairn-node-desktop"
+path = "src/node_app.rs"
+
+[[bin]]
+name = "cairn-miner-desktop"
+path = "src/miner_app.rs"
 
 [dependencies]
 cairn = { path = "../.." }

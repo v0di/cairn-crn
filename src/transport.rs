@@ -50,6 +50,8 @@ pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + S
 pub enum Service {
     Peer = 1,
     Wallet = 2,
+    WalletSync = 3,
+    Mining = 4,
 }
 
 impl Service {
@@ -57,6 +59,8 @@ impl Service {
         match value {
             1 => Ok(Self::Peer),
             2 => Ok(Self::Wallet),
+            3 => Ok(Self::WalletSync),
+            4 => Ok(Self::Mining),
             _ => Err("unknown-connection-service".into()),
         }
     }

@@ -79,7 +79,7 @@ fn decode(
     Ok((Announcement { peer, expires }, key, signature))
 }
 
-fn encode_endpoint(address: SocketAddr, out: &mut Vec<u8>) {
+pub(crate) fn encode_endpoint(address: SocketAddr, out: &mut Vec<u8>) {
     match address.ip() {
         IpAddr::V4(ip) => {
             out.push(4);
@@ -94,7 +94,7 @@ fn encode_endpoint(address: SocketAddr, out: &mut Vec<u8>) {
     out.extend_from_slice(&address.port().to_be_bytes());
 }
 
-fn decode_endpoint(reader: &mut Reader<'_>) -> Result<SocketAddr> {
+pub(crate) fn decode_endpoint(reader: &mut Reader<'_>) -> Result<SocketAddr> {
     let [family] = reader.fixed()?;
     let address: [u8; 16] = reader.fixed()?;
     let ip = match family {

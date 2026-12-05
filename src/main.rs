@@ -44,7 +44,8 @@ const HELP: &str = "Cairn proof-of-work
   identity-create FILE
   identity-id FILE
   invitation ENDPOINT NODE_ID
-  serve DB BIND IDENTITY [--advertise ENDPOINT] [--peer INVITATION] [--allow-peer ID] [--allow-wallet ID] [--open-peers]
+  serve DB BIND IDENTITY [--advertise ENDPOINT] [--peer INVITATION] [--allow-peer ID] [--allow-wallet ID]
+       [--open-peers] [--public-wallet] [--public-mining]
   remote-status INVITATION IDENTITY
   remote-balance INVITATION IDENTITY ADDRESS
   remote-tx-status INVITATION IDENTITY TX_ID

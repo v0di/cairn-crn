@@ -1,7 +1,9 @@
 use std::time::Instant;
 
 use cairn::{
-    Network, crypto,
+    Network,
+    compact_filter::Filter,
+    crypto,
     ledger::Block,
     node::{Peer, invitation, parse_invitation},
     pow::Header,
@@ -88,6 +90,14 @@ fn structured_and_arbitrary_inputs_preserve_canonical_roundtrips() {
         endpoint: "127.0.0.1:39701".parse().unwrap(),
         id: [4; 64],
     });
+    let filter_block = Block::assemble(genesis.header.clone(), vec![tx.clone()]).unwrap();
+    let filter = Filter::for_block(&filter_block).unwrap();
+    assert!(filter.matches_owner(&filter_block.header.id(), &[7; 64]));
+    campaign(filter.encode(), |input| {
+        if let Ok(decoded) = Filter::decode(input) {
+            assert_eq!(decoded.encode(), input);
+        }
+    });
     campaign(genesis.encode(), |input| {
         if let Ok(decoded) = Block::decode(input) {
             assert_eq!(decoded.encode(), input);
@@ -126,8 +136,9 @@ fn structured_and_arbitrary_inputs_preserve_canonical_roundtrips() {
     assert!(Block::decode(&oversized).is_err());
     assert!(Transaction::decode(&oversized).is_err());
     assert!(Manifest::decode(&oversized).is_err());
+    assert!(Filter::decode(&oversized).is_err());
     eprintln!(
-        "24576 deterministic mutations, all seed truncations and three oversized checks in {:.3}s",
+        "28672 deterministic mutations, all seed truncations and four oversized checks in {:.3}s",
         start.elapsed().as_secs_f64()
     );
 }

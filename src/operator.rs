@@ -14,7 +14,7 @@ use std::{
 
 use crate::{
     Digest, Network, RunResult,
-    node::{self, Admission, Node, Peer, Status},
+    node::{self, Admission, Node, Peer, PublicServices, Status},
     now, pow,
     store::Store,
     transport::Identity,
@@ -45,14 +45,28 @@ pub struct RunningNode {
 
 impl RunningNode {
     pub fn start(config: Launch, password: &[u8]) -> RunResult<Self> {
-        Self::launch(config, password, true)
+        Self::launch(config, password, true, PublicServices::default())
     }
 
     pub fn start_existing(config: Launch, password: &[u8]) -> RunResult<Self> {
-        Self::launch(config, password, false)
+        Self::launch(config, password, false, PublicServices::default())
     }
 
-    fn launch(config: Launch, password: &[u8], create_archive: bool) -> RunResult<Self> {
+    pub fn start_with_services(
+        config: Launch,
+        password: &[u8],
+        create_archive: bool,
+        services: PublicServices,
+    ) -> RunResult<Self> {
+        Self::launch(config, password, create_archive, services)
+    }
+
+    fn launch(
+        config: Launch,
+        password: &[u8],
+        create_archive: bool,
+        services: PublicServices,
+    ) -> RunResult<Self> {
         if config.bootstrap.len() > 16 || config.wallet_ids.len() > 256 {
             return Err("node-admission-limit".into());
         }
@@ -129,9 +143,16 @@ impl RunningNode {
                     let key = Arc::clone(&identity);
                     let stop = Arc::clone(&task_flag);
                     let peers = scope.spawn(move || {
-                        followers.follow_network(&config.bootstrap, &key, advertise, &stop)
+                        followers.follow_network_with_services(
+                            &config.bootstrap,
+                            &key,
+                            advertise,
+                            services,
+                            &stop,
+                        )
                     });
-                    let result = service.serve(listener, identity, admission, &task_flag);
+                    let result = service
+                        .serve_with_services(listener, identity, admission, services, &task_flag);
                     task_flag.store(true, Ordering::Relaxed);
                     peers.join().map_err(|_| "peer-worker-stopped")??;
                     result

@@ -13,6 +13,7 @@ use redb::{
 use crate::{
     Digest, Network,
     chain_index::{ACTIVE, COINS, CONFIRMED, HEADERS, HISTORY, OWNERS, UNDO},
+    compact_filter::Filter,
     ledger::{Block, Chain},
     pow::{VerifiedHeader, Verifier},
     wallet_file::{stage, sync_directory},
@@ -22,6 +23,7 @@ const FORMAT: &[u8] = b"CRNDB002";
 const META: TableDefinition<u8, &[u8]> = TableDefinition::new("cairn_identity");
 const BLOCKS: TableDefinition<u64, &[u8]> = TableDefinition::new("cairn_blocks");
 const BLOCK_IDS: TableDefinition<Digest, u64> = TableDefinition::new("cairn_block_ids");
+const FILTERS: TableDefinition<Digest, &[u8]> = TableDefinition::new("cairn_block_filters_v1");
 const PEERS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("cairn_signed_peers");
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
@@ -265,6 +267,24 @@ impl Store {
         compare!(UNDO);
         compare!(HISTORY);
         compare!(BLOCK_IDS);
+        // Older databases may lack filters. Any recorded filter must agree
+        // exactly with the one rebuilt from the validated archive.
+        match original.open_table(FILTERS) {
+            Ok(filters) => {
+                let rebuilt = other.open_table(FILTERS)?;
+                for item in filters.iter()? {
+                    let (id, value) = item?;
+                    if rebuilt
+                        .get(id.value())?
+                        .is_none_or(|expected| expected.value() != value.value())
+                    {
+                        return Err("archive-filter-index-mismatch".into());
+                    }
+                }
+            }
+            Err(redb::TableError::TableDoesNotExist(_)) => {}
+            Err(error) => return Err(error.into()),
+        }
         Ok(())
     }
 
@@ -300,6 +320,7 @@ impl Store {
         }
         let id = block.header.id();
         let raw = block.encode();
+        let filter = Filter::for_block(&block)?.encode();
         let prepared = match proof {
             Some(proof) => self.chain.prepare_proven(block, clock, proof),
             None => self.chain.prepare(block, clock),
@@ -310,7 +331,7 @@ impl Store {
             .checked_add(1)
             .ok_or_else(|| io::Error::other("block sequence exhausted"))?;
         let state = committed_state(next, prepared.next_tip(self.tip_id()));
-        if let Err(error) = self.append(id, &raw, &state, &prepared) {
+        if let Err(error) = self.append(id, &raw, &filter, &state, &prepared) {
             self.failed = true;
             return Err(error);
         }
@@ -329,6 +350,25 @@ impl Store {
             .get(sequence.value())?
             .ok_or_else(|| io::Error::other("missing indexed block"))?;
         Ok(Some(entry.value().to_vec()))
+    }
+
+    pub(crate) fn block_filter(&self, id: &Digest) -> Result<Option<Vec<u8>>> {
+        let read = self.db.begin_read()?;
+        let table = match read.open_table(FILTERS) {
+            Ok(table) => table,
+            Err(redb::TableError::TableDoesNotExist(_)) => return Ok(None),
+            Err(error) => return Err(error.into()),
+        };
+        let Some(value) = table.get(id)? else {
+            return Ok(None);
+        };
+        let bytes = value.value();
+        let (commitment, filter) = bytes.split_at_checked(64).ok_or("archive-filter-length")?;
+        if commitment != Filter::commitment(filter, id, &[0; 64]) {
+            return Err("archive-filter-checksum".into());
+        }
+        Filter::decode(filter)?;
+        Ok(Some(filter.to_vec()))
     }
 
     pub(crate) fn peer_records(&self) -> Result<Vec<Vec<u8>>> {
@@ -372,6 +412,7 @@ impl Store {
         &self,
         id: Digest,
         raw: &[u8],
+        filter: &[u8],
         state: &[u8; 72],
         prepared: &crate::ledger::PreparedBlock,
     ) -> Result<()> {
@@ -395,6 +436,15 @@ impl Store {
             return Err("archive-duplicate-block-id".into());
         }
         self.chain.write_prepared(&write, prepared)?;
+        let commitment = Filter::commitment(filter, &id, &[0; 64]);
+        let filter = [&commitment[..], filter].concat();
+        if write
+            .open_table(FILTERS)?
+            .insert(id, filter.as_slice())?
+            .is_some()
+        {
+            return Err("archive-duplicate-filter".into());
+        }
         write.open_table(META)?.insert(2, state.as_slice())?;
         write.commit()?;
         Ok(())

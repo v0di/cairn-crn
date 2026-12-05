@@ -1,5 +1,7 @@
 # Cairn 0.9.0 validation
 
+The [independent services validation](docs/INDEPENDENT_SERVICES.md#observed-validation-on-december-5-2026) records new tests from the development tree based on `807c04b`. The release evidence below applies to the earlier integrated-client release.
+
 December 4, 2026. Tested application source `aaa0478315890ef76957ddeca539634fafab6718`. Tests used Rust 1.100.0 on Windows x86-64 with an Intel Core i5-8265U, and a separate Alpine Linux x86-64 guest. All generated wallets, payments and chain state used disposable profiles. Mainnet and Testnet identity tests bound only to loopback.
 
 See the [engineering review](docs/FINAL_ENGINEERING.md), [requirement map](TRACEABILITY.md), [economic schedule](ECONOMICS.md) and [ledger and network identifiers](PROTOCOL.md).

@@ -1,0 +1,231 @@
+#![forbid(unsafe_code)]
+
+use std::{
+    io::{self, BufRead, Read, Write},
+    path::Path,
+    process::ExitCode,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
+
+use cairn::{
+    Network, RunResult, crypto,
+    header_chain::HeaderChain,
+    light_wallet::{FilterPolicy, WalletScan},
+    node::{Client, parse_invitation},
+    service_discovery::{self, MAX_CONNECTIONS},
+    transaction::{self, Transaction},
+    transport::Service,
+    wallet::Recovery,
+    wallet_file,
+};
+use zeroize::Zeroizing;
+
+const HELP: &str = "Cairn Wallet
+  cairn-wallet --network NETWORK create WALLET
+  cairn-wallet --network NETWORK restore|backup SOURCE DESTINATION
+  cairn-wallet --network NETWORK address WALLET
+  cairn-wallet --network NETWORK [--node NODE ...] [--discover] balance|history WALLET
+  cairn-wallet --network NETWORK [--node NODE ...] [--discover] sign WALLET RECIPIENT AMOUNT_GRAINS FEE_GRAINS OUTBOX
+  cairn-wallet --network NETWORK [--node NODE ...] [--discover] broadcast OUTBOX
+  A scan checks filters across two nodes by default. Use --trust-configured-node with one personal node.";
+
+fn main() -> ExitCode {
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    match run(&args.iter().map(String::as_str).collect::<Vec<_>>()) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("Cairn Wallet: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run(args: &[&str]) -> RunResult<()> {
+    if matches!(args, [] | ["--help" | "-h"]) {
+        println!("{HELP}");
+        return Ok(());
+    }
+    let ["--network", name, tail @ ..] = args else {
+        return Err("specify --network before the command".into());
+    };
+    let network = Network::named(name)?;
+    let mut tail = tail;
+    let mut nodes = Vec::new();
+    let mut discover = false;
+    let mut trusted = false;
+    loop {
+        tail = match tail {
+            ["--node", code, rest @ ..] if nodes.len() < MAX_CONNECTIONS => {
+                nodes.push(parse_invitation(code)?);
+                rest
+            }
+            ["--discover", rest @ ..] => {
+                discover = true;
+                rest
+            }
+            ["--trust-configured-node", rest @ ..] => {
+                trusted = true;
+                rest
+            }
+            _ => break,
+        };
+    }
+    if trusted && (discover || nodes.len() != 1) {
+        return Err(
+            "single-node trust requires exactly one configured node and discovery disabled".into(),
+        );
+    }
+    match tail {
+        ["create", file] => {
+            let password = password("New wallet password: ")?;
+            if password.len() < 12 || *password != *self::password("Confirm password: ")? {
+                return Err("use matching passwords with at least 12 bytes".into());
+            }
+            wallet_file::create(
+                Path::new(file),
+                &Recovery::generate(network)?,
+                password.as_bytes(),
+            )?;
+            return Ok(());
+        }
+        ["restore" | "backup", source, destination] => {
+            wallet_file::copy_verified(
+                network,
+                Path::new(source),
+                Path::new(destination),
+                password("Wallet password: ")?.as_bytes(),
+            )?;
+            return Ok(());
+        }
+        ["address", file] => {
+            let key = wallet_file::load(
+                network,
+                Path::new(file),
+                password("Wallet password: ")?.as_bytes(),
+            )?
+            .spending_key(0)?;
+            println!(
+                "{}",
+                crypto::address(network, &crypto::owner(network, &key.public_key()))
+            );
+            return Ok(());
+        }
+        _ => {}
+    }
+    let stop = Arc::new(AtomicBool::new(false));
+    let signal = Arc::clone(&stop);
+    ctrlc::set_handler(move || signal.store(true, Ordering::Relaxed))?;
+    let mut clients: Vec<Client> =
+        service_discovery::connect(network, &nodes, Service::WalletSync, discover, &stop)?
+            .into_iter()
+            .map(|(_, client)| client)
+            .collect();
+    if let ["broadcast", source] = tail {
+        let mut bytes = Vec::new();
+        std::fs::File::open(source)?
+            .take(transaction::MAX_BYTES as u64 + 1)
+            .read_to_end(&mut bytes)?;
+        let tx = Transaction::decode(&bytes)?;
+        if tx.body().network != network {
+            return Err("transaction-network".into());
+        }
+        let id = hex::encode(tx.id());
+        println!("transaction={id}");
+        for client in &mut clients {
+            if stop.load(Ordering::Relaxed) {
+                break;
+            }
+            if client.submit_transaction(&tx).is_ok() {
+                println!("submitted={id}");
+                return Ok(());
+            }
+        }
+        return Err("submission unconfirmed. Preserve the signed outbox and check local history before sending again".into());
+    }
+    let (["balance" | "history", wallet] | ["sign", wallet, ..]) = tail else {
+        return Err("incorrect arguments. See --help.".into());
+    };
+    let key = wallet_file::load(
+        network,
+        Path::new(wallet),
+        password("Wallet password: ")?.as_bytes(),
+    )?
+    .spending_key(0)?;
+    let owner = crypto::owner(network, &key.public_key());
+    let mut headers = HeaderChain::new(network)?;
+    clients.retain_mut(|client| headers.synchronize(client, &stop).is_ok());
+    if clients.is_empty() {
+        return Err("no node completed header synchronization".into());
+    }
+    let policy = if trusted {
+        FilterPolicy::TrustConfiguredNode
+    } else {
+        FilterPolicy::RequireTwoNodes
+    };
+    let mut scan = WalletScan::new(network, [owner]);
+    scan.synchronize(&headers, &mut clients, policy, &stop)?;
+    match tail {
+        ["balance", _] => {
+            let balance = scan.balance(&headers)?;
+            println!(
+                "height={} spendable_confirmed_grains={} immature_grains={}",
+                balance.status.height, balance.spendable, balance.immature
+            );
+        }
+        ["history", _] => {
+            for row in scan.history(&headers)? {
+                println!(
+                    "height={} timestamp={} grains={} coinbase={} transaction={}",
+                    row.height,
+                    row.timestamp,
+                    row.grains,
+                    row.coinbase,
+                    hex::encode(row.id)
+                );
+            }
+        }
+        ["sign", _, recipient, amount, fee, output] => {
+            let draft = scan.prepare(
+                &headers,
+                owner,
+                crypto::decode_address(network, recipient)?,
+                amount.parse()?,
+                fee.parse()?,
+            )?;
+            let review = draft.review();
+            println!(
+                "network={} recipient={} amount_grains={} fee_grains={} debit_grains={}",
+                network.name(),
+                recipient,
+                review.amount,
+                review.fee,
+                review.total
+            );
+            print!("Type SIGN to authorize: ");
+            io::stdout().flush()?;
+            let mut confirm = String::new();
+            io::stdin().lock().take(16).read_line(&mut confirm)?;
+            if confirm.trim() != "SIGN" {
+                return Err("authorization cancelled".into());
+            }
+            let mut checked = false;
+            for client in &mut clients {
+                checked |= headers.synchronize(client, &stop).is_ok();
+            }
+            if !checked {
+                return Err("could not recheck the payment against the latest chain".into());
+            }
+            let tx = draft.authorize(&headers, &key, Path::new(output))?;
+            println!("signed={}", hex::encode(tx.id()));
+        }
+        _ => return Err("incorrect arguments. See --help.".into()),
+    }
+    Ok(())
+}
+
+fn password(prompt: &str) -> RunResult<Zeroizing<String>> {
+    Ok(Zeroizing::new(rpassword::prompt_password(prompt)?))
+}

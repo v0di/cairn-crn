@@ -3,6 +3,7 @@ use std::{path::PathBuf, sync::atomic::AtomicBool};
 
 use cairn::{
     crypto,
+    header_chain::HeaderChain,
     ledger::{Block, Chain, subsidy},
     pow,
     store::Store,
@@ -323,7 +324,9 @@ fn mine_mature_sign_validate_confirm_and_reopen() {
 
 #[test]
 fn shorter_chain_wins_by_work_and_reverses_outputs() {
-    let mut chain = Chain::new(Network::Regtest).unwrap();
+    let network = Network::Regtest;
+    let mut chain = Chain::new(network).unwrap();
+    let mut light = HeaderChain::new(network).unwrap();
     let genesis = chain.tip().clone();
     let mut left = genesis.id();
     let mut detached = Vec::new();
@@ -331,6 +334,7 @@ fn shorter_chain_wins_by_work_and_reverses_outputs() {
         let time = genesis.time + 130 + index * 10;
         let mut block = chain.template(&left, time, index, [1; 64], vec![]).unwrap();
         mine(&mut block);
+        assert!(light.accept(block.header.clone(), time).unwrap());
         left = block.header.id();
         let reward = block.transactions()[0].id();
         detached.push(reward);
@@ -350,12 +354,18 @@ fn shorter_chain_wins_by_work_and_reverses_outputs() {
             .template(&right, time, index, [2; 64], vec![])
             .unwrap();
         mine(&mut block);
+        assert_eq!(
+            light.accept(block.header.clone(), time).unwrap(),
+            index == 3
+        );
         right = block.header.id();
         right_blocks.push(block.clone());
         assert_eq!(chain.accept(block, time).unwrap(), index == 3);
     }
     assert_eq!(chain.tip().height, 3);
     assert_eq!(chain.tip().id(), right);
+    assert_eq!(light.tip(), chain.tip());
+    assert!(light.head(4).is_none());
     assert_eq!(chain.chainwork().to_string(), "8");
     assert_eq!(chain.balance(&[1; 64]).unwrap(), (0, 0));
     assert_eq!(chain.spendable(&[1; 64]).unwrap().count(), 0);

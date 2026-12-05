@@ -1,27 +1,23 @@
 use std::{
-    collections::BTreeSet,
     io::{self, BufRead, Read, Write},
-    net::{SocketAddr, TcpListener},
     path::Path,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
-    thread,
 };
 
 use cairn::{
     Digest, Network, crypto,
-    node::{self, Admission, Client, Node, Peer, Rejection, TransactionStatus},
+    node::{self, Client, Peer, Rejection, TransactionStatus},
     pow,
-    store::Store,
     transaction::{MAX_BYTES, Transaction},
     transport::{Identity, Service},
     wallet_file,
     wallet_session::WalletSession,
 };
 
-use crate::{Result, clock, new_password, password, read_bounded};
+use crate::{Result, new_password, password, read_bounded};
 
 pub(super) fn run(network: Network, args: &[&str]) -> Option<Result<()>> {
     let command = args.first()?;
@@ -63,7 +59,7 @@ fn run_connected(network: Network, args: &[&str]) -> Result<()> {
             println!("{invite}");
         }
         ["serve", db, bind, identity_path, options @ ..] => {
-            serve(network, db, bind, identity_path, options)?
+            cairn::node_cli::serve(network, db, bind, identity_path, options)?
         }
         ["remote-status", invitation, identity_path] => {
             let status = wallet(network, invitation, identity_path)?.status()?;
@@ -185,82 +181,6 @@ fn cancellation() -> Result<Arc<AtomicBool>> {
     let signal = Arc::clone(&stop);
     ctrlc::set_handler(move || signal.store(true, Ordering::Relaxed))?;
     Ok(stop)
-}
-
-fn serve(
-    network: Network,
-    db: &str,
-    bind: &str,
-    identity_path: &str,
-    options: &[&str],
-) -> Result<()> {
-    let mut outgoing = BTreeSet::new();
-    let mut admission = Admission::default();
-    let mut advertise = None;
-    let mut options = options.iter().copied();
-    while let Some(option) = options.next() {
-        match option {
-            "--open-peers" => admission.open_peers = true,
-            "--advertise" if advertise.is_none() => {
-                advertise = Some(
-                    options
-                        .next()
-                        .ok_or("advertise endpoint required")?
-                        .parse::<SocketAddr>()?,
-                )
-            }
-            "--peer" => {
-                outgoing.insert(parse(
-                    network,
-                    options.next().ok_or("peer invitation required")?,
-                )?);
-            }
-            "--allow-peer" => {
-                admission
-                    .peers
-                    .insert(digest(options.next().ok_or("peer identity ID required")?)?);
-            }
-            "--allow-wallet" => {
-                admission.wallets.insert(digest(
-                    options.next().ok_or("wallet identity ID required")?,
-                )?);
-            }
-            _ => return Err("unknown node option".into()),
-        }
-    }
-    if outgoing.len() > 16 || admission.peers.len() > 256 || admission.wallets.len() > 256 {
-        return Err("configured node limits exceeded".into());
-    }
-    let identity = Arc::new(identity(network, identity_path)?);
-    let listener = TcpListener::bind(bind.parse::<SocketAddr>()?)?;
-    let local = listener.local_addr()?;
-    let public = advertise.unwrap_or(local);
-    let invite = node::invitation(Peer {
-        network,
-        endpoint: public,
-        id: identity.id(),
-    });
-    node::parse_invitation(&invite)?;
-    if outgoing.iter().any(|peer| peer.id == identity.id()) {
-        return Err("a node cannot follow its own identity".into());
-    }
-    let node = Arc::new(Node::new(Store::open(network, Path::new(db), clock()?)?)?);
-    let stop = cancellation()?;
-    println!("listen={local} invitation={invite}");
-    io::stdout().flush()?;
-    thread::scope(|scope| {
-        let follow = Arc::clone(&node);
-        let key = Arc::clone(&identity);
-        let signal = Arc::clone(&stop);
-        let outgoing: Vec<_> = outgoing.into_iter().collect();
-        let manager = scope.spawn(move || follow.follow_network(&outgoing, &key, public, &signal));
-        let result = node.serve(listener, identity, Arc::new(admission), &stop);
-        stop.store(true, Ordering::Relaxed);
-        manager
-            .join()
-            .map_err(|_| "peer manager stopped unexpectedly")??;
-        result
-    })
 }
 
 struct Payment<'a> {

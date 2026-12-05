@@ -24,8 +24,11 @@ fn main() {
     } else {
         resource
     };
-    println!(
-        "cargo:rustc-link-arg-bin=cairn-wallet-desktop={}",
-        object.display()
-    );
+    for bin in [
+        "cairn-wallet-desktop",
+        "cairn-node-desktop",
+        "cairn-miner-desktop",
+    ] {
+        println!("cargo:rustc-link-arg-bin={bin}={}", object.display());
+    }
 }

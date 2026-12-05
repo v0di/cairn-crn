@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     io,
     net::{IpAddr, Shutdown, SocketAddr, TcpListener, TcpStream},
     sync::{
@@ -7,17 +7,20 @@ use std::{
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
     thread::{self, JoinHandle},
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use crate::{
     Digest, Network, Reader,
     chain_index::Movement,
+    compact_filter::Filter,
     crypto,
     discovery::{self, Announcement},
     ledger::{Activity, Block, Chain},
-    pow::{VerifiedHeader, Verifier},
+    pow::{HEADER_BYTES, Header, VerifiedHeader, Verifier},
+    service_discovery::{self, ServiceRecord},
     store::Store,
+    template::MiningTemplate,
     transaction::{self, Outpoint, Transaction},
     transport::{Channel, Connector, Identity, Listener, Result, Service},
 };
@@ -52,6 +55,13 @@ const PEERS: u8 = 13;
 const SIGNING_PREVOUTS: u8 = 14;
 const WALLET_HISTORY: u8 = 15;
 const WALLET_SNAPSHOT: u8 = 16;
+const HEADERS: u8 = 17;
+const COMPACT_FILTER: u8 = 18;
+const MINING_TEMPLATE: u8 = 19;
+const SERVICE_CATALOG: u8 = 20;
+const ADVERTISE_SERVICE: u8 = 21;
+const HEADER_PAGE: u8 = 64;
+const RECENT_FILTERS: usize = 64;
 const ACTIVITY_PAGE: usize = 32;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -106,11 +116,19 @@ pub struct Admission {
     pub open_peers: bool,
 }
 
+/// Public roles are enabled independently by the operator.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PublicServices {
+    pub wallet_sync: bool,
+    pub mining: bool,
+}
+
 impl Admission {
     fn allows(&self, service: Service, id: &Digest) -> bool {
         match service {
             Service::Peer => self.open_peers || self.peers.contains(id),
             Service::Wallet => self.wallets.contains(id),
+            Service::WalletSync | Service::Mining => false,
         }
     }
 }
@@ -120,6 +138,10 @@ pub struct Node {
     proofs: Mutex<Verifier>,
     peer_sessions: AtomicUsize,
     last_peer_check: AtomicU64,
+    wallet_sessions: AtomicUsize,
+    mining_sessions: AtomicUsize,
+    service_catalog: Mutex<BTreeMap<Digest, (ServiceRecord, Vec<u8>)>>,
+    recent_filters: Mutex<VecDeque<(Digest, Arc<[u8]>)>>,
 }
 
 struct PeerSession<'a>(&'a AtomicUsize);
@@ -128,6 +150,15 @@ impl<'a> PeerSession<'a> {
     fn new(count: &'a AtomicUsize) -> Self {
         count.fetch_add(1, Ordering::Relaxed);
         Self(count)
+    }
+
+    fn bounded(count: &'a AtomicUsize, max: usize) -> Result<Self> {
+        count
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |active| {
+                (active < max).then(|| active + 1)
+            })
+            .map_err(|_| "service-busy")?;
+        Ok(Self(count))
     }
 }
 
@@ -142,6 +173,14 @@ struct State {
     pool: Pool,
     peers: BTreeMap<Digest, PeerRecord>,
     snapshot_epoch: [u8; 32],
+    generic_template: Option<CachedTemplate>,
+}
+
+struct CachedTemplate {
+    tip: Digest,
+    pool_revision: u64,
+    created: Instant,
+    bytes: Vec<u8>,
 }
 
 #[derive(Clone)]
@@ -292,11 +331,16 @@ impl Node {
             proofs: Mutex::new(store.take_verifier()?),
             peer_sessions: AtomicUsize::new(0),
             last_peer_check: AtomicU64::new(0),
+            wallet_sessions: AtomicUsize::new(0),
+            mining_sessions: AtomicUsize::new(0),
+            service_catalog: Mutex::new(BTreeMap::new()),
+            recent_filters: Mutex::new(VecDeque::new()),
             state: Mutex::new(State {
                 store,
                 pool: Pool::default(),
                 peers,
                 snapshot_epoch,
+                generic_template: None,
             }),
         })
     }
@@ -425,13 +469,40 @@ impl Node {
         address: SocketAddr,
         stop: &AtomicBool,
     ) -> Result<()> {
+        self.follow_network_with_services(
+            configured,
+            identity,
+            address,
+            PublicServices::default(),
+            stop,
+        )
+    }
+
+    pub fn follow_network_with_services(
+        &self,
+        configured: &[Peer],
+        identity: &Identity,
+        address: SocketAddr,
+        public: PublicServices,
+        stop: &AtomicBool,
+    ) -> Result<()> {
         let advertise = discovery::permitted(identity.network(), address).then_some(address);
         thread::scope(|scope| {
             let result = (|| {
                 let mut running = BTreeMap::<Peer, thread::ScopedJoinHandle<'_, ()>>::new();
+                let mut renew_at = 0;
                 while !stop.load(Ordering::Relaxed) {
                     running.retain(|_, worker| !worker.is_finished());
                     let time = now()?;
+                    if let Some(endpoint) = advertise
+                        && (public.wallet_sync || public.mining)
+                        && time >= renew_at
+                    {
+                        let raw = service_discovery::advertise(identity, endpoint, public, time)?;
+                        let record = service_discovery::verify(identity.network(), &raw, time)?;
+                        self.remember_services(record, &raw, time)?;
+                        renew_at = time.saturating_add(600);
+                    }
                     let learned: Vec<_> = self
                         .lock()?
                         .peers
@@ -541,6 +612,18 @@ impl Node {
             // Some NAT configurations yield a different observed IP. Those peers can still sync.
             let _ = client.checked(ADVERTISE, &raw);
         }
+        let service = try_lock(&self.service_catalog)?
+            .get(&identity.id())
+            .filter(|(record, _)| record.expires > time)
+            .map(|(_, bytes)| bytes.clone());
+        if let Some(bytes) = service {
+            let _ = client.checked(ADVERTISE_SERVICE, &bytes);
+        }
+        if let Ok(records) = client.raw_service_catalog() {
+            for bytes in records.as_chunks::<{ service_discovery::RECORD_BYTES }>().0 {
+                let _ = self.learn_services(identity.network(), bytes, time, None);
+            }
+        }
         let raw = client.checked(PEERS, &[])?;
         let mut input = Reader(&raw);
         let [count] = input.fixed()?;
@@ -574,11 +657,72 @@ impl Node {
         self.lock()?.record_peers(new, time)
     }
 
+    fn learn_services(
+        &self,
+        network: Network,
+        raw: &[u8],
+        time: u64,
+        direct: Option<(&Digest, IpAddr)>,
+    ) -> Result<()> {
+        let (fields, _, _) = service_discovery::fields(network, raw, time)?;
+        if direct.is_some_and(|(id, ip)| {
+            fields.peer.id != *id || fields.peer.endpoint.ip() != ip.to_canonical()
+        }) {
+            return Err("service-advertisement-observation".into());
+        }
+        if try_lock(&self.service_catalog)?
+            .get(&fields.peer.id)
+            .is_some_and(|(known, _)| known.issued >= fields.issued)
+        {
+            return Ok(());
+        }
+        let record = service_discovery::verify(network, raw, time)?;
+        self.remember_services(record, raw, time)
+    }
+
+    fn remember_services(&self, record: ServiceRecord, raw: &[u8], time: u64) -> Result<()> {
+        let mut catalog = self
+            .service_catalog
+            .lock()
+            .map_err(|_| "service-catalog-lock")?;
+        catalog.retain(|_, (item, _)| item.expires > time);
+        if catalog
+            .get(&record.peer.id)
+            .is_some_and(|(known, _)| known.issued >= record.issued)
+        {
+            return Ok(());
+        }
+        if catalog.len() >= usize::from(service_discovery::MAX_RECORDS)
+            && !catalog.contains_key(&record.peer.id)
+        {
+            return Err("service-catalog-full".into());
+        }
+        catalog.insert(record.peer.id, (record, raw.to_vec()));
+        Ok(())
+    }
+
     pub fn serve(
         self: Arc<Self>,
         listener: TcpListener,
         identity: Arc<Identity>,
         admission: Arc<Admission>,
+        stop: &AtomicBool,
+    ) -> Result<()> {
+        self.serve_with_services(
+            listener,
+            identity,
+            admission,
+            PublicServices::default(),
+            stop,
+        )
+    }
+
+    pub fn serve_with_services(
+        self: Arc<Self>,
+        listener: TcpListener,
+        identity: Arc<Identity>,
+        admission: Arc<Admission>,
+        public: PublicServices,
         stop: &AtomicBool,
     ) -> Result<()> {
         if self.lock()?.store.chain().network() != identity.network() {
@@ -604,13 +748,32 @@ impl Node {
                     let worker = thread::Builder::new()
                         .name("cairn-connection".into())
                         .spawn(move || {
-                            let Ok(mut channel) = tls.accept(socket, &identity, |service, peer| {
-                                admission.allows(service, peer)
-                            }) else {
+                            let Ok(mut channel) =
+                                tls.accept(socket, &identity, |service, peer| match service {
+                                    Service::WalletSync => public.wallet_sync,
+                                    Service::Mining => public.mining,
+                                    _ => admission.allows(service, peer),
+                                })
+                            else {
                                 return;
                             };
-                            let _session = (channel.service() == Service::Peer)
-                                .then(|| PeerSession::new(&node.peer_sessions));
+                            let service = channel.service();
+                            let session = match service {
+                                Service::Peer => Ok(Some(PeerSession::new(&node.peer_sessions))),
+                                Service::Wallet => Ok(None),
+                                Service::WalletSync => {
+                                    PeerSession::bounded(&node.wallet_sessions, 4).map(Some)
+                                }
+                                Service::Mining => {
+                                    PeerSession::bounded(&node.mining_sessions, 2).map(Some)
+                                }
+                            };
+                            let Ok(_session) = session else { return };
+                            let interval = match service {
+                                Service::WalletSync => 45,
+                                Service::Mining => 60,
+                                _ => 15,
+                            };
                             for _ in 0..MAX_REQUESTS {
                                 if stopping.load(Ordering::Relaxed) {
                                     break;
@@ -621,12 +784,22 @@ impl Node {
                                 let Ok(ip) = channel.remote_ip() else {
                                     break;
                                 };
-                                let response =
-                                    node.dispatch(channel.service(), channel.peer(), ip, &request);
+                                let restricted_peer = (public.wallet_sync || public.mining)
+                                    && service == Service::Peer
+                                    && !admission.peers.contains(channel.peer());
+                                let response = if restricted_peer
+                                    && matches!(
+                                        request.first(),
+                                        Some(&BALANCE | &COINS | &TEMPLATE)
+                                    ) {
+                                    failure("public-peer-request-forbidden")
+                                } else {
+                                    node.dispatch(service, channel.peer(), ip, &request)
+                                };
                                 if channel.send(&response).is_err() {
                                     break;
                                 }
-                                thread::sleep(Duration::from_millis(15));
+                                thread::sleep(Duration::from_millis(interval));
                             }
                         })?;
                     workers.0.push((worker, shutdown, ip));
@@ -664,8 +837,43 @@ impl Node {
         ip: IpAddr,
         request: &[u8],
     ) -> Result<Vec<u8>> {
+        if request == [SERVICE_CATALOG] && service != Service::Wallet {
+            let time = now()?;
+            let catalog = try_lock(&self.service_catalog)?;
+            let mut response = vec![OK, 0];
+            for (_, bytes) in catalog.values().filter(|(record, _)| record.expires > time) {
+                response.extend_from_slice(bytes);
+                response[1] += 1;
+            }
+            return Ok(response);
+        }
+        if let Some((&ADVERTISE_SERVICE, payload)) = request.split_first()
+            && service == Service::Peer
+        {
+            let network = try_lock(&self.state)?.store.chain().network();
+            self.learn_services(network, payload, now()?, Some((peer, ip)))?;
+            return Ok(vec![OK]);
+        }
+        if matches!(service, Service::WalletSync | Service::Mining) {
+            let (&command, payload) = request.split_first().ok_or("empty-request")?;
+            let shared = matches!(command, STATUS | HEADERS);
+            let allowed = shared
+                || match service {
+                    Service::WalletSync => matches!(command, COMPACT_FILTER | BLOCK | SUBMIT_TX),
+                    Service::Mining => matches!(command, MINING_TEMPLATE | SUBMIT_BLOCK),
+                    _ => false,
+                };
+            if !allowed {
+                return Err("public-service-request-forbidden".into());
+            }
+            if command == COMPACT_FILTER {
+                let mut response = vec![OK];
+                response.extend_from_slice(&self.block_filter(&payload.try_into()?)?);
+                return Ok(response);
+            }
+        }
         if let Some((&SUBMIT_BLOCK, payload)) = request.split_first() {
-            if service != Service::Peer {
+            if !matches!(service, Service::Peer | Service::Mining) {
                 return Err("wallet-request-forbidden".into());
             }
             let block = Block::decode(payload)?;
@@ -676,6 +884,47 @@ impl Node {
             return Ok(response);
         }
         try_lock(&self.state)?.request(service, peer, ip, request)
+    }
+
+    fn block_filter(&self, id: &Digest) -> Result<Arc<[u8]>> {
+        if let Some((_, bytes)) = try_lock(&self.recent_filters)?
+            .iter()
+            .find(|(known, _)| known == id)
+        {
+            return Ok(Arc::clone(bytes));
+        }
+        let (indexed, raw) = {
+            let state = try_lock(&self.state)?;
+            let indexed = state.store.block_filter(id)?;
+            let raw = if indexed.is_none() {
+                state.store.block_bytes(id)?
+            } else {
+                None
+            };
+            (indexed, raw)
+        };
+        let bytes: Arc<[u8]> = match indexed {
+            Some(filter) => filter.into(),
+            None => {
+                let block = Block::decode(&raw.ok_or("block-unavailable")?)?;
+                block.verify_commitment()?;
+                if block.header.id() != *id {
+                    return Err("archive-block-mismatch".into());
+                }
+                Filter::for_block(&block)?.encode().into()
+            }
+        };
+        let mut filters = self
+            .recent_filters
+            .lock()
+            .map_err(|_| "filter-cache-lock")?;
+        if !filters.iter().any(|(known, _)| known == id) {
+            if filters.len() == RECENT_FILTERS {
+                filters.pop_front();
+            }
+            filters.push_back((*id, Arc::clone(&bytes)));
+        }
+        Ok(bytes)
     }
 
     fn dispatch(&self, service: Service, peer: &Digest, ip: IpAddr, request: &[u8]) -> Vec<u8> {
@@ -762,6 +1011,29 @@ impl State {
         let chain = self.store.chain();
         let time = now()?.max(chain.tip().time.saturating_add(1));
         Ok(chain.template(&self.store.tip_id(), time, extra, *owner, self.pool.pick())?)
+    }
+
+    fn generic_template(&mut self) -> Result<&[u8]> {
+        let tip = self.store.tip_id();
+        let pool_revision = self.pool.revision;
+        if !self.generic_template.as_ref().is_some_and(|cached| {
+            cached.tip == tip
+                && cached.pool_revision == pool_revision
+                && cached.created.elapsed() < Duration::from_secs(5)
+        }) {
+            let candidate = self.template(&[0; 64], 0)?;
+            self.generic_template = Some(CachedTemplate {
+                tip,
+                pool_revision,
+                created: Instant::now(),
+                bytes: MiningTemplate::from_block(candidate)?.encode(),
+            });
+        }
+        Ok(&self
+            .generic_template
+            .as_ref()
+            .ok_or("template-unavailable")?
+            .bytes)
     }
 
     fn status(&self) -> Status {
@@ -861,6 +1133,26 @@ impl State {
         let mut out = vec![OK];
         match command {
             STATUS if payload.is_empty() => write_status(&mut out, self.status()),
+            HEADERS if matches!(service, Service::WalletSync | Service::Mining) => {
+                let locators = read_ids(payload, MAX_LOCATORS)?;
+                let headers = self
+                    .store
+                    .chain()
+                    .active_headers(&locators, u32::from(HEADER_PAGE))?;
+                out.push(headers.len() as u8);
+                for header in headers {
+                    out.extend_from_slice(&header.encode());
+                }
+            }
+            BLOCK if service == Service::WalletSync => out.extend_from_slice(
+                &self
+                    .store
+                    .block_bytes(&payload.try_into()?)?
+                    .ok_or("block-unavailable")?,
+            ),
+            MINING_TEMPLATE if service == Service::Mining && payload.is_empty() => {
+                out.extend_from_slice(self.generic_template()?);
+            }
             BALANCE => self.write_balance(&mut out, &payload.try_into()?)?,
             COINS => self.write_coins(&mut out, &payload.try_into()?)?,
             WALLET_HISTORY if service == Service::Wallet => {
@@ -1265,6 +1557,80 @@ impl Client {
             block_cursor: None,
             transaction_cursor: None,
         })
+    }
+
+    /// Connect with a new transport key that is unrelated to any wallet or operator identity.
+    pub fn connect_public(peer: Peer, service: Service) -> Result<Self> {
+        if !matches!(service, Service::WalletSync | Service::Mining) {
+            return Err("public-connection-service".into());
+        }
+        Self::connect(peer, &Identity::generate(peer.network)?, service)
+    }
+
+    pub fn headers(&mut self, locator: &[Digest]) -> Result<Vec<Header>> {
+        if locator.is_empty() || locator.len() > MAX_LOCATORS {
+            return Err("header-locator-count".into());
+        }
+        let mut payload = Vec::new();
+        write_ids(&mut payload, locator.iter().copied());
+        let response = self.checked(HEADERS, &payload)?;
+        let mut reader = Reader(&response);
+        let [count] = reader.fixed()?;
+        if count > HEADER_PAGE || reader.0.len() != usize::from(count) * HEADER_BYTES {
+            return Err("header-page-size".into());
+        }
+        let mut headers = Vec::with_capacity(count.into());
+        for _ in 0..count {
+            let header = Header::decode(reader.take(HEADER_BYTES)?)?;
+            if header.network != self.network {
+                return Err("block-network".into());
+            }
+            headers.push(header);
+        }
+        Ok(headers)
+    }
+
+    pub fn compact_filter(&mut self, id: &Digest) -> Result<Vec<u8>> {
+        let bytes = self.checked(COMPACT_FILTER, id)?;
+        Filter::decode(&bytes)?;
+        Ok(bytes)
+    }
+
+    pub fn public_block(&mut self, id: &Digest) -> Result<Block> {
+        let block = Block::decode(&self.checked(BLOCK, id)?)?;
+        if block.header.network != self.network || block.header.id() != *id {
+            return Err("block-receipt-mismatch".into());
+        }
+        block.verify_commitment()?;
+        Ok(block)
+    }
+
+    pub fn mining_template(&mut self) -> Result<MiningTemplate> {
+        let template = MiningTemplate::decode(&self.checked(MINING_TEMPLATE, &[])?)?;
+        if template.header.network != self.network {
+            return Err("block-network".into());
+        }
+        Ok(template)
+    }
+
+    fn raw_service_catalog(&mut self) -> Result<Vec<u8>> {
+        let bytes = self.checked(SERVICE_CATALOG, &[])?;
+        let (&count, records) = bytes.split_first().ok_or("service-advertisement-count")?;
+        if count > service_discovery::MAX_RECORDS
+            || records.len() != usize::from(count) * service_discovery::RECORD_BYTES
+        {
+            return Err("service-advertisement-count".into());
+        }
+        Ok(records.to_vec())
+    }
+
+    pub fn discovered_services(&mut self, clock: u64) -> Result<Vec<ServiceRecord>> {
+        let bytes = self.raw_service_catalog()?;
+        let records = bytes.as_chunks::<{ service_discovery::RECORD_BYTES }>().0;
+        Ok(records
+            .iter()
+            .filter_map(|raw| service_discovery::verify(self.network, raw, clock).ok())
+            .collect())
     }
 
     pub fn status(&mut self) -> Result<Status> {

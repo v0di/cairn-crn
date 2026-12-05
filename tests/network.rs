@@ -15,8 +15,10 @@ use std::{
 
 use cairn::{
     crypto,
+    header_chain::HeaderChain,
     ledger::Block,
-    node::{self, Admission, Client, Node, Peer, TransactionStatus},
+    light_wallet::{FilterPolicy, WalletScan},
+    node::{self, Admission, Client, Node, Peer, PublicServices, TransactionStatus},
     pow,
     store::Store,
     transaction::{Body, Outpoint, Output, Transaction},
@@ -66,11 +68,21 @@ struct Process {
 
 impl Process {
     fn start(path: &Path, wallet: &Identity, follow: Option<Peer>) -> Self {
+        Self::start_with_public(path, wallet, follow, "")
+    }
+
+    fn start_with_public(
+        path: &Path,
+        wallet: &Identity,
+        follow: Option<Peer>,
+        roles: &str,
+    ) -> Self {
         let mut child = Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "node_process_entry", "--nocapture"])
             .env("CAIRN_TEST_NODE_DATABASE", path)
             .env("CAIRN_TEST_NETWORK", wallet.network().name())
             .env("CAIRN_TEST_WALLET_PIN", hex::encode(wallet.id()))
+            .env("CAIRN_TEST_PUBLIC_ROLES", roles)
             .env(
                 "CAIRN_TEST_SYNC_PEER",
                 follow.map_or_else(String::new, node::invitation),
@@ -142,6 +154,11 @@ fn node_process_entry() {
         .try_into()
         .unwrap();
     let follow = std::env::var("CAIRN_TEST_SYNC_PEER").unwrap();
+    let roles = std::env::var("CAIRN_TEST_PUBLIC_ROLES").unwrap_or_default();
+    let services = PublicServices {
+        wallet_sync: roles.contains('w'),
+        mining: roles.contains('m'),
+    };
     let network =
         Network::named(&std::env::var("CAIRN_TEST_NETWORK").unwrap_or_else(|_| "regtest".into()))
             .unwrap();
@@ -183,7 +200,7 @@ fn node_process_entry() {
         let signal = Arc::clone(&stop);
         scope.spawn(move || {
             manager
-                .follow_network(&peers, &key, peer.endpoint, &signal)
+                .follow_network_with_services(&peers, &key, peer.endpoint, services, &signal)
                 .unwrap()
         });
         let admission = Admission {
@@ -191,10 +208,143 @@ fn node_process_entry() {
             wallets: [wallet_pin].into(),
             ..Admission::default()
         };
-        let result = node.serve(listener, identity, Arc::new(admission), &stop);
+        let result =
+            node.serve_with_services(listener, identity, Arc::new(admission), services, &stop);
         stop.store(true, Ordering::Relaxed);
         result.unwrap();
     });
+}
+
+#[test]
+fn public_jobs_scan_and_submit_across_isolated_nodes() {
+    let scratch = Scratch::new();
+    let network = Network::Regtest;
+    let wallet_key = Identity::generate(network).unwrap();
+    let mut seed =
+        Process::start_with_public(&scratch.0.join("node-0.redb"), &wallet_key, None, "wm");
+    let mut follower = Process::start_with_public(
+        &scratch.0.join("node-1.redb"),
+        &wallet_key,
+        Some(seed.peer),
+        "wm",
+    );
+    let mut disabled = Process::start(&scratch.0.join("node-2.redb"), &wallet_key, None);
+    let reward = [43; 64];
+    let stop = AtomicBool::new(false);
+    assert!(Client::connect_public(disabled.peer, Service::Mining).is_err());
+    assert!(Client::connect_public(disabled.peer, Service::WalletSync).is_err());
+    assert!(Client::connect_public(seed.peer, Service::Wallet).is_err());
+    assert!(
+        Client::connect_public(
+            Peer {
+                id: [42; 64],
+                ..seed.peer
+            },
+            Service::Mining
+        )
+        .is_err()
+    );
+    assert!(disabled.stop());
+
+    let mut provider = Client::connect_public(seed.peer, Service::Mining).unwrap();
+    let mut other = Client::connect_public(follower.peer, Service::Mining).unwrap();
+    let mut wallet = Client::connect_public(seed.peer, Service::WalletSync).unwrap();
+    let mut ordinary_peer = Client::connect(seed.peer, &wallet_key, Service::Peer).unwrap();
+    assert!(wallet.balance(&reward).is_err());
+    assert!(wallet.mining_template().is_err());
+    assert!(provider.template(&reward, 7).is_err());
+    assert!(ordinary_peer.template(&reward, 7).is_err());
+    assert!(ordinary_peer.balance(&reward).is_err());
+    drop(ordinary_peer);
+    await_result("signed service advertisement propagated", || {
+        wallet
+            .discovered_services(cairn::now())
+            .is_ok_and(|records| {
+                records
+                    .iter()
+                    .any(|record| record.peer == follower.peer && record.services.mining)
+            })
+    });
+    let mut headers = HeaderChain::new(network).unwrap();
+    let template = provider.mining_template().unwrap();
+    headers.check_next(&template.header, cairn::now()).unwrap();
+    let mut changed = template.header.clone();
+    changed.target = [0xff; 64];
+    assert!(headers.check_next(&changed, cairn::now()).is_err());
+    let mut noncanonical = template.encode();
+    noncanonical.push(0);
+    assert!(cairn::template::MiningTemplate::decode(&noncanonical).is_err());
+    let mut block = template.subsidy_only(reward, 13).unwrap();
+    block.header = pow::mine(&block.header, 64, 1, pow::MEMORY_KIB, &stop)
+        .unwrap()
+        .unwrap();
+    assert!(wallet.submit_block(&block).is_err());
+    assert!(other.submit_block(&block).unwrap());
+    await_result("candidate propagated away from the submission node", || {
+        wallet
+            .status()
+            .is_ok_and(|status| status.tip == block.header.id())
+    });
+    headers.synchronize(&mut wallet, &stop).unwrap();
+    let mut wallets = [
+        wallet,
+        Client::connect_public(follower.peer, Service::WalletSync).unwrap(),
+    ];
+    let mut scan = WalletScan::new(network, [reward]);
+    assert!(
+        scan.synchronize(
+            &headers,
+            &mut wallets[..1],
+            FilterPolicy::RequireTwoNodes,
+            &stop
+        )
+        .is_err()
+    );
+    assert!(scan.balance(&headers).is_err());
+    let scan_start = Instant::now();
+    scan.synchronize(&headers, &mut wallets, FilterPolicy::RequireTwoNodes, &stop)
+        .unwrap();
+    eprintln!(
+        "one-block wallet quorum scan with one matched body: {} ms",
+        scan_start.elapsed().as_millis()
+    );
+    assert_eq!(scan.balance(&headers).unwrap().spendable, 0);
+    assert_eq!(scan.balance(&headers).unwrap().immature, 5_000_000_000);
+    assert_eq!(scan.history(&headers).unwrap().len(), 1);
+    drop((wallets, other, provider));
+    let started = Instant::now();
+    let mut miner = Command::new(env!("CARGO_BIN_EXE_cairn-miner"))
+        .current_dir(&scratch.0)
+        .args([
+            "--network",
+            "regtest",
+            "--once",
+            "--node",
+            &node::invitation(follower.peer),
+            "--reward",
+            &crypto::address(network, &reward),
+        ])
+        .spawn()
+        .unwrap();
+    let success = loop {
+        if let Some(status) = miner.try_wait().unwrap() {
+            break status.success();
+        }
+        if started.elapsed() >= TIMEOUT {
+            let _ = miner.kill();
+            let _ = miner.wait();
+            break false;
+        }
+        thread::sleep(Duration::from_millis(20));
+    };
+    assert!(success);
+    eprintln!(
+        "independent miner process startup through accepted block: {} ms",
+        started.elapsed().as_millis()
+    );
+    assert!(!scratch.0.join("wallet.cpw").exists());
+    assert!(follower.stop());
+    assert!(seed.stop());
 }
 
 #[test]

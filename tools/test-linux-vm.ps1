@@ -7,13 +7,18 @@ param(
     [string]$Machine = 'pc,accel=tcg',
     [string]$KernelOptions = '',
     [string]$TestExecutables,
+    [string]$IndependentBinDirectory,
     [switch]$TestDiskFull,
     [ValidateRange(30,900)][int]$TimeoutSeconds = 360
 )
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
-$archivePath = [IO.Path]::GetFullPath($Archive,$root)
+$archivePath = if (!$IndependentBinDirectory) { [IO.Path]::GetFullPath($Archive,$root) }
+$independent = if ($IndependentBinDirectory) { (Resolve-Path -LiteralPath $IndependentBinDirectory).Path }
+if ($independent -and ($TestExecutables -or $TestDiskFull)) {
+    throw 'The independent launch smoke and legacy archive suites use separate payloads.'
+}
 $working = Join-Path $root ('var/vm-' + [Guid]::NewGuid().ToString('N').Substring(0,8))
 New-Item -ItemType Directory -Force -Path $working | Out-Null
 $expanded = Join-Path $working 'with-tests.initramfs'
@@ -85,11 +90,45 @@ for test in /cairn-test-*; do
 done
 '@
 
+if ($independent) {
+    $run = @'
+test "$(id -u)" = 65534
+uname -srmo
+cd /tmp
+sha256sum -c /cairn-independent-hashes
+/cairn-node --help
+/cairn-wallet --help
+/cairn-miner --help
+for network in regtest testnet mainnet; do
+    /cairn-node --network "$network" init "$network.redb"
+    /cairn-node --network "$network" verify "$network.redb" | grep '^height=0 tip='
+done
+before="$(sha256sum regtest.redb)"
+if /cairn-node --network mainnet verify regtest.redb; then
+    exit 1
+fi
+test "$(sha256sum regtest.redb)" = "$before"
+/cairn-node --network regtest recover regtest.redb restored.redb
+test "$(/cairn-node --network regtest verify regtest.redb)" = "$(/cairn-node --network regtest verify restored.redb)"
+printf 'CAIRN_INDEPENDENT_LINUX_SMOKE=1\n'
+'@
+}
+
 $required = @('consensus','model','phone','system')
 try {
     Write-Newc 'cairn-init' 33261 ([Text.Encoding]::UTF8.GetBytes($init.Replace([string][char]13,'') + [char]10)) (++$sequence)
     Write-Newc 'cairn-run' 33188 ([Text.Encoding]::UTF8.GetBytes($run.Replace([string][char]13,'') + [char]10)) (++$sequence)
-    Write-Newc 'cairn-release.tar.gz' 33188 ([IO.File]::ReadAllBytes($archivePath)) (++$sequence)
+    if ($independent) {
+        $hashes = foreach ($product in 'cairn-wallet','cairn-node','cairn-miner') {
+            $source = Join-Path $independent $product
+            $bytes = [IO.File]::ReadAllBytes($source)
+            Write-Newc $product 33261 $bytes (++$sequence)
+            "$([Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)).ToLowerInvariant())  /$product"
+        }
+        Write-Newc 'cairn-independent-hashes' 33188 ([Text.Encoding]::ASCII.GetBytes(($hashes -join [char]10) + [char]10)) (++$sequence)
+    } else {
+        Write-Newc 'cairn-release.tar.gz' 33188 ([IO.File]::ReadAllBytes($archivePath)) (++$sequence)
+    }
     if ($TestDiskFull) {
         $script = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'test-disk-full-linux.sh')).Replace([string][char]13,'')
         Write-Newc 'cairn-disk-full.sh' 33188 ([Text.Encoding]::UTF8.GetBytes($script)) (++$sequence)
@@ -138,9 +177,13 @@ try {
 }
 $results = Get-Content -LiteralPath $serial -Raw
 if ($results -notmatch '(?m)^CAIRN_LINUX_EXIT=0\r?$') { throw 'Linux guest checks did not complete successfully' }
+if ($independent -and $results -notmatch '(?m)^CAIRN_INDEPENDENT_LINUX_SMOKE=1\r?$') {
+    throw 'The independent Linux binaries did not pass the smoke test.'
+}
 if ($TestDiskFull -and $results -notmatch '(?m)^CAIRN_DISK_FULL=init_and_recovery_rejected_original_preserved_retry_verified\r?$') {
     throw 'Linux guest disk-full check did not complete successfully'
 }
-[ordered]@{guestPassed=$true;testedArchiveSha256=(Get-FileHash -LiteralPath $archivePath).Hash.ToLowerInvariant();
+[ordered]@{guestPassed=$true;testedArchiveSha256=if($archivePath){(Get-FileHash -LiteralPath $archivePath).Hash.ToLowerInvariant()};
+    independentSmoke=[bool]$independent;
     suites=if($TestExecutables){$required}else{@()};diskFullTested=[bool]$TestDiskFull;
     console=[IO.Path]::GetRelativePath($root,$serial)} | ConvertTo-Json

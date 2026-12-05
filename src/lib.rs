@@ -1,18 +1,26 @@
 #![forbid(unsafe_code)]
 
 mod chain_index;
+pub mod compact_filter;
 pub mod crypto;
 mod discovery;
+pub mod header_chain;
 mod hybrid_tls;
 pub mod ledger;
+pub mod light_wallet;
+pub mod miner;
 mod network;
 pub mod node;
+#[doc(hidden)]
+pub mod node_cli;
 pub mod operator;
 pub mod payment;
 pub mod pow;
 pub mod release;
 pub mod release_policy;
+pub mod service_discovery;
 pub mod store;
+pub mod template;
 pub mod transaction;
 pub mod transport;
 pub mod wallet;

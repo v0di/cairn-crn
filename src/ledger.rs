@@ -43,6 +43,13 @@ impl Block {
         &self.transactions
     }
 
+    pub fn verify_commitment(&self) -> Result<()> {
+        require(
+            self.header.witness_root == witness_root(&self.transactions),
+            "witness-root",
+        )
+    }
+
     pub fn assemble(mut header: Header, transactions: Vec<Transaction>) -> Result<Self> {
         check_limits(&transactions)?;
         header.witness_root = witness_root(&transactions);
@@ -131,6 +138,15 @@ pub fn subsidy(height: u32) -> u64 {
     let budget = remaining - (remaining >> 1);
     let interval = u64::from(EPOCH);
     budget / interval + u64::from(u64::from(index % EPOCH) < budget % interval)
+}
+
+pub(crate) fn check_header_time(time: u64, ancestry: &mut [u64], clock: u64) -> Result<()> {
+    ancestry.sort_unstable();
+    require(
+        time > ancestry[ancestry.len() / 2] && time <= i64::MAX as u64,
+        "timestamp",
+    )?;
+    require(time <= clock.saturating_add(120), "future-block")
 }
 
 pub fn target_for(network: Network, parent_height: u32, parent_time: u64) -> Digest {
@@ -297,6 +313,29 @@ impl Chain {
 
     pub fn active_id(&self, height: u32) -> Result<Option<Digest>> {
         self.view()?.active_id(height)
+    }
+
+    pub(crate) fn active_headers(&self, after: &[Digest], count: u32) -> Result<Vec<Header>> {
+        let view = self.view()?;
+        let mut common = None;
+        for id in after {
+            if let Some((header, _)) = view.header(id)?
+                && view.active_id(header.height)? == Some(*id)
+            {
+                common = Some(header.height);
+                break;
+            }
+        }
+        let common = common.ok_or("sync-genesis-mismatch")?;
+        let mut headers = Vec::new();
+        for height in (1..=count).filter_map(|offset| common.checked_add(offset)) {
+            if height > self.tip.height {
+                break;
+            }
+            let id = view.active_id(height)?.ok_or("active-height-missing")?;
+            headers.push(view.header(&id)?.ok_or("index-header-missing")?.0);
+        }
+        Ok(headers)
     }
 
     pub(crate) fn wallet_history(
@@ -504,10 +543,7 @@ impl Chain {
                 && coinbase.body().network == self.network,
             "coinbase-shape",
         )?;
-        require(
-            block.header.witness_root == witness_root(&block.transactions),
-            "witness-root",
-        )
+        block.verify_commitment()
     }
 
     pub(crate) fn prepare(&mut self, block: Block, clock: u64) -> Result<PreparedBlock> {
@@ -655,12 +691,7 @@ impl Chain {
             }
             parent = previous.parent;
         }
-        times.sort_unstable();
-        require(
-            header.time > times[times.len() / 2] && header.time <= i64::MAX as u64,
-            "timestamp",
-        )?;
-        require(header.time <= clock.saturating_add(120), "future-block")
+        check_header_time(header.time, &mut times, clock)
     }
 
     fn overlay(&self, view: &View, parent: Digest) -> Result<Selection> {
