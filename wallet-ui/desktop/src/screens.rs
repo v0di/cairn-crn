@@ -64,8 +64,67 @@ fn timestamp(row: &Value) -> String {
         .and_then(|value| time::OffsetDateTime::from_unix_timestamp(value).ok())
         .map_or_else(
             || "—".into(),
-            |date| format!("{:02} {} {:04}", date.day(), date.month(), date.year()),
+            |date| {
+                let month = date.month().to_string();
+                format!(
+                    "{} {} · {:02}:{:02}",
+                    &month[..3],
+                    date.day(),
+                    date.hour(),
+                    date.minute()
+                )
+            },
         )
+}
+
+fn activity_icon(ui: &mut Ui, t: Theme, glyph: Icon) {
+    let (bounds, _) = ui.allocate_exact_size(vec2(32., 32.), egui::Sense::hover());
+    let ink = match glyph {
+        Icon::Reward => t.amber,
+        Icon::Receive => t.green,
+        _ => t.red,
+    };
+    ui.painter().rect_filled(
+        bounds,
+        style::CONTROL_RADIUS,
+        t.paper.lerp_to_gamma(ink, 0.13),
+    );
+    style::icon(ui.painter(), bounds.center(), 16., glyph, ink);
+}
+
+fn table_cells(ui: &mut Ui, t: Theme, cells: &[&str; 4], direction: Option<Icon>) {
+    let width = (ui.available_width() - 3. * ui.spacing().item_spacing.x).max(0.);
+    ui.horizontal(|ui| {
+        for ((index, text), fraction) in cells.iter().enumerate().zip([0.24, 0.27, 0.30, 0.19]) {
+            let align = if index >= 2 {
+                Layout::right_to_left(Align::Center)
+            } else {
+                Layout::left_to_right(Align::Center)
+            };
+            let (bounds, _) = ui.allocate_exact_size(
+                vec2(
+                    width * fraction,
+                    if direction.is_some() { 36. } else { 23. },
+                ),
+                egui::Sense::hover(),
+            );
+            let mut cell = ui.new_child(UiBuilder::new().max_rect(bounds).layout(align));
+            cell.set_clip_rect(ui.clip_rect().intersect(bounds));
+            if index == 1
+                && let Some(glyph) = direction
+            {
+                activity_icon(&mut cell, t, glyph);
+            }
+            let style = if direction.is_none() {
+                RichText::new(*text).color(t.quiet).size(12.)
+            } else if index == 2 {
+                heading(*text, 13., t.ink)
+            } else {
+                RichText::new(*text).color(t.ink).size(13.)
+            };
+            cell.add(egui::Label::new(style).truncate());
+        }
+    });
 }
 
 impl App {
@@ -75,10 +134,6 @@ impl App {
             Page::Activity => {
                 headline(ui, t, "Activity");
                 self.activity_rows(ui, t, false);
-            }
-            Page::Wallets => {
-                headline(ui, t, "Wallets");
-                self.wallet_rows(ui, t);
             }
             Page::Network => self.network_screen(ui, t),
             Page::Mining => self.mining_screen(ui, t),
@@ -245,15 +300,15 @@ impl App {
             },
         );
         ui.add_space(14.);
-        card(ui, t, 14, |ui| {
-            style::control_row(ui, |ui| {
-                ui.label(heading("Recent activity", 17., t.ink));
-                if button(ui, t, "View all activity", None, false) {
+        ui.horizontal(|ui| {
+            ui.label(heading("Recent activity", 21., t.ink));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if action(ui, t, "View all activity", None, false, vec2(104., 32.)).clicked() {
                     self.navigate(Page::Activity);
                 }
             });
-            self.activity_rows(ui, t, true);
         });
+        card(ui, t, 16, |ui| self.activity_rows(ui, t, true));
     }
 
     fn activity_rows(&mut self, ui: &mut Ui, t: Theme, recent: bool) {
@@ -317,7 +372,7 @@ impl App {
                     };
                 included && row["txid"].as_str().is_some_and(|id| id.contains(&search))
             })
-            .take(if recent { 5 } else { 544 })
+            .take(if recent { 4 } else { 544 })
             .collect();
         if rows.is_empty() {
             ui.label(if first.is_empty() {
@@ -328,20 +383,8 @@ impl App {
             return;
         }
         if ui.available_width() >= 570. {
-            ui.horizontal(|ui| {
-                ui.add_sized(
-                    vec2(140., 22.),
-                    egui::Label::new(heading("Type", 12., t.quiet)).halign(Align::Min),
-                );
-                ui.add_sized(
-                    vec2(126., 22.),
-                    egui::Label::new(heading("Date", 12., t.quiet)).halign(Align::Min),
-                );
-                ui.label(heading("Status", 12., t.quiet));
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.label(heading("Amount", 12., t.quiet));
-                });
-            });
+            table_cells(ui, t, &["Date", "Type", "Amount", "Status"], None);
+            ui.add(egui::Separator::default().spacing(10.));
         }
         let mut selected = None;
         let hidden = self.hidden;
@@ -353,7 +396,7 @@ impl App {
             }
         } else {
             let row_height = if ui.available_width() >= 570. {
-                46.
+                48.
             } else {
                 57.
             };
@@ -394,53 +437,38 @@ impl App {
             .and_then(|n| n.parse::<i64>().ok())
             .unwrap_or(0);
         let (label, glyph) = caption(row, net);
+        let wide = ui.available_width() >= 570.;
         let (bounds, response) = ui.allocate_exact_size(
-            vec2(
-                ui.available_width(),
-                if ui.available_width() >= 570. {
-                    43.
-                } else {
-                    54.
-                },
-            ),
+            vec2(ui.available_width(), if wide { 48. } else { 57. }),
             egui::Sense::click(),
         );
-        let pad = vec2(9., 3.);
         if response.hovered() || response.has_focus() {
             ui.painter()
                 .rect_filled(bounds, style::CONTROL_RADIUS, t.hover_fill(t.fill));
-        } else {
-            ui.painter()
-                .rect_filled(bounds, style::CONTROL_RADIUS, t.paper);
         }
+        let value = if hidden {
+            "•••• CRN".into()
+        } else {
+            format!(
+                "{}{} CRN",
+                if net > 0 { "+" } else { "" },
+                amount_label(&row["net"])
+            )
+        };
         let mut inner = ui.new_child(
             UiBuilder::new()
-                .max_rect(bounds.shrink2(pad))
+                .max_rect(bounds.shrink2(vec2(0., 5.)))
                 .layout(Layout::left_to_right(Align::Center)),
         );
-        let (slot, _) = inner.allocate_exact_size(vec2(24., 27.), egui::Sense::hover());
-        style::icon(ui.painter(), slot.center(), 19., glyph, t.teal);
-        if bounds.width() >= 570. {
-            inner.add_sized(
-                vec2(100., 30.),
-                egui::Label::new(heading(label, 13., t.ink)).halign(Align::Min),
-            );
-            inner.add_sized(
-                vec2(126., 30.),
-                egui::Label::new(timestamp(row)).halign(Align::Min),
-            );
-            style::signal(
+        if wide {
+            table_cells(
                 &mut inner,
                 t,
-                status(row),
-                if row["status"] == "confirmed" {
-                    t.green
-                } else {
-                    t.amber
-                },
-                12.,
+                &[&timestamp(row), label, &value, status(row)],
+                Some(glyph),
             );
         } else {
+            activity_icon(&mut inner, t, glyph);
             inner.vertical(|ui| {
                 ui.label(heading(label, 13., t.ink));
                 ui.label(
@@ -449,28 +477,15 @@ impl App {
                         .size(11.),
                 );
             });
+            inner.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.add(egui::Label::new(style::figure(value, 13., t.ink)).truncate());
+            });
         }
-        let value = if hidden {
-            "••••".into()
-        } else {
-            let n = net.unsigned_abs();
-            format!(
-                "{}{}.{:08} CRN",
-                if net < 0 { "−" } else { "+" },
-                n / 100_000_000,
-                n % 100_000_000
-            )
-        };
-        inner.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.add(
-                egui::Label::new(style::figure(
-                    value,
-                    13.,
-                    if net < 0 || hidden { t.ink } else { t.green },
-                ))
-                .truncate(),
-            );
-        });
+        ui.painter().hline(
+            bounds.x_range(),
+            bounds.bottom(),
+            egui::Stroke::new(1., t.line),
+        );
         response.widget_info(|| {
             egui::WidgetInfo::labeled(
                 egui::Role::Button,
@@ -1103,7 +1118,21 @@ impl App {
         if let Some(error) = &self.wallet_error {
             style::signal(ui, t, error, t.red, 13.);
         }
-        if (button(ui, t, "Unlock wallet", None, true) || enter) && !self.password.is_empty() {
+        let enabled = !self.password.is_empty();
+        let clicked = ui
+            .add_enabled_ui(enabled, |ui| {
+                action(
+                    ui,
+                    t,
+                    "Unlock wallet",
+                    None,
+                    true,
+                    vec2(ui.available_width(), 42.),
+                )
+                .clicked()
+            })
+            .inner;
+        if (clicked || enter) && enabled {
             self.authenticate(json!({"op":"unlock"}));
         }
     }
@@ -1221,17 +1250,15 @@ impl App {
             .and_then(|n| n.parse::<i64>().ok())
             .unwrap_or(0);
         let (name, _) = caption(row, net);
-        let n = net.unsigned_abs();
         style::amount(
             ui,
             if self.hidden {
                 "••••".into()
             } else {
                 format!(
-                    "{}{}.{:08}",
-                    if net < 0 { "−" } else { "+" },
-                    n / 100_000_000,
-                    n % 100_000_000
+                    "{}{}",
+                    if net > 0 { "+" } else { "" },
+                    amount_label(&row["net"])
                 )
             },
             31.,

@@ -204,7 +204,6 @@ enum Page {
     Send,
     Receive,
     Activity,
-    Wallets,
     Network,
     Mining,
     Settings,
@@ -613,6 +612,7 @@ impl App {
         self.outcome = Value::Null;
         self.recipient.clear();
         self.amount.clear();
+        self.activity_search.clear();
         self.fees = Value::Null;
         self.fees_for = None;
         self.selected_detail = Value::Null;
@@ -706,13 +706,25 @@ impl eframe::App for App {
 }
 
 fn amount_label(value: &Value) -> String {
-    value
+    let Some(raw) = value
         .as_str()
-        .and_then(|amount| amount.parse::<u64>().ok())
-        .map_or_else(
-            || "Unavailable".into(),
-            |amount| format!("{}.{:08}", amount / 100_000_000, amount % 100_000_000),
-        )
+        .and_then(|amount| amount.parse::<i128>().ok())
+    else {
+        return "—".into();
+    };
+    let units = raw.unsigned_abs();
+    let whole = (units / 100_000_000).to_string();
+    let mut grouped = String::new();
+    for (index, digit) in whole.chars().enumerate() {
+        if index != 0 && (whole.len() - index).is_multiple_of(3) {
+            grouped.push(',');
+        }
+        grouped.push(digit);
+    }
+    let fraction = format!("{:08}", units % 100_000_000);
+    let precision = fraction.trim_end_matches('0').len().max(2);
+    let sign = if raw < 0 { "−" } else { "" };
+    format!("{sign}{grouped}.{}", &fraction[..precision])
 }
 fn qr(ui: &mut egui::Ui, data: &str) {
     let Ok(code) = qrcode::QrCode::new(data.as_bytes()) else {
@@ -931,7 +943,7 @@ mod tests {
         assert!(
             labels
                 .iter()
-                .all(|label| !label.contains("0.92713000") && !label.contains("private-"))
+                .all(|label| !label.contains("0.92713") && !label.contains("private-"))
         );
     }
 
@@ -971,5 +983,13 @@ mod tests {
         assert!(labels.contains(&"Selected synthetic node"));
         assert!(labels.contains(&"Unreachable"));
         assert!(!labels.contains(&"Hidden synthetic node"));
+    }
+
+    #[test]
+    fn balances_group_digits_without_losing_grain_precision() {
+        assert_eq!(amount_label(&json!("42507318649275")), "425,073.18649275");
+        assert_eq!(amount_label(&json!("-100000001")), "−1.00000001");
+        assert_eq!(amount_label(&json!("5000000000")), "50.00");
+        assert_eq!(amount_label(&Value::Null), "—");
     }
 }

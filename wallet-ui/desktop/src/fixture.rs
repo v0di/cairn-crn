@@ -72,7 +72,7 @@ pub(super) fn launch() -> Option<eframe::Result> {
             Some("activity") => (Page::Activity, None),
             Some("send") => (Page::Send, None),
             Some("network") => (Page::Network, None),
-            Some("wallets") => (Page::Wallets, None),
+            Some("wallets") => (Page::Overview, Some(Overlay::Wallets)),
             Some("mining") => (Page::Mining, None),
             _ => return Err(invalid()),
         };

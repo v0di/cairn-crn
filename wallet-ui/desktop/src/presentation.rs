@@ -123,7 +123,6 @@ impl Page {
             Self::Send => "Send CRN",
             Self::Receive => "Receive CRN",
             Self::Activity => "Activity",
-            Self::Wallets => "Wallets",
             Self::Network => "Network",
             Self::Mining => "Mining",
             Self::Settings => "Settings",
@@ -188,7 +187,6 @@ impl App {
         for (page, glyph) in [
             (Page::Overview, Icon::Dashboard),
             (Page::Activity, Icon::Activity),
-            (Page::Wallets, Icon::Wallet),
             (Page::Network, Icon::Network),
             (Page::Mining, Icon::Cpu),
             (Page::Settings, Icon::Settings),
