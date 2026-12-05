@@ -69,3 +69,9 @@ The optimized five-node suite passed all three tests in 63.13 seconds, including
 `cargo test --release --workspace --locked --offline -- --test-threads=1` passed all 32 core tests on Windows x64. This includes the five-node suite, canonical encoding and signature vectors, chain replay and recovery, shared wallet payments, authenticated transport, and signed release metadata policy.
 
 The Windows installer verified all package checksums and installed the candidate in a separate verification directory. The Desktop and Start menu shortcuts now resolve to the matching executable. It passed the disposable launch smoke in 1.26 seconds. The release ZIP and its checksum are in the Desktop project's `dist` folder.
+
+### Desktop node setup default
+
+The Create a node dialog enables authenticated public peers on Mainnet, Testnet and Regtest. The checkbox is in Advanced settings, which starts collapsed. Saved profiles retain their peer admission setting when reopened. The default listen address remains loopback, and wallet admission follows the separately authorized wallet identities. The desktop regression tests check both the launch setting and the checkbox's visibility in the two dialog states.
+
+Formatting and strict Clippy passed. The desktop suite passed 24 tests, including both peer setting regressions. The separate manual rendering benchmark was left out of this targeted run.

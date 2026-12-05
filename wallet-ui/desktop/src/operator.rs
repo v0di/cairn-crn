@@ -38,7 +38,7 @@ impl NodeOptions {
             peers: String::new(),
             advertise: String::new(),
             wallet_ids: String::new(),
-            open_peers: false,
+            open_peers: true,
             existing: false,
             advanced: false,
             password: Zeroizing::default(),
@@ -547,12 +547,6 @@ impl Wallet {
                         &mut form.peers,
                         true,
                     );
-                    style::toggle(
-                        ui,
-                        t,
-                        &mut form.open_peers,
-                        "Allow authenticated public peers",
-                    );
                     ui.label("Node identity password");
                     let password = ui.add(
                         egui::TextEdit::singleline(&mut *form.password)
@@ -578,6 +572,12 @@ impl Wallet {
                         form.advanced = !form.advanced;
                     }
                     if form.advanced {
+                        style::toggle(
+                            ui,
+                            t,
+                            &mut form.open_peers,
+                            "Allow authenticated public peers",
+                        );
                         Self::edit(ui, t, "Listen IP", "127.0.0.1", &mut form.bind, false);
                         Self::edit(
                             ui,
@@ -711,4 +711,63 @@ pub(super) struct OperatorDialog {
     pub name: String,
     pub remove: bool,
     pub external: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::local_profiles::LocalProfile;
+
+    #[test]
+    fn new_node_allows_public_peers_and_saved_choice_is_preserved() -> RunResult<()> {
+        for network in ["mainnet", "testnet", "regtest"] {
+            let mut form = NodeOptions::new(std::path::Path::new("fixture"), network);
+            let mut launch = form.launch()?;
+            assert!(launch.config.open_peers);
+            assert!(!form.advanced);
+
+            launch.config.open_peers = false;
+            let profile = LocalProfile::from_launch(&launch.config, "Private node")?;
+            let mut saved = NodeOptions::saved(profile);
+            assert!(!saved.launch()?.config.open_peers);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn public_peer_checkbox_is_only_visible_in_advanced_settings() {
+        let ctx = egui::Context::default();
+        let mut app = Wallet::new(&ctx, PathBuf::new());
+        let theme = Theme::new(false);
+        let form = NodeOptions::new(std::path::Path::new("fixture"), "regtest");
+        app.node_options = Some(form);
+
+        let frame = |app: &mut Wallet| {
+            crate::headless_frame(
+                &ctx,
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(1200., 900.))),
+                    ..Default::default()
+                },
+                |ui| {
+                    theme.apply(ui);
+                    app.operator_windows(&ctx, theme);
+                },
+            )
+        };
+        let has_label = |output: &egui::FullOutput, label: &str| {
+            output.shapes.iter().any(|shape| {
+                matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text() == label)
+            })
+        };
+        let _ = frame(&mut app);
+        let collapsed = frame(&mut app);
+        assert!(has_label(&collapsed, "Create a node"));
+        assert!(!has_label(&collapsed, "Allow authenticated public peers"));
+
+        app.node_options.as_mut().unwrap().advanced = true;
+        let _ = frame(&mut app);
+        let expanded = frame(&mut app);
+        assert!(has_label(&expanded, "Allow authenticated public peers"));
+    }
 }
