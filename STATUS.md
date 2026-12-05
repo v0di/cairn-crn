@@ -6,3 +6,4 @@ The current application and node share one Rust core. The normal desktop, Androi
 - Wallet refresh, native session lifetime and signed release acceptance were hardened. The [engineering record](docs/FINAL_ENGINEERING.md) contains the changes, compatibility notes and cleanup ledger.
 - Four retired node processes were shut down before deleting confirmed obsolete files. The cleanup does not authorize a public network deployment.
 - See the [validation report](VALIDATION_REPORT.md) for results tied to the exact tested revision and artifacts. Candidate packaging, production signing and publication have separate gates.
+- The [desktop presentation restoration](docs/DESKTOP_PRESENTATION.md) reuses the pre-cutover design against the current Rust core and records its verification scope.

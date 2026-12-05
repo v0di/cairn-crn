@@ -7,6 +7,9 @@ license = "MIT"
 publish = false
 autobins = false
 
+[features]
+visual-fixtures = []
+
 [[bin]]
 name = "cairn-wallet-desktop"
 path = "src/app.rs"
@@ -22,6 +25,7 @@ base64 = "=0.22.1"
 rfd = { version = "=0.18.0", default-features = false, features = ["xdg-portal"] }
 qrcode = { version = "=0.14.1", default-features = false }
 hex = "=0.4.3"
+time = { version = "=0.3.55", default-features = false, features = ["std"] }
 
 [profile.release]
 codegen-units = 1
