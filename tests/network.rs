@@ -288,6 +288,7 @@ fn five_nodes_sync_mine_relay_and_reorganize_over_authenticated_transport() {
     let mut source_wallet = Client::connect(source.peer, &wallet, Service::Wallet).unwrap();
     assert!(Client::connect(source.peer, &alien, Service::Wallet).is_err());
     assert!(source_wallet.template(&owner, 0).is_err());
+    drop(source_wallet);
     let mut blocks = Vec::new();
     for step in 0..3 {
         blocks.push(mine_at(
@@ -297,6 +298,7 @@ fn five_nodes_sync_mine_relay_and_reorganize_over_authenticated_transport() {
             step,
         ));
     }
+    drop(source_miner);
     let prev = Outpoint {
         txid: blocks[0].transactions()[0].id(),
         index: 0,
@@ -307,6 +309,8 @@ fn five_nodes_sync_mine_relay_and_reorganize_over_authenticated_transport() {
     let outbox = scratch.0.join("payment.tx");
     let existing = scratch.0.join("existing.tx");
     std::fs::write(&existing, b"unchanged").unwrap();
+    let mut stale = WalletSession::unlock(Network::Regtest, &wallet_path, password, 0).unwrap();
+    let mut source_wallet = Client::connect(source.peer, &wallet, Service::Wallet).unwrap();
     assert_eq!(
         session.balance(&mut source_wallet).unwrap().spendable,
         5_000_000_000
@@ -321,7 +325,6 @@ fn five_nodes_sync_mine_relay_and_reorganize_over_authenticated_transport() {
             .authorize_payment(&mut source_wallet, &outbox)
             .is_err()
     );
-    let mut stale = WalletSession::unlock(Network::Regtest, &wallet_path, password, 0).unwrap();
     stale
         .review_payment(&mut source_wallet, &destination, amount, fee)
         .unwrap();
@@ -388,6 +391,7 @@ fn five_nodes_sync_mine_relay_and_reorganize_over_authenticated_transport() {
     )
     .unwrap();
     assert!(source_wallet.submit_transaction(&competing).is_err());
+    drop(source_wallet);
     for follower in &followers {
         await_result("transaction relay", || {
             Client::connect(follower.peer, &wallet, Service::Wallet)
@@ -395,7 +399,9 @@ fn five_nodes_sync_mine_relay_and_reorganize_over_authenticated_transport() {
                 .is_ok_and(|balance| balance.incoming == amount && balance.spendable == 0)
         });
     }
+    let mut source_miner = Client::connect(source.peer, &miner, Service::Peer).unwrap();
     let fourth = mine_at(&mut source_miner, &owner, epoch + 160, 3);
+    drop(source_miner);
     assert_eq!(fourth.transactions().len(), 2);
     for follower in &followers {
         await_result("four-block convergence", || {
@@ -408,6 +414,7 @@ fn five_nodes_sync_mine_relay_and_reorganize_over_authenticated_transport() {
                 })
         });
     }
+    let mut source_wallet = Client::connect(source.peer, &wallet, Service::Wallet).unwrap();
     assert_eq!(
         source_wallet.transaction_status(&id).unwrap(),
         TransactionStatus::Confirmed(4)
@@ -420,7 +427,6 @@ fn five_nodes_sync_mine_relay_and_reorganize_over_authenticated_transport() {
 
     // Mining and syncing the competing branch can outlast a session's idle budget.
     drop(source_wallet);
-    drop(source_miner);
     let mut rival = Process::start(&scratch.0.join("node-5.redb"), &wallet, None);
     let mut rival_miner = Client::connect(rival.peer, &miner, Service::Peer).unwrap();
     let mut alternate = Vec::new();

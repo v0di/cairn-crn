@@ -944,7 +944,10 @@ impl Wallet {
                 .inner;
             let title_width = (controls_start - title_start.x - 6.).min(95.);
             if compact && title_width >= 28. {
-                let bounds = Rect::from_min_size(title_start, vec2(title_width, 34.));
+                let bounds = Rect::from_center_size(
+                    pos2(title_start.x + title_width * 0.5, title_start.y),
+                    vec2(title_width, 34.),
+                );
                 let mut title_ui = ui.new_child(
                     UiBuilder::new()
                         .id_salt("compact-page-title")
