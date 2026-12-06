@@ -27,6 +27,23 @@ use crate::{
 };
 
 const MAX_PEERS: usize = 16;
+
+#[derive(Clone, Copy, Debug)]
+pub enum BlockQuery {
+    Height(u32),
+    Id(Digest),
+}
+
+/// A locally stored block with chain membership as of the inspection.
+pub struct BlockInspection {
+    pub id: Digest,
+    pub active: bool,
+    pub next: Option<Digest>,
+    pub tip_height: u32,
+    pub encoded_bytes: usize,
+    pub block: Block,
+}
+
 const INBOUND_PER_HOST: usize = 4;
 const INBOUND_PER_GROUP: usize = 6;
 const MAX_REQUESTS: usize = 2048;
@@ -375,6 +392,46 @@ impl Node {
                 self.last_peer_check.load(Ordering::Relaxed),
             )
             .map(std::num::NonZeroU64::get),
+        })
+    }
+
+    pub(crate) fn inspect_block(&self, query: BlockQuery) -> Result<BlockInspection> {
+        let (id, active, next, tip_height, network, bytes) = {
+            let state = try_lock(&self.state)?;
+            let chain = state.store.chain();
+            let id = match query {
+                BlockQuery::Height(height) => {
+                    chain.active_id(height)?.ok_or("unknown-active-height")?
+                }
+                BlockQuery::Id(id) => id,
+            };
+            let active = chain.active_position(&id)?;
+            let next = match active.and_then(|height| height.checked_add(1)) {
+                Some(height) => chain.active_id(height)?,
+                None => None,
+            };
+            let bytes = state.store.block_bytes(&id)?;
+            (id, active, next, chain.tip().height, chain.network(), bytes)
+        };
+        let (block, encoded_bytes) = match bytes {
+            Some(bytes) => (Block::decode(&bytes)?, bytes.len()),
+            // Genesis is defined by the network and has no archived body.
+            None if active == Some(0) => {
+                let genesis = Block::genesis(network);
+                let encoded_bytes = genesis.encode().len();
+                (genesis, encoded_bytes)
+            }
+            None => return Err("block-body-unavailable".into()),
+        };
+        crate::require(block.header.id() == id, "stored-block-id")?;
+        block.verify_commitment()?;
+        Ok(BlockInspection {
+            id,
+            active: active.is_some(),
+            next,
+            tip_height,
+            encoded_bytes,
+            block,
         })
     }
 
@@ -2008,6 +2065,39 @@ pub fn parse_invitation(text: &str) -> Result<Peer> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_inspection_returns_validated_archive_data_only() {
+        let directory = std::env::temp_dir().join(format!(
+            "cairn-inspect-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&directory).unwrap();
+        let path = directory.join("chain.redb");
+        let network = Network::Regtest;
+        let genesis = Block::genesis(network);
+        let id = genesis.header.id();
+        let node = Node::new(Store::create(network, &path).unwrap()).unwrap();
+        for query in [BlockQuery::Height(0), BlockQuery::Id(id)] {
+            let view = node.inspect_block(query).unwrap();
+            assert_eq!(view.id, id);
+            assert_eq!(view.tip_height, 0);
+            assert!(view.active);
+            assert_eq!(view.next, None);
+            assert_eq!(view.encoded_bytes, genesis.encode().len());
+            assert_eq!(view.block.encode(), genesis.encode());
+        }
+        assert!(node.inspect_block(BlockQuery::Height(1)).is_err());
+        assert!(node.inspect_block(BlockQuery::Id([1; 64])).is_err());
+        assert_eq!(node.status().unwrap().tip, id);
+        drop(node);
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir(directory).unwrap();
+    }
 
     #[test]
     fn authenticated_idle_session_retries_only_explicit_busy_response() {

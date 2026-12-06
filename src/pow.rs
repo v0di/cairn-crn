@@ -1,6 +1,7 @@
 use std::{
     sync::atomic::{AtomicBool, AtomicU64, Ordering},
     thread,
+    time::{Duration, Instant},
 };
 
 use argon2::{Algorithm, Argon2, Block, Params, Version};
@@ -10,8 +11,18 @@ use crate::{Digest, Network, Reader, Result, crypto, require};
 
 pub const HEADER_BYTES: usize = 218;
 pub const MEMORY_KIB: u32 = 65_536;
-const PASSES: u32 = 2;
-const LANES: u32 = 1;
+pub const PASSES: u32 = 2;
+pub const LANES: u32 = 1;
+
+/// Measurements for one worker's latest nonce batch.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkerBatch {
+    pub first: u64,
+    pub last: u64,
+    pub stride: u16,
+    pub attempts: u64,
+    pub elapsed: Duration,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Header {
@@ -172,6 +183,26 @@ pub(crate) fn mine_counted(
     cancelled: &AtomicBool,
     attempts: &AtomicU64,
 ) -> Result<Option<Header>> {
+    mine_batch(
+        header,
+        last_nonce,
+        workers,
+        memory_budget_kib,
+        cancelled,
+        attempts,
+        None,
+    )
+}
+
+pub(crate) fn mine_batch(
+    header: &Header,
+    last_nonce: u64,
+    workers: u16,
+    memory_budget_kib: u32,
+    cancelled: &AtomicBool,
+    attempts: &AtomicU64,
+    mut reports: Option<&mut Vec<WorkerBatch>>,
+) -> Result<Option<Header>> {
     require(
         header.target != [0; 64] && header.nonce <= last_nonce,
         "mining-range",
@@ -196,6 +227,7 @@ pub(crate) fn mine_counted(
         scratch.push(Scratch::allocate(MEMORY_KIB, PASSES, LANES)?);
     }
     let done = AtomicBool::new(false);
+    let measure = reports.is_some();
     thread::scope(|scope| {
         let mut handles = Vec::with_capacity(scratch.len());
         for (index, mut scratch) in scratch.into_iter().enumerate() {
@@ -208,6 +240,9 @@ pub(crate) fn mine_counted(
             };
             let done = &done;
             let result = thread::Builder::new().spawn_scoped(scope, move || {
+                let started = measure.then(Instant::now);
+                let mut count = 0u64;
+                let mut solved = None;
                 let mut candidate = header.clone();
                 candidate.nonce = first;
                 while !cancelled.load(Ordering::Relaxed) && !done.load(Ordering::Relaxed) {
@@ -215,8 +250,10 @@ pub(crate) fn mine_counted(
                         .tag(&candidate)
                         .inspect_err(|_| done.store(true, Ordering::Relaxed))?;
                     attempts.fetch_add(1, Ordering::Relaxed);
+                    count = count.saturating_add(1);
                     if tag <= candidate.target {
-                        return Ok((!done.swap(true, Ordering::Relaxed)).then_some(candidate));
+                        solved = (!done.swap(true, Ordering::Relaxed)).then_some(candidate);
+                        break;
                     }
                     let Some(next) = candidate
                         .nonce
@@ -227,7 +264,16 @@ pub(crate) fn mine_counted(
                     };
                     candidate.nonce = next;
                 }
-                Ok(None)
+                Ok((
+                    solved,
+                    started.map(|start| WorkerBatch {
+                        first,
+                        last: last_nonce - (last_nonce - first) % u64::from(workers),
+                        stride: workers,
+                        attempts: count,
+                        elapsed: start.elapsed(),
+                    }),
+                ))
             });
             match result {
                 Ok(handle) => handles.push(handle),
@@ -244,8 +290,14 @@ pub(crate) fn mine_counted(
         let mut error = None;
         for handle in handles {
             match handle.join().unwrap_or(Err("mining-worker-panic")) {
-                Ok(Some(header)) => found = Some(header),
-                Ok(None) => {}
+                Ok((solution, sample)) => {
+                    if solution.is_some() {
+                        found = solution;
+                    }
+                    if let (Some(output), Some(sample)) = (reports.as_deref_mut(), sample) {
+                        output.push(sample);
+                    }
+                }
                 Err(reason) => {
                     done.store(true, Ordering::Relaxed);
                     error = Some(reason);
@@ -291,4 +343,55 @@ pub fn benchmark_profile(
             Ok(start.elapsed())
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn measured_worker_counts_final_nonce_and_respects_cancellation() {
+        let mut header = crate::ledger::Block::genesis(Network::Regtest).header;
+        header.target = [u8::MAX; 64];
+        header.nonce = u64::MAX;
+        let stop = AtomicBool::new(false);
+        let attempts = AtomicU64::new(0);
+        let mut stats = Vec::new();
+        let solution = mine_batch(
+            &header,
+            u64::MAX,
+            1,
+            MEMORY_KIB,
+            &stop,
+            &attempts,
+            Some(&mut stats),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(solution, header);
+        assert_eq!(attempts.load(Ordering::Relaxed), 1);
+        assert_eq!(stats.len(), 1);
+        let worker = &stats[0];
+        assert_eq!(
+            (worker.first, worker.last, worker.stride, worker.attempts),
+            (u64::MAX, u64::MAX, 1, 1)
+        );
+        stop.store(true, Ordering::Relaxed);
+        stats.clear();
+        assert!(
+            mine_batch(
+                &header,
+                u64::MAX,
+                1,
+                MEMORY_KIB,
+                &stop,
+                &attempts,
+                Some(&mut stats)
+            )
+            .unwrap()
+            .is_none()
+        );
+        assert_eq!(attempts.load(Ordering::Relaxed), 1);
+        assert!(stats.is_empty());
+    }
 }

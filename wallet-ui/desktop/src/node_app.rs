@@ -7,6 +7,7 @@ use std::{
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver, SyncSender, TryRecvError},
     },
     thread::{self, JoinHandle},
     time::{Duration, Instant},
@@ -14,7 +15,7 @@ use std::{
 
 use cairn::{
     Network, RunResult,
-    node::{LocalStatus, Peer, PublicServices, parse_invitation},
+    node::{BlockInspection, BlockQuery, LocalStatus, Peer, PublicServices, parse_invitation},
     operator::{Launch, RunningNode},
     traffic::{Report as TrafficReport, Sampler},
 };
@@ -35,6 +36,7 @@ enum Screen {
     Overview,
     Setup,
     Network,
+    Blockchain,
     Settings,
 }
 
@@ -63,6 +65,7 @@ struct NodeApp {
     close_when_stopped: bool,
     copied: Option<Instant>,
     connection_qr: Option<egui::TextureHandle>,
+    inspection: Inspection,
     error: String,
 }
 
@@ -85,6 +88,7 @@ impl Default for NodeApp {
             close_when_stopped: false,
             copied: None,
             connection_qr: None,
+            inspection: Inspection::default(),
             error: String::new(),
         }
     }
@@ -166,7 +170,41 @@ impl NodeSession {
 struct Job {
     stop: Arc<AtomicBool>,
     view: Arc<Mutex<Arc<Snapshot>>>,
+    inspect: SyncSender<InspectionRequest>,
     thread: Option<JoinHandle<Result<(), String>>>,
+}
+
+type InspectionResult = Result<BlockInspection, String>;
+
+struct InspectionRequest {
+    query: BlockQuery,
+    result: SyncSender<InspectionResult>,
+}
+
+#[derive(Default)]
+struct Inspection {
+    input: String,
+    waiting: Option<Receiver<InspectionResult>>,
+    result: Option<InspectionResult>,
+    page: usize,
+}
+
+impl Inspection {
+    fn query(input: &str) -> Result<BlockQuery, &'static str> {
+        let input = input.trim();
+        if input.len() == 128 {
+            let mut id = [0; 64];
+            hex::decode_to_slice(input, &mut id).map_err(|_| "Enter a hexadecimal block ID.")?;
+            return Ok(BlockQuery::Id(id));
+        }
+        if input.is_empty() || !input.bytes().all(|byte| byte.is_ascii_digit()) {
+            return Err("Enter a block height or a complete 128-character block ID.");
+        }
+        input
+            .parse::<u32>()
+            .map(BlockQuery::Height)
+            .map_err(|_| "Block height is out of range.")
+    }
 }
 
 impl Drop for Job {
@@ -256,6 +294,7 @@ impl NodeApp {
         let view = Arc::new(Mutex::new(Arc::default()));
         let signal = Arc::clone(&stop);
         let state = Arc::clone(&view);
+        let (inspect, inspect_requests) = mpsc::sync_channel::<InspectionRequest>(1);
         let thread = thread::Builder::new()
             .name("cairn-node-desktop".into())
             .spawn(move || {
@@ -291,7 +330,14 @@ impl NodeApp {
                             if signal.load(Ordering::Relaxed) {
                                 break;
                             }
-                            thread::sleep(Duration::from_millis(100));
+                            if let Ok(request) =
+                                inspect_requests.recv_timeout(Duration::from_millis(100))
+                            {
+                                let result = node
+                                    .inspect_block(request.query)
+                                    .map_err(|error| error.to_string());
+                                let _ = request.result.send(result);
+                            }
                         }
                     }
                     node.stop()
@@ -304,6 +350,7 @@ impl NodeApp {
             job: Some(Job {
                 stop,
                 view,
+                inspect,
                 thread: Some(thread),
             }),
             snapshot: Arc::default(),
@@ -326,9 +373,24 @@ impl NodeApp {
     }
 
     fn select(&mut self, index: usize) {
+        self.inspection = Inspection::default();
         self.selected = Some(index);
         self.copied = None;
         self.connection_qr = None;
+    }
+
+    fn inspect(&mut self, query: BlockQuery) {
+        let (result, waiting) = mpsc::sync_channel(1);
+        let request = InspectionRequest { query, result };
+        let submitted = self
+            .selected_node()
+            .filter(|node| node.phase() == Phase::Running)
+            .and_then(|node| node.job.as_ref())
+            .is_some_and(|job| job.inspect.try_send(request).is_ok());
+        self.inspection.page = 0;
+        self.inspection.waiting = submitted.then_some(waiting);
+        self.inspection.result =
+            (!submitted).then(|| Err("The selected node cannot inspect blocks right now.".into()));
     }
 
     fn prepare_restart(&mut self, index: usize) {
@@ -381,6 +443,20 @@ impl NodeApp {
             if node.poll() && self.selected == Some(index) {
                 self.copied = None;
                 self.connection_qr = None;
+                self.inspection = Inspection::default();
+            }
+        }
+        if let Some(waiting) = &self.inspection.waiting {
+            let result = match waiting.try_recv() {
+                Ok(result) => Some(result),
+                Err(TryRecvError::Disconnected) => {
+                    Some(Err("The node stopped before completing the lookup.".into()))
+                }
+                Err(TryRecvError::Empty) => None,
+            };
+            if let Some(result) = result {
+                self.inspection.result = Some(result);
+                self.inspection.waiting = None;
             }
         }
         if self.nodes.0.iter().any(|node| node.job.is_some()) {
@@ -425,6 +501,28 @@ fn main() -> eframe::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn block_lookup_accepts_canonical_input_and_rejects_overflow() {
+        assert!(matches!(
+            Inspection::query(" 4294967295 "),
+            Ok(BlockQuery::Height(u32::MAX))
+        ));
+        assert!(
+            matches!(Inspection::query(&"1f".repeat(64)), Ok(BlockQuery::Id(id)) if id == [31; 64])
+        );
+        for invalid in [
+            "4294967296",
+            "-1",
+            "+1",
+            "1e3",
+            "",
+            "00:01",
+            &"Z".repeat(128),
+        ] {
+            assert!(Inspection::query(invalid).is_err());
+        }
+    }
 
     #[test]
     fn two_profiles_run_and_stop_independently() -> RunResult<()> {
@@ -544,6 +642,7 @@ mod tests {
                 Screen::Overview,
                 Screen::Setup,
                 Screen::Network,
+                Screen::Blockchain,
                 Screen::Settings,
             ] {
                 for width in [450., 980.] {

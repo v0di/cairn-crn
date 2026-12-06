@@ -23,10 +23,24 @@ pub struct Config<'a> {
 #[derive(Debug)]
 pub enum Event {
     Connecting,
+    Template(Box<TemplateDetails>),
     Hashing { height: u32, peers: usize },
     Batch { attempts: u64, elapsed: Duration },
+    Workers(Vec<pow::WorkerBatch>),
+    Submitting { id: Digest, nonce: u64 },
     Accepted { height: u32, id: Digest },
     Waiting(String),
+}
+
+#[derive(Debug)]
+pub struct TemplateDetails {
+    pub source: Peer,
+    pub request_time: Duration,
+    pub header: pow::Header,
+    pub coinbase: Digest,
+    pub subsidy: u64,
+    pub offered_transactions: usize,
+    pub offered_fees: u64,
 }
 
 pub fn mine(
@@ -117,19 +131,32 @@ fn round(
     let tip = headers.tip().id();
     let template = synced
         .iter_mut()
-        .find_map(|(_, client)| {
+        .find_map(|(peer, client)| {
+            let started = Instant::now();
             let template = client.mining_template().ok()?;
             if template.header.parent != tip
                 || headers.check_next(&template.header, crate::now()).is_err()
             {
                 return None;
             }
-            Some(template)
+            Some((*peer, template, started.elapsed()))
         })
         .ok_or("no-template-for-verified-tip")?;
+    let (source, template, request_time) = template;
     let mut extra = [0u8; 8];
     getrandom::getrandom(&mut extra).map_err(|_| "os-entropy")?;
     let mut block = template.subsidy_only(config.reward, u64::from_be_bytes(extra))?;
+    if !report(Event::Template(Box::new(TemplateDetails {
+        source,
+        request_time,
+        header: block.header.clone(),
+        coinbase: block.transactions()[0].id(),
+        subsidy: crate::ledger::subsidy(block.header.height),
+        offered_transactions: template.transactions().len(),
+        offered_fees: template.advertised_fees,
+    }))) {
+        return Ok(None);
+    }
     let mut clients = synced;
     let batch = u64::from(config.workers) * 16;
     let mut first = 0u64;
@@ -147,18 +174,21 @@ fn round(
         block.header.nonce = first;
         let started = Instant::now();
         let attempts = AtomicU64::new(0);
-        let solved = pow::mine_counted(
+        let mut workers = Vec::with_capacity(usize::from(config.workers));
+        let solved = pow::mine_batch(
             &block.header,
             last,
             config.workers,
             config.memory_kib,
             stop,
             &attempts,
+            Some(&mut workers),
         )?;
         if !report(Event::Batch {
             attempts: attempts.load(Ordering::Relaxed),
             elapsed: started.elapsed(),
-        }) {
+        }) || !report(Event::Workers(workers))
+        {
             return Ok(None);
         }
         if stop.load(Ordering::Relaxed) {
@@ -166,6 +196,12 @@ fn round(
         }
         if let Some(solution) = solved {
             block.header = solution;
+            if !report(Event::Submitting {
+                id: block.header.id(),
+                nonce: block.header.nonce,
+            }) {
+                return Ok(None);
+            }
             let mut accepted = false;
             for (_, client) in &mut clients {
                 if stop.load(Ordering::Relaxed) {

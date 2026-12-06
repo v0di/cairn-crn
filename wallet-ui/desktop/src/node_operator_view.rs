@@ -1,18 +1,23 @@
 use std::{sync::Arc, time::Duration};
 
-use cairn::Network;
+use cairn::{
+    Network,
+    node::{BlockInspection, BlockQuery},
+    transaction::Transaction,
+};
 use cairn_wallet_desktop::{
     operator_shell,
     style::{self, Icon, Theme},
 };
 use eframe::egui::{self, RichText, Ui, vec2};
 
-use super::{NodeApp, Phase, Screen, Snapshot};
+use super::{Inspection, NodeApp, Phase, Screen, Snapshot};
 
-const DESTINATIONS: [(Screen, &str, Icon); 4] = [
+const DESTINATIONS: [(Screen, &str, Icon); 5] = [
     (Screen::Overview, "Overview", Icon::Dashboard),
     (Screen::Setup, "Node setup", Icon::Folder),
     (Screen::Network, "Network", Icon::Network),
+    (Screen::Blockchain, "Blockchain", Icon::Activity),
     (Screen::Settings, "Settings", Icon::Settings),
 ];
 
@@ -61,6 +66,7 @@ pub(super) fn show(app: &mut NodeApp, ui: &mut Ui) {
                             .map_or_else(Arc::default, |node| Arc::clone(&node.snapshot));
                         network(app, ui, theme, &snapshot);
                     }
+                    Screen::Blockchain => blockchain(app, ui, theme),
                     Screen::Settings => settings(app, ui, theme),
                 }
                 ui.add_space(8.);
@@ -103,6 +109,210 @@ fn header(app: &NodeApp, ui: &mut Ui, theme: Theme) {
     }
 }
 
+fn blockchain(app: &mut NodeApp, ui: &mut Ui, theme: Theme) {
+    let height = app
+        .selected_node()
+        .and_then(|node| node.snapshot.status.as_ref())
+        .map(|status| status.status.height);
+    let can_submit = app.phase() == Phase::Running && app.inspection.waiting.is_none();
+    style::card(ui, theme, 16, |ui| {
+        ui.label(style::heading("Block lookup", 19., theme.ink));
+        if app.phase() != Phase::Running {
+            ui.label("Select a running local node to inspect its chain.");
+        }
+        let label = ui.label("Height or block ID");
+        let field = ui
+            .add(
+                egui::TextEdit::singleline(&mut app.inspection.input)
+                    .char_limit(128)
+                    .desired_width(f32::INFINITY)
+                    .hint_text("Enter a height or 128-character block ID"),
+            )
+            .labelled_by(label.id);
+        ui.horizontal_wrapped(|ui| {
+            let enter = field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
+            let lookup = ui
+                .add_enabled_ui(can_submit, |ui| {
+                    style::action(ui, theme, "Inspect block", None, true, vec2(0., 34.))
+                })
+                .inner
+                .clicked();
+            if can_submit && (enter || lookup) {
+                match Inspection::query(&app.inspection.input) {
+                    Ok(query) => app.inspect(query),
+                    Err(error) => app.inspection.result = Some(Err(error.into())),
+                }
+            }
+            if let Some(height) = height
+                && ui
+                    .add_enabled_ui(can_submit, |ui| {
+                        style::action(ui, theme, "Latest block", None, false, vec2(0., 34.))
+                    })
+                    .inner
+                    .clicked()
+            {
+                app.inspection.input = height.to_string();
+                app.inspect(BlockQuery::Height(height));
+            }
+        });
+        if app.inspection.waiting.is_some() {
+            ui.label("Reading the selected node’s archive…");
+        }
+    });
+    match &app.inspection.result {
+        Some(Ok(block)) => block_details(ui, theme, block, &mut app.inspection.page),
+        Some(Err(error)) => {
+            let message = match error.as_str() {
+                "unknown-active-height" => "The selected chain does not have that height.",
+                "block-body-unavailable" => "The selected node does not have that block body.",
+                _ => error,
+            };
+            style::card(ui, theme, 12, |ui| {
+                style::signal(ui, theme, message, theme.amber, 13.)
+            });
+        }
+        None => {}
+    }
+}
+
+fn block_details(ui: &mut Ui, theme: Theme, inspection: &BlockInspection, page: &mut usize) {
+    let block = &inspection.block;
+    let header = &block.header;
+    style::card(ui, theme, 16, |ui| {
+        ui.label(style::heading(
+            format!("Block {}", header.height),
+            19.,
+            theme.ink,
+        ));
+        let (label, color) = if inspection.active {
+            ("Active when inspected", theme.green)
+        } else {
+            ("Outside the active chain when inspected", theme.amber)
+        };
+        style::signal(ui, theme, label, color, 13.);
+        row(
+            ui,
+            theme,
+            "Tip height at lookup",
+            &inspection.tip_height.to_string(),
+        );
+        row(
+            ui,
+            theme,
+            "Block timestamp (UTC Unix seconds)",
+            &header.time.to_string(),
+        );
+        row(ui, theme, "Nonce", &header.nonce.to_string());
+        row(
+            ui,
+            theme,
+            "Encoded size",
+            &format!("{} bytes", inspection.encoded_bytes),
+        );
+        if let Ok(work) = cairn::pow::work(&header.target) {
+            row(ui, theme, "Block work", &work.to_string());
+        }
+        for (label, id) in [
+            ("Block ID", &inspection.id),
+            ("Parent ID", &header.parent),
+            ("Witness root", &header.witness_root),
+            ("Target", &header.target),
+        ] {
+            identifier(ui, theme, label, &hex::encode(id));
+        }
+        if let Some(next) = inspection.next {
+            identifier(ui, theme, "Next active block", &hex::encode(next));
+        }
+    });
+    const PAGE_SIZE: usize = 16;
+    let transactions = block.transactions();
+    style::card(ui, theme, 16, |ui| {
+        ui.label(style::heading(
+            format!("Transactions ({})", transactions.len()),
+            17.,
+            theme.ink,
+        ));
+        if transactions.is_empty() {
+            ui.label("This block has no transactions.");
+            return;
+        }
+        let pages = transactions.len().div_ceil(PAGE_SIZE);
+        if pages > 1 {
+            ui.horizontal_wrapped(|ui| {
+                if *page > 0
+                    && style::action(ui, theme, "Previous page", None, false, vec2(0., 32.))
+                        .clicked()
+                {
+                    *page -= 1;
+                }
+                ui.label(format!("Page {} of {pages}", *page + 1));
+                if *page + 1 < pages
+                    && style::action(ui, theme, "Next page", None, false, vec2(0., 32.)).clicked()
+                {
+                    *page += 1;
+                }
+            });
+        }
+        for (index, transaction) in transactions
+            .iter()
+            .enumerate()
+            .skip(*page * PAGE_SIZE)
+            .take(PAGE_SIZE)
+        {
+            let body = transaction.body();
+            let kind = if body.is_coinbase() {
+                "Coinbase"
+            } else {
+                "Transfer"
+            };
+            egui::CollapsingHeader::new(format!(
+                "{} · {kind} · {} outputs",
+                index + 1,
+                body.outputs.len()
+            ))
+            .id_salt((inspection.id, index))
+            .show(ui, |ui| transaction_details(ui, theme, transaction));
+        }
+    });
+}
+
+fn transaction_details(ui: &mut Ui, theme: Theme, transaction: &Transaction) {
+    let body = transaction.body();
+    identifier(ui, theme, "Transaction ID", &hex::encode(transaction.id()));
+    identifier(
+        ui,
+        theme,
+        "Witness ID",
+        &hex::encode(transaction.witness_id()),
+    );
+    row(ui, theme, "Inputs", &body.inputs.len().to_string());
+    for point in &body.inputs {
+        identifier(
+            ui,
+            theme,
+            "Spent output",
+            &format!("{}:{}", hex::encode(point.txid), point.index),
+        );
+    }
+    for output in &body.outputs {
+        identifier(
+            ui,
+            theme,
+            &format!("Output · {} grains", output.amount),
+            &cairn::crypto::address(body.network, &output.owner),
+        );
+    }
+}
+
+fn identifier(ui: &mut Ui, theme: Theme, label: &str, value: &str) {
+    ui.label(RichText::new(label).color(theme.quiet));
+    ui.add(
+        egui::Label::new(RichText::new(value).monospace())
+            .wrap()
+            .selectable(true),
+    );
+}
+
 fn overview(app: &mut NodeApp, ui: &mut Ui, theme: Theme) {
     node_cards(app, ui, theme);
     let Some(node) = app.selected_node() else {
@@ -139,6 +349,13 @@ fn overview(app: &mut NodeApp, ui: &mut Ui, theme: Theme) {
                     Phase::Running => ("Height validated by this node", theme.green),
                 };
                 style::signal(ui, theme, label, hue, 13.);
+                if let Some(status) = &snapshot.status
+                    && style::action(ui, theme, "Inspect tip", None, false, vec2(0., 34.)).clicked()
+                {
+                    app.screen = Screen::Blockchain;
+                    app.inspection.input = status.status.height.to_string();
+                    app.inspect(BlockQuery::Id(status.status.tip));
+                }
                 if phase == Phase::Stopped
                     && style::action(
                         ui,

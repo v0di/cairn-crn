@@ -34,6 +34,7 @@ fn capture(args: &[OsString]) -> eframe::Result<()> {
         Some("overview") => Screen::Overview,
         Some("setup") => Screen::Setup,
         Some("network") => Screen::Network,
+        Some("blockchain") => Screen::Blockchain,
         Some("settings") => Screen::Settings,
         _ => return Err(usage()),
     };
@@ -97,7 +98,10 @@ pub(super) fn example(screen: Screen, appearance: egui::ThemePreference) -> Node
         open_peers: true,
         ..Default::default()
     };
-    if matches!(screen, Screen::Overview | Screen::Network) {
+    if matches!(
+        screen,
+        Screen::Overview | Screen::Network | Screen::Blockchain
+    ) {
         let listener = "[::1]:49371".parse().expect("example endpoint");
         let peer = Peer {
             network: app.network,
@@ -155,6 +159,18 @@ pub(super) fn example(screen: Screen, appearance: egui::ThemePreference) -> Node
             error: None,
         });
         app.select(0);
+    }
+    if screen == Screen::Blockchain {
+        let block = cairn::ledger::Block::genesis(app.network);
+        app.inspection.input = "0".into();
+        app.inspection.result = Some(Ok(cairn::node::BlockInspection {
+            id: block.header.id(),
+            active: true,
+            next: None,
+            tip_height: 0,
+            encoded_bytes: block.encode().len(),
+            block,
+        }));
     }
     app
 }

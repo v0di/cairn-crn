@@ -1,5 +1,7 @@
 # Cairn release status
 
+The [operator application validation](docs/OPERATOR_INSPECTORS_VALIDATION.md) records the current Node and Miner changes, Desktop distribution, verification evidence, and remaining scope.
+
 The current application and node share one Rust core. The normal desktop, Android and iOS package identities are unchanged. The current chain uses a new genesis and network identifier on each network. Legacy wallets and chain databases cannot be opened as current ones.
 
 - The final engineering pass starts from `c821f2bfa4dec9fb19f8333031e41f090fa0f949`. The baseline Windows release suite passed all 31 tests.

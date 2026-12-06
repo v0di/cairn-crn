@@ -102,6 +102,31 @@ fn example(screen: Screen, appearance: egui::ThemePreference) -> MinerApp {
     app.last_session.elapsed = Duration::from_secs(189);
     app.last_session.height = Some(184);
     app.last_session.accepted = 2;
+    if screen == Screen::Mining {
+        let mut header = cairn::ledger::Block::genesis(app.network).header;
+        header.height = 184;
+        header.parent = [0x9b; 64];
+        app.last_session.template = Some(std::sync::Arc::new(cairn::miner::TemplateDetails {
+            source: app.endpoints[0],
+            request_time: Duration::from_millis(18),
+            subsidy: cairn::ledger::subsidy(header.height),
+            header,
+            coinbase: [0x75; 64],
+            offered_transactions: 3,
+            offered_fees: 7000,
+        }));
+        app.last_session.workers = std::sync::Arc::new(
+            (0..4)
+                .map(|index| cairn::pow::WorkerBatch {
+                    first: 64 + index,
+                    last: 124 + index,
+                    stride: 4,
+                    attempts: 16,
+                    elapsed: Duration::from_millis(1180 + 22 * index),
+                })
+                .collect(),
+        );
+    }
     for (at, height, id) in [(1796500860, 183, 0xaf), (1796500792, 182, 0x3e)] {
         app.last_session.activity.push_back(Activity {
             at,

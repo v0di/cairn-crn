@@ -117,6 +117,9 @@ struct Snapshot {
     samples: VecDeque<f64>,
     height: Option<u32>,
     peers: usize,
+    template: Option<Arc<miner::TemplateDetails>>,
+    workers: Arc<Vec<pow::WorkerBatch>>,
+    submission: Option<(Digest, u64, bool)>,
     elapsed: Duration,
     note: String,
     activity: VecDeque<Activity>,
@@ -126,7 +129,15 @@ impl Snapshot {
     fn record(&mut self, event: Event, elapsed: Duration) {
         self.elapsed = elapsed;
         match event {
-            Event::Connecting => self.stage = Stage::Checking,
+            Event::Connecting => {
+                self.stage = Stage::Checking;
+                self.height = None;
+                self.peers = 0;
+                self.note.clear();
+                self.template = None;
+                self.workers = Arc::default();
+            }
+            Event::Template(details) => self.template = Some(Arc::from(details)),
             Event::Hashing { height, peers } => {
                 self.stage = Stage::Hashing;
                 self.height = Some(height);
@@ -142,7 +153,14 @@ impl Snapshot {
                 }
                 self.samples.push_back(rate);
             }
+            Event::Workers(workers) => self.workers = Arc::new(workers),
+            Event::Submitting { id, nonce } => self.submission = Some((id, nonce, false)),
             Event::Accepted { height, id } => {
+                if let Some((submitted, _, accepted)) = &mut self.submission
+                    && *submitted == id
+                {
+                    *accepted = true;
+                }
                 self.accepted = self.accepted.saturating_add(1);
                 self.push_activity(ActivityKind::Accepted { height, id });
             }
@@ -451,6 +469,46 @@ mod tests {
         app.node_input = cairn::node::invitation(node);
         assert!(app.add_node().is_err());
         assert_eq!(app.endpoints, [node]);
+    }
+
+    #[test]
+    fn new_round_discards_worker_snapshot_and_preserves_last_submission_evidence() {
+        let mut snapshot = Snapshot::default();
+        snapshot.record(
+            Event::Workers(vec![pow::WorkerBatch {
+                first: 9,
+                last: 9,
+                stride: 1,
+                attempts: 1,
+                elapsed: Duration::from_millis(31),
+            }]),
+            Duration::ZERO,
+        );
+        snapshot.record(
+            Event::Submitting {
+                id: [2; 64],
+                nonce: 9,
+            },
+            Duration::ZERO,
+        );
+        snapshot.record(
+            Event::Accepted {
+                id: [1; 64],
+                height: 2,
+            },
+            Duration::ZERO,
+        );
+        assert_eq!(snapshot.submission, Some(([2; 64], 9, false)));
+        snapshot.record(
+            Event::Accepted {
+                id: [2; 64],
+                height: 3,
+            },
+            Duration::ZERO,
+        );
+        snapshot.record(Event::Connecting, Duration::ZERO);
+        assert!(snapshot.workers.is_empty());
+        assert_eq!(snapshot.submission, Some(([2; 64], 9, true)));
     }
 
     #[test]

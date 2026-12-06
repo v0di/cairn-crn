@@ -199,6 +199,9 @@ impl RunningNode {
     pub fn local_status(&self) -> RunResult<node::LocalStatus> {
         self.node.local_status()
     }
+    pub fn inspect_block(&self, query: node::BlockQuery) -> RunResult<node::BlockInspection> {
+        self.node.inspect_block(query)
+    }
     pub fn traffic(&self) -> &crate::traffic::Traffic {
         self.node.traffic()
     }

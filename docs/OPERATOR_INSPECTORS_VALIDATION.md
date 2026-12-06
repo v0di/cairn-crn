@@ -1,0 +1,55 @@
+# Cairn operator applications and release validation
+
+Baseline source revision: `57bb313619e750c6f5ea20ea1797ebcd3e5426e3`.
+
+## Operator changes
+
+| Area | Implementation | Verification |
+| --- | --- | --- |
+| Blockchain inspector | Node accepts an active height or a complete block ID for the selected running local profile. Overview opens the exact displayed tip. Lookups use the profile's worker and a bounded request channel. Changing the profile discards the pending receiver and displayed block. | The core test checks archive lookup by both keys, the canonical genesis body, missing records, and an unchanged active tip. The desktop parser test covers malformed IDs and height overflow. |
+| Block and transaction details | The inspector shows active-branch membership at lookup, the lookup's tip height, header data, work, encoded bytes, and next active block where available. Transactions are listed 16 at a time. Each opens its IDs, spent outpoints and outputs. | Fixture captures exercise both themes and two sizes. The desktop layout suite checks Inspector cards with the rest of the application's navigation. |
+| Genesis lookup | Genesis is defined by the network and its index entry has no normal archived block body. The first optimized test run exposed a missing-body error at height zero. After the fix, the inspector reconstructs the canonical genesis block for the active height-zero entry and checks its ID and witness root. Other missing block bodies still fail explicitly. | The same lookup regression passed in the subsequent optimized core run. |
+| Mining template | Miner exposes the authenticated provider endpoint, request and header-check duration, candidate height and timestamp, parent, target, witness root, coinbase ID, and subsidy. It distinguishes provider-offered transactions and fees from the current subsidy-only candidate. | The UI uses events from the existing verified-header mining path. No reward or proof rules were changed. |
+| CPU workers | The Mining view shows each worker's assigned first and last nonces, stride, completed hashes, computation duration, and measured rate for the last completed batch. It also shows the latest submitted solution and whether an authenticated node confirmed acceptance. | A core test covers the maximum nonce, cancellation, and exact observed count. A desktop regression checks that only the matching solution is marked accepted and earlier worker readings are discarded when a new round starts. |
+
+## Data and security boundaries
+
+- Blockchain lookups are read-only. Storage and active-branch metadata are captured together under the existing node state lock. Canonical block decoding and commitment verification happen after releasing the lock. The UI keeps one result for the selected node and marks branch membership as of the lookup.
+- Worker measurements summarize actual CPU work. A new mining round clears the template and worker view until fresh data arrives. Coinbases and submitted rewards continue through the existing proof and consensus checks. Miner still constructs subsidy-only candidates in the independent service path.
+- The preceding transfer-statistics work remains in the Windows and Android Wallet and in the Node and Miner connection views. [Transport accounting and scope](CONNECTIVITY_AND_TRAFFIC.md)
+- Existing first-contact identity verification remains mandatory. Connecting to a previously unknown IP and port by itself cannot establish an expected node public key in the current protocol. Address-only first contact and removal of connection codes remain open. Existing authenticated discovery and public-service access continue to use the established protocol.
+- Peer-session diagnostics, complete per-peer historical charts and synchronization-specific attribution remain incomplete. The Inspector currently exposes transaction inputs as outpoints. It does not derive historical input values or fees.
+
+## Executed checks
+
+The host ran Windows x64 with Rust 1.100.0 and eight logical processors. Network and wallet tests used isolated profiles. The Windows test and benchmark runs overlapped build activity.
+
+| Command or check | Observed result |
+| --- | --- |
+| `cargo fmt --all --check` and `cargo fmt --manifest-path wallet-ui/desktop/Cargo.toml --all --check` | Passed. |
+| `cargo clippy --locked --offline --all-targets --all-features -- -D warnings` on the root and `wallet-ui/desktop/Cargo.toml` manifests | Passed on the final Rust changes. |
+| `cargo test --release --locked --offline --all-targets --all-features` | 39 passed. Chain and storage tests took 81.64 s, wallet/client integration took 66.09 s, and the four network tests took 164.87 s. The network suite exercised five-node sync, relay, reorganization and authenticated loopback service isolation. |
+| `cargo test --locked --offline --manifest-path wallet-ui/desktop/Cargo.toml --all-targets --features visual-fixtures` | 33 passed on Windows. The optional render measurement was run separately. Node tests took 83.89 s and included separate running Regtest and Testnet profiles. Wallet UI tests took 206.47 s. |
+| Wallet test executable with `--ignored --exact interface_tests::activity_render_measurement --nocapture` | 100 headless debug renders each at 50, 100 and 1,000 rows. Median elapsed times were 11.782, 15.280 and 9.510 ms. The corresponding p95 values were 21.000, 53.258 and 35.674 ms. The sampled view produced 104 painted shapes at each history size. These figures are for the headless renderer under concurrent build load. |
+| `tools/repeat-network.ps1 -NetworkTest <optimized network test executable> -Repeats 2` | Both isolated workloads passed in 121.672 s and 115.173 s under concurrent build activity. Seven processes peaked at 540.19 and 540.42 MiB of aggregate working set, 478.16 and 478.44 MiB of private memory, 994 and 995 handles, and 88 and 90 threads. Sampling interval was 200 ms. |
+| `tools/build-android.ps1 -Offline` with the pinned r30 NDK and JDK 21 | Native arm64 and x86-64 builds completed. Gradle built the signed development APK and unsigned Android App Bundle. Alignment and APK signature checks passed. |
+| Android Gradle `--offline --no-daemon --max-workers=2 --rerun-tasks testLiveDebugUnitTest testPreviewDebugUnitTest lintLiveRelease` | 32 tests passed, split evenly between live and preview. Release lint passed. Gradle took 5m 55s with 63 tasks executed. The SDK directory duplication and Java/Gradle deprecation warnings remain. |
+| OSV `/v1/querybatch` on 2026-12-06 | Queried 471 unique locked Rust package versions. The only matches were three RustSec informational maintenance notices. Locked target graphs for Windows desktop, Linux CLI and the two Android ABIs excluded all three packages. [zvariant](https://rustsec.org/advisories/RUSTSEC-2026-0370.html), [zbus_names](https://rustsec.org/advisories/RUSTSEC-2026-0371.html), [zvariant_derive](https://rustsec.org/advisories/RUSTSEC-2026-0372.html) |
+
+The first strict lint run flagged the placement of a test module before the benchmark helper. The module was moved. The final passes include the genesis lookup correction.
+
+The Regtest repeat is a short workload. Its concurrent build activity limits comparison with past runs. No before-and-after application latency, packet-loss soak, Android handset run, or iOS runtime result is inferred from these checks.
+
+## Desktop delivery and evidence
+
+- `cargo build --release --locked --offline --manifest-path wallet-ui/desktop/Cargo.toml --bins` built all three Windows desktop apps. The exact executables opened independent native windows and exited cleanly on a normal close request. The delivered SHA-256 sums matched the tested executables. The existing Wallet shortcut now points to the checked Wallet executable.
+- `tools/package-independent-windows.ps1` built the Node, Wallet, and Miner CLI executables from two separate clean source directories. Each binary was byte-identical between the two builds. They passed the packaged-path and private-data pattern scan. `tools/smoke-independent-windows.ps1` checked the three archives and their extracted executables, all three genesis identities, preservation of an archive on wrong-network verification, and agreement after recovery.
+- The Linux build used `cargo build --target x86_64-unknown-linux-musl --release --locked --offline --bin cairn-node --bin cairn-wallet --bin cairn-miner`. The initial cross-link provided duplicate C runtime startup symbols. Zig compiled the C dependency sources and Rust's bundled LLD linked against Rust's musl startup objects in the successful build. The pinned Zig archive was hash-checked against the publisher's manifest. [Official Zig download index](https://ziglang.org/download/index.json)
+- `tools/package-independent-linux.ps1` verified that all three Linux bundles contain static x86-64 binaries. Scan and license collection covered all three packages, with notices for 113 resolved dependencies. Extracted binaries matched the packaged hashes and passed `tools/test-linux-vm.ps1 -IndependentBinDirectory <extracted binaries>` in the offline Alpine guest, including all three genesis identities, wrong-network rejection and recovery. The guest exited successfully. Linux received one successful build and smoke run in this pass.
+- Native screenshots from compiled visual fixtures are in `dist/independent/screenshots`. The captured Node layouts are 980 points in light mode and 450 in dark mode. The Miner captures reverse those theme and width combinations. Automated layout checks covered both sizes in both themes. The new screenshots have the filenames `node-blockchain-*` and `miner-mining-*` and use synthetic data.
+- Android’s APK and AAB are in `dist/independent/android-development`. The archive scan verified both native ABIs in each file and checked all members for local paths and token-like strings. The APK uses development signing and the AAB is unsigned.
+- A final binary comparison found that the earlier APK contained an arm64 library from before the genesis-inspector correction. Both Android architectures were rebuilt and repackaged. The four ABI entries across the delivered APK and AAB match the corresponding final-source libraries byte for byte. The repackaged APK passed signature and alignment checks.
+- ADB reported zero authorized devices. The read-only emulator attempt used a fresh x86-64 profile and the installed Android 36 image. This machine lacks the Android Emulator hypervisor driver, and the software-only guest did not finish booting within the three-minute test budget. APK launch and camera behavior remain unverified on this run. iOS builds and runtime tests were outside the available Windows toolchain.
+- Evidence from the repeated workload, renderer, Android tests, Android package inspection, dependency checks and native Windows launch is in `dist/independent/verification`.
+
+The ten explicitly identified older release files were moved out of the Desktop distribution directory with SHA-256 verification. Live wallet files, node archives, and operator configurations were outside the cleanup scope.

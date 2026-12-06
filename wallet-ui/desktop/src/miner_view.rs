@@ -42,7 +42,7 @@ pub(super) fn show(app: &mut MinerApp, ui: &mut Ui) {
             .show(ui, |ui| {
                 match app.screen {
                     Screen::Overview => overview(app, ui, theme, &snapshot),
-                    Screen::Mining => mining(app, ui, theme),
+                    Screen::Mining => mining(app, ui, theme, &snapshot),
                     Screen::Connections => connections(app, ui, theme, &snapshot),
                     Screen::Activity => activity(ui, theme, &snapshot),
                     Screen::Settings => settings(app, ui, theme),
@@ -272,7 +272,8 @@ fn hash_chart(ui: &mut Ui, theme: Theme, snapshot: &Snapshot) {
     }
 }
 
-fn mining(app: &mut MinerApp, ui: &mut Ui, theme: Theme) {
+fn mining(app: &mut MinerApp, ui: &mut Ui, theme: Theme, snapshot: &Snapshot) {
+    inspection(ui, theme, snapshot);
     ui.label(style::heading("Mining setup", 21., theme.ink));
     let active = app.job.is_some();
     ui.add_enabled_ui(!active, |ui| {
@@ -351,6 +352,115 @@ fn mining(app: &mut MinerApp, ui: &mut Ui, theme: Theme) {
         );
     } else {
         start_or_configure(app, ui, theme);
+    }
+}
+
+fn inspection(ui: &mut Ui, theme: Theme, snapshot: &Snapshot) {
+    style::card(ui, theme, 16, |ui| {
+        egui::CollapsingHeader::new("Mining template")
+            .default_open(true)
+            .show(ui, |ui| {
+                let Some(template) = &snapshot.template else {
+                    ui.label("A template appears after the miner verifies a node's chain tip.");
+                    return;
+                };
+                let header = &template.header;
+                row(ui, theme, "Candidate height", &header.height.to_string());
+                row(ui, theme, "Provider", &template.source.endpoint.to_string());
+                row(
+                    ui,
+                    theme,
+                    "Template request",
+                    &format!("{:.1} ms", template.request_time.as_secs_f64() * 1000.),
+                );
+                row(ui, theme, "Candidate timestamp", &timestamp(header.time));
+                row(ui, theme, "Subsidy (grains)", &template.subsidy.to_string());
+                row(ui, theme, "Included fee (grains)", "0");
+                row(
+                    ui,
+                    theme,
+                    "Provider-offered transactions",
+                    &template.offered_transactions.to_string(),
+                );
+                row(
+                    ui,
+                    theme,
+                    "Provider-offered fees (grains)",
+                    &template.offered_fees.to_string(),
+                );
+                for (label, value) in [
+                    ("Parent block", &header.parent),
+                    ("Proof-of-work target", &header.target),
+                    ("Candidate witness root", &header.witness_root),
+                    ("Coinbase transaction", &template.coinbase),
+                ] {
+                    ui.label(RichText::new(label).color(theme.quiet));
+                    ui.add(egui::Label::new(RichText::new(hex::encode(value)).monospace()).wrap());
+                }
+            });
+    });
+    style::card(ui, theme, 16, |ui| {
+        egui::CollapsingHeader::new("CPU workers · latest completed batch")
+            .default_open(true)
+            .show(ui, |ui| {
+                row(
+                    ui,
+                    theme,
+                    "Proof of work",
+                    &format!(
+                        "Argon2d · {} MiB per worker · {} passes · {} lane",
+                        pow::MEMORY_KIB / 1024,
+                        pow::PASSES,
+                        pow::LANES
+                    ),
+                );
+                if snapshot.workers.is_empty() {
+                    ui.label("Worker measurements appear after the first batch.");
+                }
+                for (index, worker) in snapshot.workers.iter().enumerate() {
+                    let rate = (!worker.elapsed.is_zero())
+                        .then(|| worker.attempts as f64 / worker.elapsed.as_secs_f64());
+                    egui::CollapsingHeader::new(format!(
+                        "Worker {} · {} hashes · {}",
+                        index + 1,
+                        worker.attempts,
+                        format_rate(rate)
+                    ))
+                    .id_salt(index)
+                    .show(ui, |ui| {
+                        row(
+                            ui,
+                            theme,
+                            "Assigned nonces",
+                            &format!("{}–{}", worker.first, worker.last),
+                        );
+                        row(ui, theme, "Nonce stride", &worker.stride.to_string());
+                        row(
+                            ui,
+                            theme,
+                            "Worker duration",
+                            &format!("{:.2} s", worker.elapsed.as_secs_f64()),
+                        );
+                    });
+                }
+            });
+    });
+    if let Some((id, nonce, accepted)) = snapshot.submission {
+        style::card(ui, theme, 16, |ui| {
+            ui.label(style::heading("Latest solution", 16., theme.ink));
+            row(
+                ui,
+                theme,
+                "Submission",
+                if accepted {
+                    "Accepted by a node"
+                } else {
+                    "Awaiting acceptance evidence"
+                },
+            );
+            row(ui, theme, "Nonce", &nonce.to_string());
+            ui.add(egui::Label::new(RichText::new(hex::encode(id)).monospace()).wrap());
+        });
     }
 }
 
