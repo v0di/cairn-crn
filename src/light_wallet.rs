@@ -80,6 +80,17 @@ impl WalletScan {
         policy: FilterPolicy,
         stop: &AtomicBool,
     ) -> RunResult<()> {
+        self.scan_batch(headers, clients, policy, stop, u32::MAX)
+    }
+
+    pub(crate) fn scan_batch(
+        &mut self,
+        headers: &HeaderChain,
+        clients: &mut [Client],
+        policy: FilterPolicy,
+        stop: &AtomicBool,
+        limit: u32,
+    ) -> RunResult<()> {
         if headers.tip().network != self.network
             || clients
                 .iter()
@@ -88,7 +99,12 @@ impl WalletScan {
             return Err("wallet-scan-network".into());
         }
         self.rewind(headers);
-        for height in self.scanned.len() as u32..=headers.tip().height {
+        let start = self.scanned.len() as u32;
+        let end = headers
+            .tip()
+            .height
+            .min(start.saturating_add(limit.saturating_sub(1)));
+        for height in start..=end {
             if stop.load(Ordering::Relaxed) {
                 return Err("wallet-scan-cancelled".into());
             }
@@ -172,10 +188,11 @@ impl WalletScan {
         amount: u64,
         fee: u64,
     ) -> RunResult<LocalDraft> {
+        self.prepare_priced(headers, sender, recipient, Some(amount), Price::Fee(fee))
+    }
+
+    pub(crate) fn spendable_coins(&self, headers: &HeaderChain) -> RunResult<Vec<AvailableCoin>> {
         let status = self.current(headers)?;
-        if self.owners.len() != 1 || !self.owners.contains(&sender) {
-            return Err("wallet-payment-owner".into());
-        }
         let mut coins: Vec<_> = self
             .coins
             .iter()
@@ -187,7 +204,23 @@ impl WalletScan {
             .collect();
         coins.sort_unstable_by(|a, b| b.amount.cmp(&a.amount).then_with(|| a.point.cmp(&b.point)));
         coins.truncate(transaction::MAX_ITEMS);
-        let (count, amount, fee, change) = quote(&coins, Some(amount), Price::Fee(fee))?;
+        Ok(coins)
+    }
+
+    pub(crate) fn prepare_priced(
+        &self,
+        headers: &HeaderChain,
+        sender: Digest,
+        recipient: Digest,
+        amount: Option<u64>,
+        price: Price,
+    ) -> RunResult<LocalDraft> {
+        let status = self.current(headers)?;
+        if self.owners.len() != 1 || !self.owners.contains(&sender) {
+            return Err("wallet-payment-owner".into());
+        }
+        let coins = self.spendable_coins(headers)?;
+        let (count, amount, fee, change) = quote(&coins, amount, price)?;
         let inputs = coins[..count].iter().map(|coin| coin.point).collect();
         let mut outputs = vec![Output {
             amount,
@@ -222,6 +255,46 @@ impl WalletScan {
                 input_count: count,
             },
         })
+    }
+
+    pub(crate) fn scanned_height(&self) -> u32 {
+        self.scanned.len().saturating_sub(1) as u32
+    }
+
+    pub(crate) fn reserved_by(&self, headers: &HeaderChain, tx: &Transaction) -> RunResult<u64> {
+        let spend_height = self.current(headers)?.height.saturating_add(1);
+        tx.body()
+            .inputs
+            .iter()
+            .try_fold(0, |total, point| {
+                transaction::add_amount(
+                    total,
+                    self.coins
+                        .get(point)
+                        .filter(|coin| coin.maturity <= spend_height)
+                        .map_or(0, |coin| coin.amount),
+                )
+            })
+            .map_err(Into::into)
+    }
+
+    pub(crate) fn pending_debit(&self, tx: &Transaction, owner: Digest) -> RunResult<Option<i128>> {
+        let mut inputs = 0;
+        for point in &tx.body().inputs {
+            let Some(coin) = self.coins.get(point) else {
+                return Ok(None);
+            };
+            inputs = transaction::add_amount(inputs, coin.amount)?;
+        }
+        let change = tx
+            .body()
+            .outputs
+            .iter()
+            .filter(|output| output.owner == owner)
+            .try_fold(0, |total, output| {
+                transaction::add_amount(total, output.amount)
+            })?;
+        Ok(Some(i128::from(inputs) - i128::from(change)))
     }
 
     fn current(&self, headers: &HeaderChain) -> RunResult<Status> {

@@ -176,41 +176,53 @@ impl HeaderChain {
     pub fn synchronize(&mut self, client: &mut Client, stop: &AtomicBool) -> crate::RunResult<()> {
         let mut cursor = None;
         loop {
+            cursor = self.synchronize_page(client, cursor, stop)?;
+            if cursor.is_none() {
+                return Ok(());
+            }
+        }
+    }
+
+    pub(crate) fn synchronize_page(
+        &mut self,
+        client: &mut Client,
+        cursor: Option<Digest>,
+        stop: &AtomicBool,
+    ) -> crate::RunResult<Option<Digest>> {
+        if stop.load(Ordering::Relaxed) {
+            return Err("header-sync-cancelled".into());
+        }
+        let locators = self.locators(cursor)?;
+        let headers = client.headers(&locators)?;
+        let Some(first) = headers.first() else {
+            let remote = client.status()?;
+            if self
+                .entries
+                .get(&remote.tip)
+                .is_none_or(|entry| entry.header.height != remote.height)
+            {
+                return Err("headers-incomplete".into());
+            }
+            return Ok(None);
+        };
+        if !locators.contains(&first.parent)
+            || headers
+                .windows(2)
+                .any(|pair| pair[0].id() != pair[1].parent)
+        {
+            return Err("headers-page-continuity".into());
+        }
+        let last = headers.last().ok_or("headers-empty")?.id();
+        if cursor == Some(last) {
+            return Err("headers-page-repeated".into());
+        }
+        let clock = crate::now();
+        for header in headers {
             if stop.load(Ordering::Relaxed) {
                 return Err("header-sync-cancelled".into());
             }
-            let locators = self.locators(cursor)?;
-            let headers = client.headers(&locators)?;
-            let Some(first) = headers.first() else {
-                let remote = client.status()?;
-                if self
-                    .entries
-                    .get(&remote.tip)
-                    .is_none_or(|entry| entry.header.height != remote.height)
-                {
-                    return Err("headers-incomplete".into());
-                }
-                return Ok(());
-            };
-            if !locators.contains(&first.parent)
-                || headers
-                    .windows(2)
-                    .any(|pair| pair[0].id() != pair[1].parent)
-            {
-                return Err("headers-page-continuity".into());
-            }
-            let last = headers.last().ok_or("headers-empty")?.id();
-            if cursor == Some(last) {
-                return Err("headers-page-repeated".into());
-            }
-            let clock = crate::now();
-            for header in headers {
-                if stop.load(Ordering::Relaxed) {
-                    return Err("header-sync-cancelled".into());
-                }
-                self.accept(header, clock)?;
-            }
-            cursor = Some(last);
+            self.accept(header, clock)?;
         }
+        Ok(Some(last))
     }
 }

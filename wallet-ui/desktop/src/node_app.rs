@@ -2,96 +2,258 @@
 #![cfg_attr(all(target_os = "windows", not(test)), windows_subsystem = "windows")]
 
 use std::{
+    net::SocketAddr,
     path::PathBuf,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
     thread::{self, JoinHandle},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use cairn::{
     Network, RunResult,
-    node::{LocalStatus, PublicServices, parse_invitation},
+    node::{LocalStatus, Peer, PublicServices, parse_invitation},
     operator::{Launch, RunningNode},
+    traffic::{Report as TrafficReport, Sampler},
 };
+use cairn_wallet_desktop::{operator_shell, style};
 use eframe::egui::{self, Ui};
 use zeroize::Zeroizing;
 
-mod operator_shell;
+#[cfg(any(test, feature = "visual-fixtures"))]
+#[path = "node_fixture.rs"]
+mod fixture;
+mod qr;
+#[path = "node_operator_view.rs"]
+mod view;
+
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+enum Screen {
+    #[default]
+    Overview,
+    Setup,
+    Network,
+    Settings,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Phase {
+    Stopped,
+    Starting,
+    Running,
+    Stopping,
+}
 
 struct NodeApp {
+    screen: Screen,
+    appearance: egui::ThemePreference,
     network: Network,
     directory: String,
     bind: String,
     advertise: String,
     bootstrap: String,
     password: Zeroizing<String>,
+    reveal_password: bool,
     services: PublicServices,
     open_peers: bool,
-    job: Option<Job>,
+    nodes: Sessions,
+    selected: Option<usize>,
+    close_when_stopped: bool,
+    copied: Option<Instant>,
+    connection_qr: Option<egui::TextureHandle>,
     error: String,
 }
 
 impl Default for NodeApp {
     fn default() -> Self {
         Self {
+            screen: Screen::Overview,
+            appearance: egui::ThemePreference::System,
             network: Network::Regtest,
             directory: String::new(),
             bind: "127.0.0.1:0".into(),
             advertise: String::new(),
             bootstrap: String::new(),
             password: Zeroizing::new(String::new()),
+            reveal_password: false,
             services: PublicServices::default(),
             open_peers: false,
-            job: None,
+            nodes: Sessions::default(),
+            selected: None,
+            close_when_stopped: false,
+            copied: None,
+            connection_qr: None,
             error: String::new(),
         }
     }
 }
 
+struct Connection {
+    listener: SocketAddr,
+    peer: Peer,
+    code: String,
+    started: Instant,
+    bootstrap_count: usize,
+}
+
 #[derive(Default)]
-struct View {
+struct Snapshot {
+    connection: Option<Arc<Connection>>,
     status: Option<LocalStatus>,
-    listener: String,
-    details: String,
     bytes: Option<u64>,
+    traffic: TrafficReport,
+}
+
+#[derive(Default)]
+struct Sessions(Vec<NodeSession>);
+
+impl Drop for Sessions {
+    fn drop(&mut self) {
+        for node in &self.0 {
+            node.stop();
+        }
+    }
+}
+
+struct NodeSession {
+    config: Launch,
+    services: PublicServices,
+    job: Option<Job>,
+    snapshot: Arc<Snapshot>,
+    error: Option<String>,
+}
+
+impl NodeSession {
+    fn stop(&self) {
+        if let Some(job) = &self.job {
+            job.stop.store(true, Ordering::Relaxed);
+        }
+    }
+
+    fn phase(&self) -> Phase {
+        match &self.job {
+            Some(job) if job.stop.load(Ordering::Relaxed) => Phase::Stopping,
+            _ if self.snapshot.connection.is_some() => Phase::Running,
+            Some(_) => Phase::Starting,
+            None => Phase::Stopped,
+        }
+    }
+
+    fn poll(&mut self) -> bool {
+        let Some(job) = &mut self.job else {
+            return false;
+        };
+        if job.thread.as_ref().is_some_and(JoinHandle::is_finished) {
+            if let Some(thread) = job.thread.take() {
+                self.error = thread
+                    .join()
+                    .unwrap_or_else(|_| Err("Node worker stopped unexpectedly.".into()))
+                    .err();
+            }
+            self.job = None;
+            self.snapshot = Arc::default();
+            return true;
+        }
+        if let Ok(view) = job.view.try_lock() {
+            self.snapshot = Arc::clone(&view);
+        }
+        false
+    }
 }
 
 struct Job {
     stop: Arc<AtomicBool>,
-    view: Arc<Mutex<View>>,
-    thread: JoinHandle<Result<(), String>>,
+    view: Arc<Mutex<Arc<Snapshot>>>,
+    thread: Option<JoinHandle<Result<(), String>>>,
+}
+
+impl Drop for Job {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
 }
 
 impl NodeApp {
-    fn start(&mut self, create: bool) -> RunResult<()> {
-        if self.directory.is_empty() || self.password.len() < 12 || self.bootstrap.len() > 8192 {
-            return Err("Choose a profile directory and enter the node identity password (12 bytes or more).".into());
+    fn launch_config(&self) -> RunResult<Launch> {
+        if self.directory.trim().is_empty() {
+            return Err("Choose a node profile folder.".into());
+        }
+        if self.password.len() < 12 {
+            return Err("Enter the node identity password (at least 12 bytes).".into());
+        }
+        if self.bootstrap.len() > 8192 {
+            return Err("Bootstrap connection codes must fit within 8 KiB.".into());
         }
         let bootstrap = self
             .bootstrap
             .split_whitespace()
-            .map(parse_invitation)
-            .collect::<RunResult<Vec<_>>>()?;
-        let config = Launch {
+            .map(|code| {
+                let peer = parse_invitation(code)
+                    .map_err(|_| "A bootstrap node connection code is invalid.")?;
+                if peer.network != self.network {
+                    return Err("A bootstrap node belongs to a different network.");
+                }
+                Ok(peer)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        if bootstrap.len() > 16 {
+            return Err("Add up to 16 bootstrap nodes.".into());
+        }
+        Ok(Launch {
             network: self.network,
             directory: PathBuf::from(&self.directory),
-            bind: self.bind.trim().parse()?,
+            bind: self
+                .bind
+                .trim()
+                .parse()
+                .map_err(|_| "Enter a valid listen IP address and port.")?,
             advertise: if self.advertise.trim().is_empty() {
                 None
             } else {
-                Some(self.advertise.trim().parse()?)
+                Some(
+                    self.advertise
+                        .trim()
+                        .parse()
+                        .map_err(|_| "Enter a valid advertised IP address and port.")?,
+                )
             },
             bootstrap,
             wallet_ids: Default::default(),
             open_peers: self.open_peers,
-        };
+        })
+    }
+
+    fn start(&mut self, create: bool) -> RunResult<()> {
+        if self.close_when_stopped {
+            return Err("Wait for the application to finish shutting down.".into());
+        }
+        let mut config = self.launch_config()?;
+        let absolute = std::path::absolute(&config.directory)?;
+        let canonical = absolute.canonicalize();
+        config.directory = canonical.unwrap_or(absolute);
+        let existing = self.nodes.0.iter().position(|node| {
+            node.config.directory == config.directory
+                || node
+                    .config
+                    .directory
+                    .canonicalize()
+                    .is_ok_and(|path| path == config.directory)
+        });
+        if existing.is_some_and(|index| self.nodes.0[index].job.is_some()) {
+            return Err("This profile already has a node session.".into());
+        }
+        let worker_config = config.clone();
+        let bootstrap_count = config.bootstrap.len();
         let password = std::mem::take(&mut self.password);
+        self.reveal_password = false;
         let services = self.services;
         let stop = Arc::new(AtomicBool::new(false));
-        let view = Arc::new(Mutex::new(View::default()));
+        let view = Arc::new(Mutex::new(Arc::default()));
         let signal = Arc::clone(&stop);
         let state = Arc::clone(&view);
         let thread = thread::Builder::new()
@@ -99,25 +261,31 @@ impl NodeApp {
             .spawn(move || {
                 let run = || -> RunResult<()> {
                     let mut node = RunningNode::start_with_services(
-                        config,
+                        worker_config,
                         password.as_bytes(),
                         create,
                         services,
                     )?;
                     drop(password);
-                    let file = node.directory().join("chain.redb");
-                    let listener = node.listen().to_string();
-                    let details = node.invitation();
+                    let archive = node.directory().join("chain.redb");
+                    let code = node.invitation();
+                    let connection = Arc::new(Connection {
+                        listener: node.listen(),
+                        peer: parse_invitation(&code)?,
+                        code,
+                        started: Instant::now(),
+                        bootstrap_count,
+                    });
+                    let mut traffic = Sampler::default();
                     while !signal.load(Ordering::Relaxed) && node.running() {
-                        let status = node.local_status().ok();
-                        let bytes = std::fs::metadata(&file).ok().map(|info| info.len());
+                        let snapshot = Arc::new(Snapshot {
+                            connection: Some(Arc::clone(&connection)),
+                            status: node.local_status().ok(),
+                            bytes: std::fs::metadata(&archive).ok().map(|info| info.len()),
+                            traffic: traffic.sample(node.traffic()).clone(),
+                        });
                         if let Ok(mut view) = state.lock() {
-                            if let Some(status) = status {
-                                view.status = Some(status);
-                            }
-                            view.listener.clone_from(&listener);
-                            view.details.clone_from(&details);
-                            view.bytes = bytes;
+                            *view = snapshot;
                         }
                         for _ in 0..5 {
                             if signal.load(Ordering::Relaxed) {
@@ -130,139 +298,292 @@ impl NodeApp {
                 };
                 run().map_err(|error| error.to_string())
             })?;
-        self.job = Some(Job { stop, view, thread });
+        let session = NodeSession {
+            config,
+            services,
+            job: Some(Job {
+                stop,
+                view,
+                thread: Some(thread),
+            }),
+            snapshot: Arc::default(),
+            error: None,
+        };
+        let index = if let Some(index) = existing {
+            self.nodes.0[index] = session;
+            index
+        } else {
+            self.nodes.0.push(session);
+            self.nodes.0.len() - 1
+        };
+        self.select(index);
+        self.screen = Screen::Overview;
         Ok(())
     }
 
-    fn form(&mut self, ui: &mut Ui) {
-        ui.horizontal(|ui| {
-            ui.label("Network");
-            operator_shell::network(ui, &mut self.network);
-            if ui.button("Choose profile directory").clicked()
-                && let Some(directory) = rfd::FileDialog::new().pick_folder()
-            {
-                self.directory = directory.to_string_lossy().into_owned();
+    fn selected_node(&self) -> Option<&NodeSession> {
+        self.selected.and_then(|index| self.nodes.0.get(index))
+    }
+
+    fn select(&mut self, index: usize) {
+        self.selected = Some(index);
+        self.copied = None;
+        self.connection_qr = None;
+    }
+
+    fn prepare_restart(&mut self, index: usize) {
+        let node = &self.nodes.0[index];
+        self.network = node.config.network;
+        self.directory = node.config.directory.to_string_lossy().into_owned();
+        self.bind = node.config.bind.to_string();
+        self.advertise = node
+            .config
+            .advertise
+            .map_or_else(String::new, |endpoint| endpoint.to_string());
+        self.bootstrap = node
+            .config
+            .bootstrap
+            .iter()
+            .copied()
+            .map(cairn::node::invitation)
+            .collect::<Vec<_>>()
+            .join("\n");
+        self.open_peers = node.config.open_peers;
+        self.services = node.services;
+        self.password = Zeroizing::default();
+        self.reveal_password = false;
+        self.error.clear();
+        self.screen = Screen::Setup;
+    }
+
+    fn stop(&self) {
+        if let Some(node) = self.selected_node() {
+            node.stop();
+        }
+    }
+
+    fn phase(&self) -> Phase {
+        self.selected_node()
+            .map_or(Phase::Stopped, NodeSession::phase)
+    }
+
+    fn collect_worker(&mut self, ctx: &egui::Context) {
+        if self.nodes.0.iter().any(|node| node.job.is_some())
+            && ctx.input(|input| input.viewport().close_requested())
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.close_when_stopped = true;
+            for node in &self.nodes.0 {
+                node.stop();
             }
-        });
-        operator_shell::field(
-            ui,
-            "Profile directory",
-            &mut self.directory,
-            "Choose an empty or existing directory",
-        );
-        operator_shell::field(ui, "Listen address", &mut self.bind, "127.0.0.1:0");
-        operator_shell::field(ui, "Advertised address", &mut self.advertise, "Optional");
-        ui.label("Bootstrap nodes");
-        ui.add(
-            egui::TextEdit::multiline(&mut self.bootstrap)
-                .hint_text("Public connection details, one per line")
-                .desired_rows(3),
-        );
-        ui.label("Node identity password");
-        ui.add(
-            egui::TextEdit::singleline(&mut *self.password)
-                .password(true)
-                .desired_width(f32::INFINITY),
-        );
-        ui.collapsing("Services", |ui| {
-            ui.checkbox(&mut self.open_peers, "Accept authenticated public peers");
-            ui.checkbox(
-                &mut self.services.wallet_sync,
-                "Serve public wallet synchronization",
-            );
-            ui.checkbox(&mut self.services.mining, "Serve public mining");
-        });
-        ui.add_space(8.0);
-        ui.horizontal_wrapped(|ui| {
-            for (title, create) in [
-                ("Start existing node", false),
-                ("Create or start node", true),
-            ] {
-                if ui.button(title).clicked() {
-                    self.error = self
-                        .start(create)
-                        .err()
-                        .map_or_else(String::new, |error| error.to_string());
-                }
+        }
+        for (index, node) in self.nodes.0.iter_mut().enumerate() {
+            if node.poll() && self.selected == Some(index) {
+                self.copied = None;
+                self.connection_qr = None;
             }
-        });
+        }
+        if self.nodes.0.iter().any(|node| node.job.is_some()) {
+            ctx.request_repaint_after(Duration::from_millis(250));
+        } else if self.close_when_stopped {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
     }
 }
 
 impl eframe::App for NodeApp {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
-        if self
-            .job
-            .as_ref()
-            .is_some_and(|job| job.thread.is_finished())
-            && let Some(job) = self.job.take()
-        {
-            self.error = job
-                .thread
-                .join()
-                .unwrap_or_else(|_| Err("Node worker stopped unexpectedly.".into()))
-                .err()
-                .unwrap_or_default();
-        }
-        let status = match &self.job {
-            Some(job) if job.stop.load(Ordering::Relaxed) => "Shutting down",
-            Some(_) => "Local node session",
-            None => "Node stopped",
-        };
-        operator_shell::heading(ui, "CAIRN Node", status);
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            if let Some(job) = &self.job {
-                ui.ctx().request_repaint_after(Duration::from_millis(250));
-                if let Ok(view) = job.view.try_lock() {
-                    if let Some(status) = &view.status {
-                        ui.heading(format!("Block height {}", status.status.height));
-                        ui.label(format!(
-                            "{} peer sessions · {} pending transactions",
-                            status.peer_sessions, status.pending
-                        ));
-                        ui.label(format!("Chain work {}", status.chain_work));
-                        ui.label(format!("Listening on {}", view.listener));
-                        if let Some(bytes) = view.bytes {
-                            ui.label(format!("Archive {} bytes", bytes));
-                        }
-                        if ui.button("Copy public connection details").clicked() {
-                            ui.ctx().copy_text(view.details.clone());
-                        }
-                    } else {
-                        ui.spinner();
-                        ui.label("Opening the profile");
-                    }
-                }
-                if ui
-                    .add_enabled(
-                        !job.stop.load(Ordering::Relaxed),
-                        egui::Button::new("Stop node"),
-                    )
-                    .clicked()
-                {
-                    job.stop.store(true, Ordering::Relaxed);
-                }
-            } else {
-                self.form(ui);
-            }
-            operator_shell::error(ui, &self.error);
-        });
+        self.collect_worker(ui.ctx());
+        view::show(self, ui);
     }
 }
 
-impl Drop for NodeApp {
-    fn drop(&mut self) {
-        if let Some(job) = self.job.take() {
-            job.stop.store(true, Ordering::Relaxed);
-            let _ = job.thread.join();
-        }
-    }
+fn options() -> eframe::NativeOptions {
+    let mut options = operator_shell::options();
+    options.viewport = options
+        .viewport
+        .with_inner_size([980.0, 690.0])
+        .with_min_inner_size([450.0, 510.0]);
+    options
 }
 
 fn main() -> eframe::Result<()> {
+    #[cfg(feature = "visual-fixtures")]
+    if let Some(result) = fixture::run() {
+        return result;
+    }
     eframe::run_native(
         "CAIRN Node",
-        operator_shell::options(),
-        Box::new(|_| Ok(Box::new(NodeApp::default()))),
+        options(),
+        Box::new(|cc| {
+            style::fonts(&cc.egui_ctx);
+            Ok(Box::new(NodeApp::default()))
+        }),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn two_profiles_run_and_stop_independently() -> RunResult<()> {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_nanos();
+        let dir =
+            std::env::temp_dir().join(format!("cairn-node-ui-{}-{nonce}", std::process::id()));
+        std::fs::create_dir(&dir)?;
+        let result = (|| -> RunResult<()> {
+            let mut app = NodeApp::default();
+            for (name, network) in [("first", Network::Regtest), ("second", Network::Testnet)] {
+                app.directory = dir
+                    .join(name)
+                    .into_os_string()
+                    .into_string()
+                    .map_err(|_| "test directory must be Unicode")?;
+                app.network = network;
+                app.password = Zeroizing::new("isolated test password".into());
+                app.start(true)?;
+            }
+            app.password = Zeroizing::new("isolated test password".into());
+            assert!(app.start(true).is_err());
+            let poll_until = |app: &mut NodeApp, ready: fn(&[NodeSession]) -> bool| {
+                let until = Instant::now() + Duration::from_secs(90);
+                loop {
+                    for node in &mut app.nodes.0 {
+                        node.poll();
+                        assert!(node.error.is_none(), "{:?}", node.error);
+                    }
+                    if ready(&app.nodes.0) {
+                        break;
+                    }
+                    assert!(Instant::now() < until, "node lifecycle timed out");
+                    thread::sleep(Duration::from_millis(25));
+                }
+            };
+            poll_until(&mut app, |nodes| {
+                nodes.iter().all(|node| node.phase() == Phase::Running)
+            });
+            let first = app.nodes.0[0]
+                .snapshot
+                .connection
+                .as_ref()
+                .unwrap()
+                .listener;
+            let second = app.nodes.0[1]
+                .snapshot
+                .connection
+                .as_ref()
+                .unwrap()
+                .listener;
+            assert_ne!(first, second);
+            app.nodes.0[0].stop();
+            poll_until(&mut app, |nodes| nodes[0].phase() == Phase::Stopped);
+            assert_eq!(app.nodes.0[1].phase(), Phase::Running);
+            app.nodes.0[1].stop();
+            poll_until(&mut app, |nodes| nodes[1].phase() == Phase::Stopped);
+            Ok(())
+        })();
+        std::fs::remove_dir_all(dir)?;
+        result
+    }
+
+    #[test]
+    fn setup_defaults_to_a_loopback_listener_with_public_roles_off() {
+        let app = NodeApp {
+            directory: "regtest".into(),
+            password: Zeroizing::new("disposable-password".into()),
+            ..Default::default()
+        };
+        let config = app.launch_config().unwrap();
+        assert!(config.bind.ip().is_loopback());
+        assert_eq!(config.network, Network::Regtest);
+        assert!(!config.open_peers);
+        assert!(!app.services.wallet_sync);
+        assert!(!app.services.mining);
+    }
+
+    #[test]
+    fn setup_rejects_cross_network_bootstrap_and_malformed_addresses() {
+        let mut app = NodeApp {
+            directory: "regtest".into(),
+            password: Zeroizing::new("disposable-password".into()),
+            bootstrap: cairn::node::invitation(Peer {
+                network: Network::Testnet,
+                endpoint: "[::1]:49371".parse().unwrap(),
+                id: [1; 64],
+            }),
+            ..Default::default()
+        };
+        assert!(
+            app.launch_config()
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("different network")
+        );
+        app.bootstrap.clear();
+        app.bind = "::".into();
+        assert!(
+            app.launch_config()
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("listen IP")
+        );
+    }
+
+    #[test]
+    fn every_destination_fits_window_gutters_in_both_themes() {
+        let ctx = egui::Context::default();
+        style::fonts(&ctx);
+        for appearance in [egui::ThemePreference::Light, egui::ThemePreference::Dark] {
+            ctx.set_theme(appearance);
+            for screen in [
+                Screen::Overview,
+                Screen::Setup,
+                Screen::Network,
+                Screen::Settings,
+            ] {
+                for width in [450., 980.] {
+                    let mut app = fixture::example(screen, appearance);
+                    let output = cairn_wallet_desktop::headless_frame(
+                        &ctx,
+                        egui::RawInput {
+                            screen_rect: Some(egui::Rect::from_min_size(
+                                egui::Pos2::ZERO,
+                                egui::vec2(width, 690.),
+                            )),
+                            ..Default::default()
+                        },
+                        |ui| view::show(&mut app, ui),
+                    );
+                    let mut cards = 0;
+                    for shape in output.shapes {
+                        if let egui::Shape::Text(text) = &shape.shape
+                            && text.galley.job.text == "Running"
+                        {
+                            assert_eq!(
+                                text.galley.rows.len(),
+                                1,
+                                "running status must fit at {width}"
+                            );
+                        }
+                        if let egui::Shape::Rect(card) = shape.shape
+                            && card.corner_radius == egui::CornerRadius::same(style::CARD_RADIUS)
+                        {
+                            cards += 1;
+                            assert!(
+                                card.rect.left() >= 21. && card.rect.right() <= width - 21.,
+                                "{screen:?}: {:?} overflows the {width} point window",
+                                card.rect,
+                            );
+                        }
+                    }
+                    assert!(cards >= 2, "{screen:?} did not paint its cards");
+                }
+            }
+        }
+    }
 }

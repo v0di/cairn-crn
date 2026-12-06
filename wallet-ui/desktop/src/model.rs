@@ -1,7 +1,7 @@
 use crate::local_profiles::{LocalProfile, Profiles};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use cairn::{
-    Network, RunResult, crypto, now,
+    Network, RunResult, now,
     operator::RunningNode,
     wallet_client::{Workspace, public_error},
 };
@@ -20,7 +20,9 @@ pub enum Command {
     Open(String),
     SwitchNetwork(String, Option<String>, Option<Box<Command>>),
     Call(Value, Zeroizing<Vec<u8>>),
-    NodeStatus { catalog: bool },
+    NodeStatus {
+        catalog: bool,
+    },
     WalletDirectory(String, WalletDirectoryAction),
     Restore(String, PathBuf, Zeroizing<Vec<u8>>),
     Backup(String, PathBuf, Zeroizing<Vec<u8>>),
@@ -35,6 +37,7 @@ pub enum Command {
     InspectNode(String, String),
     TestNode(String, String),
     PhoneInfo(String, String),
+    #[cfg(feature = "visual-fixtures")]
     StartMining(String, String, u16, u32),
     StopMining(String),
     Watch(WatchScope, Option<String>),
@@ -546,11 +549,12 @@ impl Backend {
                     json!({"address":peer.endpoint.to_string(),"fingerprint":hex::encode(peer.id),"code":code}),
                 )
             }
+            #[cfg(feature = "visual-fixtures")]
             Command::StartMining(id, address, workers, memory) => {
                 if self.selected.as_deref() != Some(&id) {
                     return Err("node-selection".into());
                 }
-                let owner = crypto::decode_address(self.core()?.network(), &address)
+                let owner = cairn::crypto::decode_address(self.core()?.network(), &address)
                     .map_err(|_| "mining-reward-address")?;
                 self.nodes
                     .get_mut(Path::new(&id))
@@ -727,7 +731,7 @@ mod tests {
                 Zeroizing::new(credential.clone()),
             ))?;
             let original_address = str_field(&reopened, "address");
-            crypto::decode_address(Network::Regtest, original_address)?;
+            cairn::crypto::decode_address(Network::Regtest, original_address)?;
             let pending = backend.perform(Command::SwitchNetwork("testnet".into(), None, None))?;
             assert_eq!(pending["setupRequired"], true);
             assert_eq!(backend.profile()?["address"], original_address);

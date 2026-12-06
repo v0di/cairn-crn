@@ -9,5 +9,6 @@
 | Source and artifact delivery | Audit locked dependencies, check binary privacy and hashes, smoke-test packaged binaries and compare clean builds |
 | Harden the current release | Verify conditional wallet refresh, native close admission, parser campaigns and persisted release sequence. See the [engineering record](docs/FINAL_ENGINEERING.md). |
 | Confirm cutover cleanup | Match retired data and modules to the prior protocol before removal. Confirm the Desktop checkout and GitHub source agree with the tested revision. |
+| Independent product clients and services | Run the service, light-chain and cross-node submission tests. Verify portable packages and app separation before changing installed clients or release defaults. See [the acceptance matrix](docs/INDEPENDENT_SERVICES.md#acceptance-gates-still-open). |
 
 See [current status](STATUS.md) and [validation evidence](VALIDATION_REPORT.md).

@@ -12,7 +12,7 @@ mod preferences;
 mod qr;
 mod routes;
 mod statement;
-mod style;
+use cairn_wallet_desktop::style;
 
 use dialogs::AuthDialog;
 use eframe::egui::{
@@ -34,6 +34,7 @@ enum Page {
     Overview,
     Activity,
     Network,
+    #[cfg(feature = "visual-fixtures")]
     Mining,
     Settings,
     Details,
@@ -45,7 +46,12 @@ enum Page {
 
 impl Page {
     fn wallet_required(self) -> bool {
-        !matches!(self, Self::Network | Self::Mining | Self::Settings)
+        match self {
+            Self::Network | Self::Settings => false,
+            #[cfg(feature = "visual-fixtures")]
+            Self::Mining => false,
+            _ => true,
+        }
     }
 
     fn payment_back(self) -> Option<Self> {
@@ -61,6 +67,7 @@ impl Page {
             Self::Overview => "Overview",
             Self::Activity => "Activity",
             Self::Network => "Network",
+            #[cfg(feature = "visual-fixtures")]
             Self::Mining => "Mining",
             Self::Settings => "Settings",
             Self::Details => "Send CRN",
@@ -74,11 +81,10 @@ impl Page {
 
 const ACTIVITY_WIDE_ROW_HEIGHT: f32 = 44.;
 
-const NAVIGATION: [(Page, Icon); 5] = [
+const NAVIGATION: [(Page, Icon); 4] = [
     (Page::Overview, Icon::Dashboard),
     (Page::Activity, Icon::Activity),
     (Page::Network, Icon::Network),
-    (Page::Mining, Icon::Cpu),
     (Page::Settings, Icon::Settings),
 ];
 const TOOLBAR_ICON_SIZE: egui::Vec2 = vec2(34., 37.);
@@ -632,6 +638,8 @@ impl Wallet {
                             self.balance = value["view"]["balance"].clone();
                             self.showing_snapshot = false;
                             self.contact = Some(cairn::now());
+                        } else if value["syncing"] == true {
+                            self.showing_snapshot = self.balance.is_object();
                         }
                         self.watch_after = Instant::now() + Duration::from_secs(3);
                     }
@@ -1049,6 +1057,43 @@ impl Wallet {
 
     fn connection_details(&self, ui: &mut Ui, theme: Theme) {
         let state = str_field(&self.node, "state");
+        if state == "connected"
+            && let Some(traffic) = self.node["traffic"].as_object()
+        {
+            ui.label(node_view::traffic_status(&self.node));
+            if let Some(endpoints) = traffic.get("endpoints").and_then(Value::as_array)
+                && !endpoints.is_empty()
+            {
+                ui.collapsing("Endpoint transfers", |ui| {
+                    for endpoint in endpoints {
+                        ui.label(str_field(endpoint, "endpoint"));
+                        for (name, key, total_key) in [
+                            ("Download", "downRate", "downloaded"),
+                            ("Upload", "upRate", "uploaded"),
+                        ] {
+                            let rate = endpoint[key].as_u64().map_or_else(
+                                || "Measuring…".into(),
+                                |rate| format!("{}/s", node_view::traffic_amount(rate)),
+                            );
+                            let total = endpoint[total_key]
+                                .as_u64()
+                                .map_or_else(|| "—".into(), node_view::traffic_amount);
+                            self.data_row(
+                                ui,
+                                theme,
+                                name,
+                                &format!("{rate} · {total} total"),
+                                false,
+                            );
+                        }
+                    }
+                    ui.label(
+                        RichText::new("Encrypted TCP bytes for this wallet session")
+                            .color(theme.quiet),
+                    );
+                });
+            }
+        }
         let active = self.active_node();
         let label = active
             .map(|node| str_field(node, "name"))
@@ -1089,6 +1134,26 @@ impl Wallet {
             &model::last_contact(self.node["lastContact"].as_u64()),
             false,
         );
+        if let Some(sync) = self.node["walletSync"].as_object() {
+            for (label, key) in [
+                ("Verified height", "verifiedHeight"),
+                ("Scanned height", "scannedHeight"),
+            ] {
+                if let Some(height) = sync.get(key).and_then(Value::as_u64) {
+                    self.data_row(ui, theme, label, &height.to_string(), true);
+                }
+            }
+            if sync.get("complete") != Some(&Value::Bool(true)) {
+                let label = match sync.get("problem").and_then(Value::as_str) {
+                    Some("wallet-filter-quorum-unavailable") => {
+                        "Waiting for a second wallet-sync node"
+                    }
+                    Some(_) => "Wallet scan interrupted. Retrying.",
+                    None => "Verifying headers and scanning filters",
+                };
+                style::signal(ui, theme, label, theme.amber, 13.);
+            }
+        }
         {
             let chain = &self.node["chain"];
             if let Some(peers) = chain["sync"]["peers"]
@@ -1711,6 +1776,7 @@ impl Wallet {
             Page::Activity => self.history(ui, theme, false),
             Page::Review => self.review(ui, theme),
             Page::Network => self.nodes(ui, theme),
+            #[cfg(feature = "visual-fixtures")]
             Page::Mining => self.mining_page(ui, theme),
             Page::Settings => self.settings(ui, theme),
             Page::Details => self.send_details(ui, theme),
@@ -1851,6 +1917,7 @@ fn clear_password_undo(ui: &Ui, id: egui::Id) {
 
 fn public_error(code: &str) -> &str {
     match code {
+        "wallet-scan-incomplete" => "Wait for the wallet to verify and scan the chain.",
         "mining-reward-address" => "Enter a valid reward address for the selected network.",
         "fee-rate-range" | "fee-rate-format" => {
             "Enter a whole fee rate from 0 to 100,000,000 grains per kB."
@@ -2341,15 +2408,7 @@ fn launch_error() -> eframe::Error {
 static KDF_FIXTURE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[cfg(test)]
-fn headless_frame(
-    ctx: &egui::Context,
-    input: egui::RawInput,
-    render: impl FnMut(&mut Ui),
-) -> egui::FullOutput {
-    let mut output = ctx.run_ui(input, render);
-    output.textures_delta.clear();
-    output
-}
+use cairn_wallet_desktop::headless_frame;
 
 #[cfg(test)]
 mod interface_tests {

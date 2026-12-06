@@ -297,19 +297,31 @@ final class Controls {
         if(!owner.scannedNodeNetwork.isEmpty()){
             pane.pair(panel,"Scanned network",WalletActivity.networkTitle(owner.scannedNodeNetwork),false);
         }
-        String identity=owner.profile.isNull("connectionIdentity")?"":owner.profile.optString("connectionIdentity");
-        if(!identity.isEmpty()){
-            description(ui,panel,"Wallet connection identity");
-            var row=ui.row();
-            ui.expand(row,ui.identifier(identity));
-            row.addView(ui.inlineCopy("Copy wallet connection identity",()->owner.copy(identity,"Connection identity copied")));
-            ui.add(panel,row,3);
+        String[] modes={"public","trusted","authorized"};
+        String[] labels={"Public network","Trusted node only","Authorized node"};
+        int mode="trusted".equals(owner.nodeMode)?1:"authorized".equals(owner.nodeMode)?2:0;
+        if(!owner.busy)
+            button(ui,panel,labels[mode],null,false,()->owner.choice("Connection mode",List.of(labels),
+                index->owner.changeNodeMode(modes[index])));
+        if("authorized".equals(owner.nodeMode)){
+            String identity=owner.profile.isNull("connectionIdentity")?"":owner.profile.optString("connectionIdentity");
+            if(!identity.isEmpty()){
+                description(ui,panel,"Wallet connection identity");
+                var row=ui.row();
+                ui.expand(row,ui.identifier(identity));
+                row.addView(ui.inlineCopy("Copy wallet connection identity",()->owner.copy(identity,"Connection identity copied")));
+                ui.add(panel,row,3);
+            }
+            button(ui,panel,identity.isEmpty()?"Create connection identity":"Unlock connection identity",
+                null,false,owner::connectionIdentity);
         }
-        button(ui,panel,identity.isEmpty()?"Create connection identity":"Unlock connection identity",
-            null,false,owner::connectionIdentity);
         field(ui,panel,"Wallet endpoint (IP and port)",owner.nodeAddress,InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_URI,value->{owner.nodeAddress=value;owner.nodeTrustReview=false;},true);
         field(ui,panel,"Node name (optional)",owner.nodeName,InputType.TYPE_CLASS_TEXT,value->owner.nodeName=value);
-        description(ui,panel,"Use the node fingerprint from its operator. Ask the operator to authorize this wallet’s connection identity.");
+        description(ui,panel,switch(owner.nodeMode){
+            case "authorized"->"Ask the node operator to authorize your wallet connection identity.";
+            case "trusted"->"Use only this node and trust the filters it returns.";
+            default->"Compare filters from multiple wallet-sync nodes.";
+        });
         field(ui,panel,"Node identity fingerprint",owner.nodeFingerprint,InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS,value->{owner.nodeFingerprint=value;owner.nodeTrustReview=false;},true);
         if(owner.busy){description(ui,panel,"Verifying the node and its chain…");return;}
         button(ui,panel,"Scan connection QR",SCAN,false,owner::startNodeScan);

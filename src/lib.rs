@@ -21,6 +21,7 @@ pub mod release_policy;
 pub mod service_discovery;
 pub mod store;
 pub mod template;
+pub mod traffic;
 pub mod transaction;
 pub mod transport;
 pub mod wallet;

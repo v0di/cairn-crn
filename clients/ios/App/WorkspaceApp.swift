@@ -441,6 +441,7 @@ private struct WorkspaceScreen: View {
     @State private var scannedNodeNetwork = ""
     @State private var verifiedTrustChange = false
     @State private var nodeTitle = ""
+    @State private var nodeMode = "public"
     @State private var filter = "All"
     @State private var search = ""
     @State private var restoreFile = false
@@ -929,13 +930,22 @@ private struct WorkspaceScreen: View {
             }
             card("Connect to wallet endpoint") {
                 Text(network.capitalized)
-                if let identity = model.wallet["connectionIdentity"] as? String {
+                Picker("Connection mode", selection: $nodeMode) {
+                    Text("Public network").tag("public")
+                    Text("Trusted node only").tag("trusted")
+                    Text("Authorized node").tag("authorized")
+                }
+                .onChange(of: nodeMode) { _, _ in
+                    verifiedTrustChange = false; model.error = ""; connectionPassword = ""
+                }
+                if nodeMode == "authorized" {
+                  if let identity = model.wallet["connectionIdentity"] as? String {
                     Text(identity).font(.footnote.monospaced()).textSelection(.enabled)
                     action("Copy wallet connection identity") { UIPasteboard.general.string = identity }
-                }
-                SecureField("Connection identity password", text: $connectionPassword)
+                  }
+                  SecureField("Connection identity password", text: $connectionPassword)
                     .textContentType(.password)
-                action("Create or unlock connection identity") {
+                  action("Create or unlock connection identity") {
                     let password = Data(connectionPassword.utf8)
                     connectionPassword = ""
                     Task {
@@ -943,13 +953,17 @@ private struct WorkspaceScreen: View {
                             model.adopt(value)
                         }
                     }
-                }.disabled(model.loading || connectionPassword.isEmpty)
+                  }.disabled(model.loading || connectionPassword.isEmpty)
+                }
                 field("Node IP and port", text: $nodeAddress)
                     .onChange(of: nodeAddress) { _, _ in verifiedTrustChange = false; model.error = "" }
                 field("Node name (optional)", text: $nodeTitle)
                 field("Node identity fingerprint", text: $nodeFingerprint)
                     .onChange(of: nodeFingerprint) { _, _ in verifiedTrustChange = false; model.error = "" }
-                Text("Use the fingerprint from the node operator. Ask the operator to authorize your wallet connection identity.")
+                Text(nodeMode == "authorized"
+                    ? "Ask the node operator to authorize your wallet connection identity."
+                    : nodeMode == "trusted" ? "Use only this node and trust the filters it returns."
+                    : "Compare filters from multiple wallet-sync nodes.")
                     .font(.footnote).foregroundStyle(colors.quiet)
                 action("Scan connection QR") { scan(.node) }
                 let wrongNetwork = !scannedNodeNetwork.isEmpty && scannedNodeNetwork != network
@@ -964,7 +978,7 @@ private struct WorkspaceScreen: View {
                     Task {
                         let name = nodeTitle.trimmingCharacters(in: .whitespacesAndNewlines)
                         if let added = await model.call(needsReview ? "replace-node-trust" : "connect-node", fields:[
-                            "name":name.isEmpty ? "External node" : name,"address":nodeAddress,"fingerprint":nodeFingerprint
+                            "name":name.isEmpty ? "External node" : name,"address":nodeAddress,"fingerprint":nodeFingerprint,"mode":nodeMode
                         ]) {
                             model.adopt(added); nodeAddress = ""; nodeFingerprint = ""; scannedNodeNetwork = ""; clearDraft()
                             inform("Node connected")

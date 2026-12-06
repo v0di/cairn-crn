@@ -1,0 +1,160 @@
+#[cfg(feature = "visual-fixtures")]
+use std::{ffi::OsString, path::PathBuf};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+use cairn::node::{LocalStatus, Peer, Status, invitation};
+use eframe::egui;
+
+use super::{Connection, Launch, NodeApp, NodeSession, Screen, Snapshot};
+#[cfg(feature = "visual-fixtures")]
+use super::{options, style};
+
+#[cfg(feature = "visual-fixtures")]
+pub(super) fn run() -> Option<eframe::Result<()>> {
+    let args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    args.first()
+        .is_some_and(|arg| arg == "--fixture")
+        .then(|| capture(&args[1..]))
+}
+
+#[cfg(feature = "visual-fixtures")]
+fn capture(args: &[OsString]) -> eframe::Result<()> {
+    let usage = || {
+        eframe::Error::AppCreation(
+            "Usage: cairn-node-desktop --fixture overview|setup|network|settings light|dark WIDTH HEIGHT OUTPUT.png".into(),
+        )
+    };
+    let [screen, theme, width, height, path] = args else {
+        return Err(usage());
+    };
+    let screen = match screen.to_str() {
+        Some("overview") => Screen::Overview,
+        Some("setup") => Screen::Setup,
+        Some("network") => Screen::Network,
+        Some("settings") => Screen::Settings,
+        _ => return Err(usage()),
+    };
+    let appearance = match theme.to_str() {
+        Some("light") => egui::ThemePreference::Light,
+        Some("dark") => egui::ThemePreference::Dark,
+        _ => return Err(usage()),
+    };
+    let size = |arg: &OsString| {
+        arg.to_str()
+            .and_then(|value| value.parse::<u16>().ok())
+            .filter(|value| (450..=1600).contains(value))
+            .map(f32::from)
+            .ok_or_else(usage)
+    };
+    let output = PathBuf::from(path);
+    if output.exists() || output.extension().is_none_or(|ext| ext != "png") {
+        return Err(usage());
+    }
+    let mut options = options();
+    options.viewport = options
+        .viewport
+        .with_inner_size([size(width)?, size(height)?])
+        .with_active(false)
+        .with_visible(false)
+        .with_clamp_size_to_monitor_size(false);
+    eframe::run_native(
+        "CAIRN Node visual fixture",
+        options,
+        Box::new(move |cc| {
+            let ctx = &cc.egui_ctx;
+            style::fonts(ctx);
+            ctx.set_theme(appearance);
+            let close = ctx.clone();
+            ctx.request_screenshot(move |image| {
+                let rgba: Vec<_> = image
+                    .pixels
+                    .iter()
+                    .flat_map(|pixel| pixel.to_array())
+                    .collect();
+                image::save_buffer(
+                    output,
+                    &rgba,
+                    image.width() as u32,
+                    image.height() as u32,
+                    image::ColorType::Rgba8,
+                )
+                .expect("save Node visual fixture");
+                close.send_viewport_cmd(egui::ViewportCommand::Close);
+            });
+            Ok(Box::new(example(screen, appearance)))
+        }),
+    )
+}
+
+pub(super) fn example(screen: Screen, appearance: egui::ThemePreference) -> NodeApp {
+    let mut app = NodeApp {
+        screen,
+        appearance,
+        directory: "Cairn profiles / Local regtest".into(),
+        open_peers: true,
+        ..Default::default()
+    };
+    if matches!(screen, Screen::Overview | Screen::Network) {
+        let listener = "[::1]:49371".parse().expect("example endpoint");
+        let peer = Peer {
+            network: app.network,
+            endpoint: listener,
+            id: [0x5a; 64],
+        };
+        app.services.wallet_sync = true;
+        let snapshot = Arc::new(Snapshot {
+            connection: Some(Arc::new(Connection {
+                listener,
+                peer,
+                code: invitation(peer),
+                started: Instant::now() - Duration::from_secs(384),
+                bootstrap_count: 2,
+            })),
+            status: Some(LocalStatus {
+                status: Status {
+                    height: 184,
+                    tip: [0x9b; 64],
+                },
+                pending: 7,
+                chain_work: "49840".into(),
+                next_block_work: "256".into(),
+                peer_sessions: 3,
+                last_peer_check: None,
+            }),
+            bytes: Some(18_874_368),
+            traffic: Default::default(),
+        });
+        let config = Launch {
+            network: app.network,
+            directory: app.directory.clone().into(),
+            bind: listener,
+            advertise: Some(listener),
+            bootstrap: Vec::new(),
+            wallet_ids: Default::default(),
+            open_peers: true,
+        };
+        app.nodes.0.push(NodeSession {
+            config: config.clone(),
+            services: app.services,
+            job: None,
+            snapshot,
+            error: None,
+        });
+        app.nodes.0.push(NodeSession {
+            config: Launch {
+                network: cairn::Network::Testnet,
+                directory: "Cairn profiles / Testnet archive".into(),
+                ..config
+            },
+            services: cairn::node::PublicServices::default(),
+            job: None,
+            snapshot: Arc::default(),
+            error: None,
+        });
+        app.select(0);
+    }
+    app
+}

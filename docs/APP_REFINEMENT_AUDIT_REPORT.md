@@ -1,5 +1,25 @@
 # Cairn application refinement audit
 
+## December 5, 2026 client pass
+
+Baseline source `f57cfea`. This pass covers the Rust desktop and Android clients. The source diff for application changes is within `wallet-ui`. It preserves the existing protocol, node and miner, wallet formats, encrypted local storage, application IDs and configuration formats.
+
+| Area | Finding and change | Evidence |
+| --- | --- | --- |
+| Desktop Activity | A conditional refresh omitted history, and the client treated the missing tip as a changed tip. This discarded loaded rows and the paging cursor. The client now resets history only when a new authoritative tip arrives. Activity content is clipped to its own row. | Desktop conditional-refresh regression and synthetic Activity captures. |
+| Desktop redraw scheduling | The idle shell scheduled a repaint every 250 ms. It now schedules its next refresh and idle-lock deadlines. Worker replies, input and visual feedback still request their own frames. | Inspection of the scheduled wake-up paths and installed-format Windows smoke test. |
+| Desktop payment and QR | Fee option rendering cloned all three draft strings just to test equality. It now borrows the fields. Receive and connection details previously encoded their QR and drew a rectangle per dark module on every paint. They now share one nearest-neighbor texture with a four-module quiet zone and clear it with the wallet context. | QR texture lifecycle regression and Receive rendering. |
+| Android payment result | A confirmation reply rebuilt the whole screen. Transaction state, count and retry visibility now update in place. Rejected older-context and background replies cannot change the displayed result. | JVM suite and Android lint. Runtime transition inspection requires a usable Android target. |
+| Android Activity | Adding pending entries could move the visible transaction because restoration was based on the old row number. The list anchors to the visible transaction ID where available and leaves the list header alone while it contains the active filter. | JVM coverage for insertion, missing rows and stale cursor/tip combinations. |
+| Android network and rendering | Foreground polling had a uniform seven-second cadence during inactivity and repeated failures. Relevant views retain that cadence. Inactive views use twenty seconds. Failed connection retries use increasing delays up to fifty-six seconds, with a manual bypass and a reset when context changes. The bottom tab bar releases its layout space while the keyboard is visible. Receive retains at most one QR bitmap and clears it when private wallet state is cleared. | JVM backoff and navigation regressions, lint and release assemble tasks. |
+| Desktop test harness | A clean export failed six of eight tests in debug mode as egui rejected discarded pending textures. Headless fixtures now explicitly clear texture deltas after producing shapes. Assertions and production rendering remain in place. | Debug baseline and final test outputs. |
+
+The scheduled desktop idle repaint rate falls from up to four calls per second to one scheduled refresh every three seconds in a static view. That is a count from the scheduler. User input, worker completion and animations may generate additional frames. The QR cache contains at most one public payload on each platform and avoids repeated encoding for the same payload. These facts do not establish Android frame times, startup latency or battery consumption.
+
+The desktop visual fixtures use synthetic wallets and transactions. The device, package and runtime results for this pass are recorded in [VALIDATION_REPORT.md](../VALIDATION_REPORT.md). The earlier reports below describe their original builds.
+
+## November 29, 2026 client pass
+
 Date 2026-11-29. Candidate desktop and Android 0.8.8, Android build 41. The Desktop checkout started from `f8d26cb92aaf6d484ad5c121fe8b70520aaf53ac` with existing worktree changes. The comparison builds were Windows 0.8.7 and Android Preview 0.8.6. Existing wallet files and node profiles were outside the test workloads.
 
 ## Review scope and architecture

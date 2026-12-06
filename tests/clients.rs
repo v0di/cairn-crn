@@ -145,3 +145,149 @@ fn shared_client_connects_mines_and_sends_with_an_independent_identity() {
             .is_null()
     );
 }
+
+#[test]
+fn public_wallet_verifies_and_reserves_payments_without_an_authorized_identity() {
+    let profile = Profile::new();
+    let network = Network::Regtest;
+    let launch = |name: &str, bootstrap| Launch {
+        network,
+        bind: "127.0.0.1:0".parse().unwrap(),
+        advertise: None,
+        bootstrap,
+        wallet_ids: Default::default(),
+        open_peers: true,
+        directory: profile.0.join(name),
+    };
+    let service = node::PublicServices {
+        wallet_sync: true,
+        mining: false,
+    };
+    let mut first = RunningNode::start_with_services(
+        launch("first", vec![]),
+        b"isolated operator fixture",
+        true,
+        service,
+    )
+    .unwrap();
+    let peer = node::parse_invitation(&first.invitation()).unwrap();
+    let mut wallet = Workspace::open(&profile.0, network.name()).unwrap();
+    let password = b"isolated wallet fixture password";
+    let connect = |peer: node::Peer, mode| {
+        json!({"op":"connect-node","name":"Public Regtest node",
+        "address":peer.endpoint.to_string(),"fingerprint":hex::encode(peer.id),"mode":mode})
+    };
+    wallet.execute(connect(peer, "public"), &[]).unwrap();
+    wallet
+        .execute(json!({"op":"create-wallet","name":"Wallet only"}), password)
+        .unwrap();
+    let unlocked = wallet.execute(json!({"op":"unlock"}), password).unwrap();
+    assert!(unlocked["connectionIdentity"].is_null());
+    let owner = crypto::decode_address(network, unlocked["address"].as_str().unwrap()).unwrap();
+    let refresh = json!({"op":"refresh","wallet":true});
+    let one = wallet.execute(refresh.clone(), &[]).unwrap();
+    assert_eq!(
+        one["node"]["walletSync"]["problem"],
+        "wallet-filter-quorum-unavailable"
+    );
+    assert!(one["view"].is_null());
+
+    let mut second = RunningNode::start_with_services(
+        launch("second", vec![peer]),
+        b"isolated second operator",
+        true,
+        service,
+    )
+    .unwrap();
+    let other = node::parse_invitation(&second.invitation()).unwrap();
+    wallet.execute(connect(other, "public"), &[]).unwrap();
+    let mut wrong = connect(other, "public");
+    wrong["fingerprint"] = json!("5a".repeat(64));
+    assert!(wallet.execute(wrong, &[]).is_err());
+    assert_eq!(
+        wallet.execute(json!({"op":"workspace"}), &[]).unwrap()["endpoint"],
+        other.endpoint.to_string()
+    );
+    first.mine(owner, 1, 64).unwrap();
+    wait_until(|| first.status().is_ok_and(|s| s.height >= 3));
+    first.stop_mining().unwrap();
+    let tip = first.status().unwrap();
+    wait_until(|| second.status().is_ok_and(|s| s == tip));
+
+    let mut view = Value::Null;
+    wait_until(|| {
+        view = wallet.execute(refresh.clone(), &[]).unwrap();
+        view["node"]["walletSync"]["complete"] == true
+            && view["node"]["traffic"]["downRate"].is_number()
+    });
+    let spendable = (u64::from(tip.height) - 2) * 5_000_000_000;
+    assert_eq!(view["view"]["balance"]["spendable"], spendable.to_string());
+    let traffic = &view["node"]["traffic"];
+    assert_eq!(traffic["measurement"], "encrypted-tcp");
+    let endpoints = traffic["endpoints"].as_array().unwrap();
+    assert_eq!(endpoints.len(), 2);
+    for direction in ["downloaded", "uploaded"] {
+        let total = traffic[direction].as_u64().unwrap();
+        assert!(total > 0);
+        assert_eq!(
+            total,
+            endpoints
+                .iter()
+                .map(|row| row[direction].as_u64().unwrap())
+                .sum::<u64>()
+        );
+    }
+    assert!(view["view"]["balance"]["unconfirmed"].is_null());
+    let destination = crypto::address(network, &[0x57; 64]);
+    let prepare = json!({"op":"prepare","address":destination,"amount":"1.25","fee":"1000"});
+    let approval = wallet.execute(prepare.clone(), &[]).unwrap();
+    assert_eq!(approval["total"], "125001000");
+    let send = json!({"op":"send","approval":approval["approval"]});
+    let receipt = wallet.execute(send.clone(), password).unwrap();
+    assert_eq!(receipt["state"], "mempool");
+    assert!(wallet.execute(send, password).is_err());
+    assert!(wallet.execute(prepare, &[]).is_err());
+    let pending = wallet.execute(refresh.clone(), &[]).unwrap();
+    assert_eq!(pending["view"]["balance"]["reserved"], "5000000000");
+    assert_eq!(
+        pending["view"]["history"]["entries"][0]["net"],
+        "-125001000"
+    );
+
+    // Wait for relay from the selected endpoint to the mining node.
+    wait_until(|| first.local_status().is_ok_and(|status| status.pending == 1));
+    first.mine(owner, 1, 64).unwrap();
+    wait_until(|| first.status().is_ok_and(|s| s.height > tip.height));
+    first.stop_mining().unwrap();
+    let tip = first.status().unwrap();
+    wait_until(|| second.status().is_ok_and(|s| s == tip));
+    wait_until(|| {
+        view = wallet.execute(refresh.clone(), &[]).unwrap();
+        view["node"]["walletSync"]["complete"] == true
+    });
+    assert_eq!(view["view"]["balance"]["reserved"], "0");
+    let payment = wallet
+        .execute(json!({"op":"payment-status","txid":receipt["txid"]}), &[])
+        .unwrap();
+    assert_eq!(payment["state"], "confirmed");
+    second.stop().unwrap();
+    wallet.execute(connect(peer, "trusted"), &[]).unwrap();
+    wait_until(|| {
+        view = wallet.execute(refresh.clone(), &[]).unwrap();
+        view["node"]["walletSync"]["complete"] == true
+    });
+    wallet.execute(json!({"op":"lock"}), &[]).unwrap();
+    assert!(wallet.execute(refresh, &[]).unwrap()["view"].is_null());
+    first.stop().unwrap();
+}
+
+fn wait_until(mut done: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !done() {
+        assert!(
+            Instant::now() < deadline,
+            "isolated wallet fixture timed out"
+        );
+        thread::sleep(Duration::from_millis(100));
+    }
+}

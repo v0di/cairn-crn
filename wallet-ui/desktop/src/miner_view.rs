@@ -1,0 +1,591 @@
+use std::time::Duration;
+
+use cairn::{
+    Network, crypto,
+    node::{Peer, invitation},
+    pow,
+    service_discovery::MAX_CONNECTIONS,
+};
+use cairn_wallet_desktop::style::{self, Icon, Theme};
+use eframe::egui::{self, RichText, Ui, vec2};
+
+use super::{ActivityKind, MinerApp, Screen, Snapshot, Stage};
+
+const NAVIGATION: [(Screen, &str, Icon); 5] = [
+    (Screen::Overview, "Overview", Icon::Dashboard),
+    (Screen::Mining, "Mining", Icon::Cpu),
+    (Screen::Connections, "Connections", Icon::Network),
+    (Screen::Activity, "Activity", Icon::Activity),
+    (Screen::Settings, "Settings", Icon::Settings),
+];
+const REWARD_INPUT: &str = "miner-reward-address";
+
+pub(super) fn show(app: &mut MinerApp, ui: &mut Ui) {
+    let snapshot = app.snapshot();
+    let theme = Theme::new(ui.visuals().dark_mode);
+    theme.apply(ui);
+    let frame = egui::Frame::new().fill(theme.canvas).inner_margin(22.0);
+    egui::CentralPanel::default().frame(frame).show(ui, |ui| {
+        ui.set_max_width(ui.available_width().min(1120.0));
+        header(app, ui, theme, &snapshot);
+        ui.add_space(5.0);
+        navigation(app, ui, theme);
+        ui.add_space(8.0);
+        if !app.error.is_empty() {
+            style::panel(ui, theme, theme.paper, 10, |ui| {
+                style::signal(ui, theme, &app.error, theme.red, 13.);
+            });
+            ui.add_space(6.0);
+        }
+        egui::ScrollArea::vertical()
+            .id_salt(app.screen)
+            .show(ui, |ui| {
+                match app.screen {
+                    Screen::Overview => overview(app, ui, theme, &snapshot),
+                    Screen::Mining => mining(app, ui, theme),
+                    Screen::Connections => connections(app, ui, theme, &snapshot),
+                    Screen::Activity => activity(ui, theme, &snapshot),
+                    Screen::Settings => settings(app, ui, theme),
+                }
+                ui.add_space(8.0);
+            });
+    });
+}
+
+fn header(app: &mut MinerApp, ui: &mut Ui, theme: Theme, snapshot: &Snapshot) {
+    ui.horizontal_wrapped(|ui| {
+        ui.heading(style::heading("CAIRN Miner", 28., theme.ink));
+        let (label, hue) = match (app.job.as_ref(), snapshot.stage) {
+            (None, _) => ("Stopped", theme.quiet),
+            (Some(job), _) if job.stop.load(std::sync::atomic::Ordering::Relaxed) => {
+                ("Stopping", theme.amber)
+            }
+            (Some(_), Stage::Hashing) => ("Mining", theme.green),
+            (Some(_), Stage::Waiting) => ("Waiting for a node", theme.amber),
+            _ => ("Checking chain", theme.amber),
+        };
+        style::signal(ui, theme, label, hue, 13.);
+        ui.label(RichText::new(network_name(app.network)).color(theme.quiet));
+        if let Some(job) = &app.job {
+            let stopping = job.stop.load(std::sync::atomic::Ordering::Relaxed);
+            ui.add_enabled_ui(!stopping, |ui| {
+                if style::action(ui, theme, "Stop mining", None, false, vec2(99., 34.)).clicked() {
+                    job.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+            });
+        }
+    });
+}
+
+fn navigation(app: &mut MinerApp, ui: &mut Ui, theme: Theme) {
+    style::control_row(ui, |ui| {
+        for (screen, label, glyph) in NAVIGATION {
+            if style::action(
+                ui,
+                theme,
+                label,
+                Some(glyph),
+                screen == app.screen,
+                vec2(0., 33.),
+            )
+            .clicked()
+            {
+                app.screen = screen;
+                app.error.clear();
+            }
+        }
+    });
+}
+
+fn overview(app: &mut MinerApp, ui: &mut Ui, theme: Theme, snapshot: &Snapshot) {
+    let active = app.job.is_some();
+    style::split(
+        ui,
+        app,
+        700.,
+        0.64,
+        |_, ui| {
+            style::panel(ui, theme, theme.balance_fill, 16, |ui| {
+                let show_last_batch = !active && !snapshot.samples.is_empty();
+                let title = if show_last_batch {
+                    "Last batch rate"
+                } else {
+                    "Hash rate"
+                };
+                ui.label(style::heading(title, 17., theme.ink));
+                let current = (show_last_batch || (active && snapshot.stage == Stage::Hashing))
+                    .then(|| snapshot.samples.back().copied())
+                    .flatten();
+                ui.label(style::figure(format_rate(current), 34., theme.balance_ink));
+                ui.label(
+                    RichText::new(format!(
+                        "Average during hashing  {}",
+                        format_rate(snapshot.average())
+                    ))
+                    .color(theme.balance_quiet),
+                );
+                hash_chart(ui, theme, snapshot);
+            });
+        },
+        |app, ui| {
+            style::card(ui, theme, 16, |ui| {
+                ui.label(style::heading("Mining session", 17., theme.ink));
+                row(ui, theme, "Elapsed", &elapsed(snapshot.elapsed));
+                row(
+                    ui,
+                    theme,
+                    "Candidate height",
+                    &snapshot
+                        .height
+                        .map_or_else(|| "—".into(), |height| height.to_string()),
+                );
+                row(ui, theme, "Usable nodes", &snapshot.peers.to_string());
+                row(ui, theme, "CPU workers", &app.workers.to_string());
+                ui.add_space(3.0);
+                if !active {
+                    start_or_configure(app, ui, theme);
+                } else if !snapshot.note.is_empty() {
+                    style::signal(ui, theme, &snapshot.note, theme.amber, 13.);
+                }
+            });
+        },
+    );
+
+    ui.add_space(8.0);
+    let observed = [
+        ("Hashes evaluated", snapshot.hashes.to_string(), Icon::Cpu),
+        (
+            "Accepted blocks",
+            snapshot.accepted.to_string(),
+            Icon::Reward,
+        ),
+    ];
+    ui.columns(2, |columns| {
+        for (column, (label, value, glyph)) in columns.iter_mut().zip(observed) {
+            style::card(column, theme, 14, |ui| {
+                icon_label(ui, theme, glyph, label);
+                ui.label(style::figure(value, 25., theme.ink));
+            });
+        }
+    });
+    ui.add_space(7.0);
+    if let Some(latest) = snapshot
+        .activity
+        .iter()
+        .find(|item| matches!(item.kind, ActivityKind::Accepted { .. }))
+    {
+        style::card(ui, theme, 14, |ui| {
+            if let ActivityKind::Accepted { height, .. } = latest.kind {
+                ui.label(style::heading(
+                    format!("Latest accepted block · {height}"),
+                    16.,
+                    theme.ink,
+                ));
+                ui.label(RichText::new(timestamp(latest.at)).color(theme.quiet));
+            }
+            if style::action(
+                ui,
+                theme,
+                "View activity",
+                Some(Icon::Activity),
+                false,
+                vec2(0., 32.),
+            )
+            .clicked()
+            {
+                app.screen = Screen::Activity;
+            }
+        });
+    }
+}
+
+fn start_or_configure(app: &mut MinerApp, ui: &mut Ui, theme: Theme) {
+    let next = if crypto::decode_address(app.network, app.reward.trim()).is_err() {
+        Some((Screen::Mining, "Set reward address", Icon::Wallet))
+    } else if !app.endpoints.iter().any(|peer| peer.network == app.network) {
+        Some((Screen::Connections, "Add a mining node", Icon::Network))
+    } else {
+        None
+    };
+    if let Some((screen, label, icon)) = next {
+        if style::action(ui, theme, label, Some(icon), true, vec2(0., 37.)).clicked() {
+            if screen == Screen::Mining {
+                ui.memory_mut(|memory| memory.request_focus(egui::Id::unique(REWARD_INPUT)));
+            }
+            app.screen = screen;
+            app.error.clear();
+        }
+    } else if style::action(
+        ui,
+        theme,
+        "Start mining",
+        Some(Icon::Cpu),
+        true,
+        vec2(0., 37.),
+    )
+    .clicked()
+    {
+        let ctx = ui.ctx().clone();
+        app.error = app
+            .start(&ctx)
+            .err()
+            .map_or_else(String::new, |error| error.to_string());
+    }
+}
+
+fn hash_chart(ui: &mut Ui, theme: Theme, snapshot: &Snapshot) {
+    if snapshot.samples.is_empty() {
+        ui.add_space(12.0);
+        ui.label(
+            RichText::new("Hash rate appears when the miner completes a batch.").color(theme.quiet),
+        );
+        return;
+    }
+    let (rect, _) = ui.allocate_exact_size(
+        vec2(ui.available_width().max(80.), 78.),
+        egui::Sense::hover(),
+    );
+    let graph = rect.shrink2(vec2(2., 8.));
+    let painter = ui.painter_at(rect);
+    for level in [0.0, 0.5, 1.0] {
+        let y = egui::lerp(graph.y_range(), level);
+        painter.hline(graph.x_range(), y, egui::Stroke::new(1., theme.line));
+    }
+    let ceiling = snapshot.samples.iter().copied().fold(1., f64::max) as f32;
+    let samples = snapshot.samples.len().saturating_sub(1).max(1) as f32;
+    let points: Vec<_> = snapshot
+        .samples
+        .iter()
+        .enumerate()
+        .map(|(index, sample)| {
+            egui::pos2(
+                egui::lerp(graph.x_range(), index as f32 / samples),
+                graph.bottom() - graph.height() * (*sample as f32 / ceiling),
+            )
+        })
+        .collect();
+    if let Some(last) = points.last() {
+        painter.circle_filled(*last, 3.5, theme.teal);
+    }
+    if points.len() > 1 {
+        painter.add(egui::Shape::line(points, egui::Stroke::new(2., theme.teal)));
+    }
+}
+
+fn mining(app: &mut MinerApp, ui: &mut Ui, theme: Theme) {
+    ui.label(style::heading("Mining setup", 21., theme.ink));
+    let active = app.job.is_some();
+    ui.add_enabled_ui(!active, |ui| {
+        style::card(ui, theme, 16, |ui| {
+            icon_label(ui, theme, Icon::Wallet, "Block rewards");
+            let label = ui.label("Reward address");
+            ui.add(
+                egui::TextEdit::singleline(&mut app.reward)
+                    .id(egui::Id::unique(REWARD_INPUT))
+                    .char_limit(180)
+                    .desired_width(f32::INFINITY)
+                    .hint_text(format!("{} CRN address", network_name(app.network))),
+            )
+            .labelled_by(label.id);
+            ui.label(
+                RichText::new("The miner claims the block subsidy to this address.")
+                    .color(theme.quiet),
+            );
+        });
+        style::card(ui, theme, 16, |ui| {
+            icon_label(ui, theme, Icon::Cpu, "CPU workload");
+            let per_worker = pow::MEMORY_KIB / 1024;
+            style::control_row(ui, |ui| {
+                for (label, workers) in [
+                    ("Quiet", 1),
+                    ("Balanced", app.cpu_capacity.div_ceil(2)),
+                    ("Maximum", app.cpu_capacity),
+                ] {
+                    if style::action(ui, theme, label, None, false, vec2(0., 33.)).clicked() {
+                        app.workers = workers;
+                        app.memory_mib = u32::from(workers) * per_worker;
+                    }
+                }
+            });
+            ui.separator();
+            ui.horizontal_wrapped(|ui| {
+                let label = ui.label("CPU workers");
+                ui.add(egui::DragValue::new(&mut app.workers).range(1..=app.cpu_capacity))
+                    .labelled_by(label.id);
+                ui.label(
+                    RichText::new(format!("{} available", app.cpu_capacity)).color(theme.quiet),
+                );
+            });
+            ui.horizontal_wrapped(|ui| {
+                let label = ui.label("Memory limit");
+                ui.add(
+                    egui::DragValue::new(&mut app.memory_mib)
+                        .range(per_worker..=4096)
+                        .suffix(" MiB"),
+                )
+                .labelled_by(label.id);
+            });
+            let required = u32::from(app.workers) * per_worker;
+            if required > app.memory_mib {
+                style::signal(
+                    ui,
+                    theme,
+                    &format!("{required} MiB required by the selected workers"),
+                    theme.amber,
+                    13.,
+                );
+            } else {
+                ui.label(
+                    RichText::new(format!(
+                        "{required} MiB allocated to proof-of-work at this setting"
+                    ))
+                    .color(theme.quiet),
+                );
+            }
+        });
+    });
+    if active {
+        ui.label(
+            RichText::new("Stop the current session to change workload or payout.")
+                .color(theme.quiet),
+        );
+    } else {
+        start_or_configure(app, ui, theme);
+    }
+}
+
+fn connections(app: &mut MinerApp, ui: &mut Ui, theme: Theme, snapshot: &Snapshot) {
+    ui.label(style::heading("Mining nodes", 21., theme.ink));
+    let active = app.job.is_some();
+    let nodes: Vec<_> = app
+        .endpoints
+        .iter()
+        .copied()
+        .filter(|node| node.network == app.network)
+        .collect();
+    if nodes.is_empty() {
+        ui.label(RichText::new("No nodes configured for this network.").color(theme.quiet));
+    }
+    for peer in nodes {
+        style::card(ui, theme, 13, |ui| node_card(app, ui, theme, active, peer));
+    }
+    style::card(ui, theme, 14, |ui| {
+        ui.add_enabled_ui(!active, |ui| {
+            let label = ui.label("Node connection details");
+            let input = ui
+                .add(
+                    egui::TextEdit::singleline(&mut app.node_input)
+                        .desired_width(f32::INFINITY)
+                        .char_limit(384)
+                        .hint_text("Paste the details from a Cairn node"),
+                )
+                .labelled_by(label.id);
+            let submitted =
+                input.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
+            if style::action(ui, theme, "Add node", Some(Icon::Plus), true, vec2(0., 35.)).clicked()
+                || submitted
+            {
+                app.error = app
+                    .add_node()
+                    .err()
+                    .map_or_else(String::new, |error| error.to_string());
+            }
+            style::toggle(
+                ui,
+                theme,
+                &mut app.discover,
+                "Discover additional signed nodes",
+            );
+        });
+        if active {
+            ui.label(
+                RichText::new(format!(
+                    "{} usable nodes in the current session",
+                    snapshot.peers
+                ))
+                .color(theme.quiet),
+            );
+        }
+    });
+    if let Some(job) = &mut app.job {
+        let traffic = job.rates.sample(&job.traffic);
+        cairn_wallet_desktop::operator_shell::transfer_card(
+            ui,
+            theme,
+            traffic,
+            "Mining service traffic",
+        );
+    }
+}
+
+fn node_card(app: &mut MinerApp, ui: &mut Ui, theme: Theme, active: bool, peer: Peer) {
+    icon_label(ui, theme, Icon::Network, &peer.endpoint.to_string());
+    let fingerprint = hex::encode(peer.id);
+    ui.label(
+        RichText::new(format!(
+            "Identity {}…{}",
+            &fingerprint[..12],
+            &fingerprint[116..]
+        ))
+        .color(theme.quiet),
+    );
+    let testing = app.tests.iter().any(|test| test.peer == peer);
+    if testing {
+        ui.label(RichText::new("Testing the authenticated mining service…").color(theme.quiet));
+    } else if let Some((_, result)) = app.node_results.iter().find(|(node, _)| *node == peer) {
+        let hue = if result.starts_with("Mining service reachable") {
+            theme.green
+        } else {
+            theme.red
+        };
+        style::signal(ui, theme, result, hue, 13.);
+    }
+    style::control_row(ui, |ui| {
+        ui.add_enabled_ui(!testing && app.tests.len() < MAX_CONNECTIONS, |ui| {
+            if style::action(ui, theme, "Test connection", None, false, vec2(0., 32.)).clicked() {
+                let ctx = ui.ctx().clone();
+                app.error = app
+                    .test_node(peer, &ctx)
+                    .err()
+                    .map_or_else(String::new, |error| error.to_string());
+            }
+        });
+        if style::action(
+            ui,
+            theme,
+            "Copy details",
+            Some(Icon::Copy),
+            false,
+            vec2(0., 32.),
+        )
+        .clicked()
+        {
+            ui.ctx().copy_text(invitation(peer));
+        }
+        ui.add_enabled_ui(!active, |ui| {
+            if style::action(ui, theme, "Remove", Some(Icon::Trash), false, vec2(0., 32.)).clicked()
+            {
+                app.endpoints.retain(|item| *item != peer);
+                app.node_results.retain(|(item, _)| *item != peer);
+            }
+        });
+    });
+}
+
+fn activity(ui: &mut Ui, theme: Theme, snapshot: &Snapshot) {
+    ui.label(style::heading("Session activity", 21., theme.ink));
+    if snapshot.activity.is_empty() {
+        ui.label(
+            RichText::new("Accepted blocks and interruptions appear here.").color(theme.quiet),
+        );
+    }
+    for item in &snapshot.activity {
+        style::card(ui, theme, 13, |ui| {
+            match &item.kind {
+                ActivityKind::Accepted { height, id } => {
+                    style::signal(
+                        ui,
+                        theme,
+                        &format!("Block {height} accepted"),
+                        theme.green,
+                        14.,
+                    );
+                    style::copy_value(ui, theme, &hex::encode(id), "Copy block ID");
+                }
+                ActivityKind::Paused(reason) => {
+                    style::signal(ui, theme, "Mining interrupted", theme.amber, 14.);
+                    ui.label(reason);
+                }
+            }
+            ui.label(RichText::new(timestamp(item.at)).color(theme.quiet));
+        });
+    }
+}
+
+fn settings(app: &mut MinerApp, ui: &mut Ui, theme: Theme) {
+    ui.label(style::heading("Settings", 21., theme.ink));
+    style::card(ui, theme, 15, |ui| {
+        ui.label(style::heading("Appearance", 16., theme.ink));
+        for (label, preference) in [
+            ("Follow system", egui::ThemePreference::System),
+            ("Light", egui::ThemePreference::Light),
+            ("Dark", egui::ThemePreference::Dark),
+        ] {
+            if ui
+                .radio_value(&mut app.appearance, preference, label)
+                .changed()
+            {
+                ui.ctx().set_theme(preference);
+            }
+        }
+    });
+    style::card(ui, theme, 15, |ui| {
+        ui.label(style::heading("Network", 16., theme.ink));
+        ui.add_enabled_ui(app.job.is_none(), |ui| {
+            egui::ComboBox::from_id_salt("miner-network")
+                .selected_text(network_name(app.network))
+                .show_ui(ui, |ui| {
+                    for network in [Network::Mainnet, Network::Testnet, Network::Regtest] {
+                        if ui
+                            .selectable_value(&mut app.network, network, network_name(network))
+                            .changed()
+                        {
+                            app.last_session = Snapshot::default();
+                            app.error.clear();
+                        }
+                    }
+                });
+        });
+    });
+}
+
+fn row(ui: &mut Ui, theme: Theme, label: &str, value: &str) {
+    ui.horizontal_wrapped(|ui| {
+        ui.label(RichText::new(label).color(theme.quiet));
+        ui.label(style::heading(value, 14., theme.ink));
+    });
+}
+
+fn icon_label(ui: &mut Ui, theme: Theme, icon: Icon, label: &str) {
+    ui.horizontal(|ui| {
+        let (bounds, _) = ui.allocate_exact_size(vec2(20., 20.), egui::Sense::hover());
+        style::icon(ui.painter(), bounds.center(), 18., icon, theme.teal);
+        ui.label(style::heading(label, 15., theme.ink));
+    });
+}
+
+fn format_rate(rate: Option<f64>) -> String {
+    rate.map_or_else(|| "— H/s".into(), |rate| format!("{rate:.1} H/s"))
+}
+
+fn elapsed(value: Duration) -> String {
+    let seconds = value.as_secs();
+    format!(
+        "{:02}:{:02}:{:02}",
+        seconds / 3600,
+        seconds / 60 % 60,
+        seconds % 60
+    )
+}
+
+fn timestamp(seconds: u64) -> String {
+    time::OffsetDateTime::from_unix_timestamp(seconds as i64).map_or_else(
+        |_| "Time unavailable".into(),
+        |time| {
+            format!(
+                "{} · {:02}:{:02} UTC",
+                time.date(),
+                time.hour(),
+                time.minute()
+            )
+        },
+    )
+}
+
+fn network_name(network: Network) -> &'static str {
+    match network {
+        Network::Mainnet => "Mainnet",
+        Network::Testnet => "Testnet",
+        Network::Regtest => "Regtest",
+    }
+}

@@ -9,3 +9,5 @@
 - Keep the atomic write boundary across archive, UTXOs, owner lookup, header and work index, active history, and undo. Reopen verifies database integrity and the committed head; full verification replays into a fresh archive.
 - Keep user-facing executable and package names simple. Separate wallet and node roots and keep compatibility decisions explicit.
 - Preserve the Android and iOS native shells and share wallet logic in Rust. Run desktop I/O on a dedicated worker that joins on shutdown. The legacy desktop entry point depended on the previous node and storage API.
+
+- Add explicit public service roles to the established authenticated channel. Keep ephemeral client keys outside wallet recovery and node identity files. Keep compact filter metadata outside consensus, and require explicit source trust when using it. The first independent CPU miner claims only locally verified subsidy. See [independent services](docs/INDEPENDENT_SERVICES.md).

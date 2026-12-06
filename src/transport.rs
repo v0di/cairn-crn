@@ -25,6 +25,7 @@ use crate::{
     Digest, Network,
     crypto::{self, PublicKey, SignatureBytes},
     hybrid_tls::{GROUP, SEC_P384_ML_KEM_1024},
+    traffic::Meter,
 };
 
 const ALPN: &[u8] = b"cairn/1";
@@ -206,7 +207,21 @@ impl Listener {
         identity: &Identity,
         authorize: impl FnOnce(Service, &Digest) -> bool,
     ) -> Result<Channel> {
-        let mut tls = Tls::establish(socket, ServerConnection::new(Arc::clone(&self.0))?.into())?;
+        self.accept_metered(socket, identity, authorize, None)
+    }
+
+    pub(crate) fn accept_metered(
+        &self,
+        socket: TcpStream,
+        identity: &Identity,
+        authorize: impl FnOnce(Service, &Digest) -> bool,
+        meter: Option<Meter>,
+    ) -> Result<Channel> {
+        let mut tls = Tls::establish(
+            socket,
+            ServerConnection::new(Arc::clone(&self.0))?.into(),
+            meter,
+        )?;
         let exporter = tls.exporter()?;
         let mut intro = [0; INTRO_BYTES];
         tls.read_exact(&mut intro)?;
@@ -254,10 +269,22 @@ impl Connector {
         identity: &Identity,
         expected_peer: Digest,
     ) -> Result<Channel> {
+        self.connect_metered(socket, service, identity, expected_peer, None)
+    }
+
+    pub(crate) fn connect_metered(
+        &self,
+        socket: TcpStream,
+        service: Service,
+        identity: &Identity,
+        expected_peer: Digest,
+        meter: Option<Meter>,
+    ) -> Result<Channel> {
         let name = ServerName::try_from(NAME)?;
         let mut tls = Tls::establish(
             socket,
             ClientConnection::new(Arc::clone(&self.0), name)?.into(),
+            meter,
         )?;
         let exporter = tls.exporter()?;
         let mut intro = [0; INTRO_BYTES];
@@ -356,10 +383,10 @@ struct Tls {
 }
 
 impl Tls {
-    fn establish(stream: TcpStream, mut conn: Connection) -> Result<Self> {
+    fn establish(stream: TcpStream, mut conn: Connection, meter: Option<Meter>) -> Result<Self> {
         stream.set_nonblocking(false)?;
         stream.set_nodelay(true)?;
-        let mut socket = BudgetSocket::new(stream);
+        let mut socket = BudgetSocket::new(stream, meter);
         conn.set_buffer_limit(Some(64 * 1024));
         while conn.is_handshaking() {
             conn.complete_io(&mut socket)?;
@@ -449,15 +476,17 @@ struct BudgetSocket {
     deadline: Instant,
     read: usize,
     write: usize,
+    meter: Option<Meter>,
 }
 
 impl BudgetSocket {
-    fn new(stream: TcpStream) -> Self {
+    fn new(stream: TcpStream, meter: Option<Meter>) -> Self {
         Self {
             stream,
             deadline: Instant::now() + HANDSHAKE_TIME,
             read: HANDSHAKE_BYTES,
             write: HANDSHAKE_BYTES,
+            meter,
         }
     }
 
@@ -512,6 +541,9 @@ impl Read for BudgetSocket {
         let length = buffer.len().min(self.read);
         let got = self.stream.read(&mut buffer[..length])?;
         self.read -= got;
+        if let Some(meter) = &self.meter {
+            meter.read(got);
+        }
         Ok(got)
     }
 }
@@ -522,10 +554,61 @@ impl Write for BudgetSocket {
             .set_write_timeout(Some(self.timeout(self.write)?))?;
         let written = self.stream.write(&buffer[..buffer.len().min(self.write)])?;
         self.write -= written;
+        if let Some(meter) = &self.meter {
+            meter.write(written);
+        }
         Ok(written)
     }
 
     fn flush(&mut self) -> io::Result<()> {
         self.stream.flush()
+    }
+}
+
+#[cfg(test)]
+mod accounting_tests {
+    use super::*;
+    use crate::traffic::{Bytes, Sampler, Traffic};
+    use std::net::TcpListener;
+
+    #[test]
+    fn wire_meter_counts_partial_io_at_the_socket_boundary() -> io::Result<()> {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let endpoint = listener.local_addr()?;
+        let mut remote = TcpStream::connect(endpoint)?;
+        remote.set_read_timeout(Some(Duration::from_secs(2)))?;
+        let traffic = Traffic::default();
+        let mut socket =
+            BudgetSocket::new(listener.accept()?.0, Some(traffic.meter(Some(endpoint))));
+        socket.reset(Duration::from_secs(2), 4);
+        remote.write_all(b"seventh")?;
+        let mut incoming = [0; 4];
+        socket.read_exact(&mut incoming)?;
+        assert_eq!(&incoming, b"seve");
+        assert!(socket.read(&mut incoming).is_err());
+        assert_eq!(socket.write(b"partial")?, 4);
+        assert!(socket.write(b"failed").is_err());
+        let mut seen = [0; 4];
+        remote.read_exact(&mut seen)?;
+        assert_eq!(&seen, b"part");
+        assert_eq!(
+            Sampler::default().sample(&traffic).aggregate.total,
+            Bytes {
+                downloaded: 4,
+                uploaded: 4
+            }
+        );
+        socket.reset(Duration::from_secs(2), 3);
+        let mut rest = [0; 3];
+        socket.read_exact(&mut rest)?;
+        assert_eq!(&rest, b"nth");
+        assert_eq!(
+            Sampler::default().sample(&traffic).aggregate.total,
+            Bytes {
+                downloaded: 7,
+                uploaded: 4
+            }
+        );
+        Ok(())
     }
 }

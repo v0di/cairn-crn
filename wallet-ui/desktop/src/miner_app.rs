@@ -2,111 +2,278 @@
 #![cfg_attr(all(target_os = "windows", not(test)), windows_subsystem = "windows")]
 
 use std::{
+    collections::VecDeque,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver, TryRecvError},
     },
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
 
 use cairn::{
-    Network, RunResult, crypto,
+    Digest, Network, RunResult, crypto,
     miner::{self, Event},
-    node::parse_invitation,
+    node::{Client, Peer, parse_invitation},
     pow,
     service_discovery::MAX_CONNECTIONS,
+    traffic::{Sampler, Traffic},
+    transport::Service,
 };
+use cairn_wallet_desktop::{operator_shell, style};
 use eframe::egui::{self, Ui};
 
-mod operator_shell;
+#[cfg(feature = "visual-fixtures")]
+#[path = "miner_fixture.rs"]
+mod fixture;
+#[path = "miner_view.rs"]
+mod view;
+
+const MAX_RATES: usize = 72;
+const MAX_ACTIVITY: usize = 64;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+enum Screen {
+    #[default]
+    Overview,
+    Mining,
+    Connections,
+    Activity,
+    Settings,
+}
 
 struct MinerApp {
+    screen: Screen,
     network: Network,
-    endpoints: String,
+    endpoints: Vec<Peer>,
+    node_input: String,
     reward: String,
+    cpu_capacity: u16,
     workers: u16,
     memory_mib: u32,
     discover: bool,
+    appearance: egui::ThemePreference,
+    tests: Vec<NodeTest>,
+    node_results: Vec<(Peer, String)>,
     job: Option<Job>,
+    last_session: Snapshot,
+    close_when_stopped: bool,
     error: String,
 }
 
 impl Default for MinerApp {
     fn default() -> Self {
         Self {
+            screen: Screen::Overview,
             network: Network::Regtest,
-            endpoints: String::new(),
+            endpoints: Vec::new(),
+            node_input: String::new(),
             reward: String::new(),
+            cpu_capacity: thread::available_parallelism()
+                .map_or(1, usize::from)
+                .min(64) as u16,
             workers: 1,
             memory_mib: pow::MEMORY_KIB / 1024,
             discover: false,
+            appearance: egui::ThemePreference::System,
+            tests: Vec::new(),
+            node_results: Vec::new(),
             job: None,
+            last_session: Snapshot::default(),
+            close_when_stopped: false,
             error: String::new(),
         }
     }
 }
 
-struct Progress {
-    state: &'static str,
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Stage {
+    #[default]
+    Idle,
+    Checking,
+    Hashing,
+    Waiting,
+}
+
+#[derive(Clone)]
+enum ActivityKind {
+    Accepted { height: u32, id: Digest },
+    Paused(String),
+}
+
+#[derive(Clone)]
+struct Activity {
+    at: u64,
+    kind: ActivityKind,
+}
+
+#[derive(Clone, Default)]
+struct Snapshot {
+    stage: Stage,
     accepted: u64,
-    attempts: u64,
-    rate: f64,
+    hashes: u64,
+    hashing_time: Duration,
+    samples: VecDeque<f64>,
     height: Option<u32>,
     peers: usize,
-    latest: Option<String>,
+    elapsed: Duration,
     note: String,
+    activity: VecDeque<Activity>,
+}
+
+impl Snapshot {
+    fn record(&mut self, event: Event, elapsed: Duration) {
+        self.elapsed = elapsed;
+        match event {
+            Event::Connecting => self.stage = Stage::Checking,
+            Event::Hashing { height, peers } => {
+                self.stage = Stage::Hashing;
+                self.height = Some(height);
+                self.peers = peers;
+                self.note.clear();
+            }
+            Event::Batch { attempts, elapsed } => {
+                self.hashes = self.hashes.saturating_add(attempts);
+                self.hashing_time += elapsed;
+                let rate = attempts as f64 / elapsed.as_secs_f64().max(f64::EPSILON);
+                if self.samples.len() == MAX_RATES {
+                    self.samples.pop_front();
+                }
+                self.samples.push_back(rate);
+            }
+            Event::Accepted { height, id } => {
+                self.accepted = self.accepted.saturating_add(1);
+                self.push_activity(ActivityKind::Accepted { height, id });
+            }
+            Event::Waiting(error) => {
+                self.stage = Stage::Waiting;
+                self.peers = 0;
+                if !matches!(
+                    self.activity.front().map(|item| &item.kind),
+                    Some(ActivityKind::Paused(last)) if last == &error
+                ) {
+                    self.push_activity(ActivityKind::Paused(error.clone()));
+                }
+                self.note = error;
+            }
+        }
+    }
+
+    fn push_activity(&mut self, kind: ActivityKind) {
+        if self.activity.len() == MAX_ACTIVITY {
+            self.activity.pop_back();
+        }
+        self.activity.push_front(Activity {
+            at: cairn::now(),
+            kind,
+        });
+    }
+
+    fn average(&self) -> Option<f64> {
+        (!self.hashing_time.is_zero()).then(|| self.hashes as f64 / self.hashing_time.as_secs_f64())
+    }
+}
+
+struct NodeTest {
+    peer: Peer,
+    result: Receiver<String>,
 }
 
 struct Job {
     stop: Arc<AtomicBool>,
-    progress: Arc<Mutex<Progress>>,
+    snapshot: Arc<Mutex<Snapshot>>,
     started: Instant,
     thread: JoinHandle<Result<(), String>>,
+    traffic: Traffic,
+    rates: Sampler,
 }
 
 impl MinerApp {
-    fn start(&mut self) -> RunResult<()> {
-        let network = self.network;
-        let reward = crypto::decode_address(network, self.reward.trim())?;
-        if self.endpoints.len() > 8192 {
-            return Err("The connection details are too long.".into());
+    fn add_node(&mut self) -> RunResult<()> {
+        let peer = parse_invitation(self.node_input.trim())?;
+        if peer.network != self.network {
+            return Err("Choose a node on the current network.".into());
         }
-        let endpoints = self
+        if self
             .endpoints
-            .split_whitespace()
-            .map(parse_invitation)
-            .collect::<RunResult<Vec<_>>>()?;
-        if endpoints.is_empty()
-            || endpoints.len() > MAX_CONNECTIONS
-            || endpoints.iter().any(|peer| peer.network != network)
+            .iter()
+            .any(|item| item.id == peer.id || item.endpoint == peer.endpoint)
         {
-            return Err("Enter one to four nodes on the selected network.".into());
+            return Err("This node is already in the list.".into());
+        }
+        if self.endpoints.len() >= MAX_CONNECTIONS {
+            return Err("Keep up to four configured nodes.".into());
+        }
+        self.endpoints.push(peer);
+        self.node_input.clear();
+        Ok(())
+    }
+
+    fn test_node(&mut self, peer: Peer, ctx: &egui::Context) -> RunResult<()> {
+        if self.tests.iter().any(|test| test.peer == peer) || self.tests.len() >= MAX_CONNECTIONS {
+            return Ok(());
+        }
+        let (result, receive) = mpsc::sync_channel(1);
+        let ctx = ctx.clone();
+        thread::Builder::new()
+            .name("cairn-mining-connection-test".into())
+            .spawn(move || {
+                let status = Client::connect_public(peer, Service::Mining)
+                    .and_then(|mut client| client.status());
+                let message = match status {
+                    Ok(status) => format!("Mining service reachable · height {}", status.height),
+                    Err(error) => format!("Connection test failed · {error}"),
+                };
+                let _ = result.send(message);
+                ctx.request_repaint();
+            })?;
+        self.tests.push(NodeTest {
+            peer,
+            result: receive,
+        });
+        Ok(())
+    }
+
+    fn start(&mut self, ctx: &egui::Context) -> RunResult<()> {
+        let network = self.network;
+        let reward = crypto::decode_address(network, self.reward.trim())
+            .map_err(|_| "Enter a valid CAIRN reward address for the selected network.")?;
+        let endpoints: Vec<_> = self
+            .endpoints
+            .iter()
+            .copied()
+            .filter(|peer| peer.network == network)
+            .collect();
+        if endpoints.is_empty() {
+            return Err("Add a mining node on the selected network.".into());
         }
         let workers = self.workers;
-        let memory_kib = self
-            .memory_mib
-            .checked_mul(1024)
-            .ok_or("Memory budget is too large.")?;
+        let memory_kib = self.memory_mib * 1024;
+        if workers == 0
+            || workers > self.cpu_capacity
+            || u32::from(workers) * pow::MEMORY_KIB > memory_kib
+        {
+            return Err("Increase the memory limit or use fewer CPU workers.".into());
+        }
         let discover = self.discover;
+        let traffic = Traffic::default();
+        let meter = traffic.clone();
+        let mut rates = Sampler::default();
+        rates.sample(&traffic);
         let stop = Arc::new(AtomicBool::new(false));
         let started = Instant::now();
-        let progress = Arc::new(Mutex::new(Progress {
-            state: "Starting",
-            accepted: 0,
-            attempts: 0,
-            rate: 0.0,
-            height: None,
-            peers: 0,
-            latest: None,
-            note: String::new(),
+        let snapshot = Arc::new(Mutex::new(Snapshot {
+            stage: Stage::Checking,
+            ..Snapshot::default()
         }));
         let signal = Arc::clone(&stop);
-        let view = Arc::clone(&progress);
+        let worker_state = Arc::clone(&snapshot);
+        let ctx = ctx.clone();
         let thread = thread::Builder::new()
             .name("cairn-miner-desktop".into())
             .spawn(move || {
-                miner::mine(
+                miner::mine_metered(
                     miner::Config {
                         network,
                         endpoints: &endpoints,
@@ -117,93 +284,50 @@ impl MinerApp {
                     },
                     &signal,
                     |event| {
-                        let Ok(mut view) = view.lock() else {
-                            return false;
-                        };
-                        match event {
-                            Event::Connecting => {
-                                view.state = "Checking chain and node connections";
-                                view.rate = 0.0;
-                            }
-                            Event::Hashing { height, peers } => {
-                                view.state = "Mining";
-                                view.height = Some(height);
-                                view.peers = peers;
-                                view.note.clear();
-                            }
-                            Event::Batch { attempts, elapsed } => {
-                                view.attempts = view.attempts.saturating_add(attempts);
-                                view.rate =
-                                    attempts as f64 / elapsed.as_secs_f64().max(f64::EPSILON);
-                            }
-                            Event::Accepted { height, id } => {
-                                view.accepted = view.accepted.saturating_add(1);
-                                view.latest = Some(format!("{height} · {}", hex::encode(id)));
-                            }
-                            Event::Waiting(error) => {
-                                view.state = "Waiting to reconnect";
-                                view.rate = 0.0;
-                                view.note = error;
-                            }
+                        if let Ok(mut state) = worker_state.lock() {
+                            state.record(event, started.elapsed());
+                        } else {
+                            signal.store(true, Ordering::Relaxed);
                         }
+                        ctx.request_repaint();
                         !signal.load(Ordering::Relaxed)
                     },
+                    &meter,
                 )
                 .map_err(|error| error.to_string())
             })?;
+        self.last_session = Snapshot::default();
         self.job = Some(Job {
             stop,
-            progress,
+            snapshot,
             started,
             thread,
+            traffic,
+            rates,
         });
+        self.screen = Screen::Overview;
         Ok(())
     }
 
-    fn form(&mut self, ui: &mut Ui) {
-        ui.horizontal(|ui| {
-            ui.label("Network");
-            operator_shell::network(ui, &mut self.network);
+    fn update_jobs(&mut self, ctx: &egui::Context) {
+        self.tests.retain(|test| match test.result.try_recv() {
+            Ok(message) => {
+                if self.endpoints.contains(&test.peer) {
+                    self.node_results.retain(|(peer, _)| peer != &test.peer);
+                    self.node_results.push((test.peer, message));
+                }
+                false
+            }
+            Err(TryRecvError::Empty) => true,
+            Err(TryRecvError::Disconnected) => false,
         });
-        operator_shell::field(
-            ui,
-            "Reward address",
-            &mut self.reward,
-            "CAIRN address on this network",
-        );
-        ui.label("Mining nodes");
-        ui.add(
-            egui::TextEdit::multiline(&mut self.endpoints)
-                .desired_rows(3)
-                .hint_text("Public connection details, one per line"),
-        );
-        ui.checkbox(&mut self.discover, "Discover additional signed endpoints");
-        let capacity = thread::available_parallelism()
-            .map_or(1, usize::from)
-            .min(64) as u16;
-        ui.horizontal_wrapped(|ui| {
-            ui.label(format!("{capacity} available CPU workers"));
-            ui.label("Workers");
-            ui.add(egui::DragValue::new(&mut self.workers).range(1..=capacity));
-            ui.label("Memory limit (MiB)");
-            ui.add(egui::DragValue::new(&mut self.memory_mib).range(64..=4096));
-        });
-        ui.label(format!(
-            "Selected workers require {} MiB of proof-of-work memory.",
-            u32::from(self.workers) * pow::MEMORY_KIB / 1024
-        ));
-        ui.label("This miner builds subsidy-only blocks.");
-        if ui.button("Start mining").clicked() {
-            self.error = self
-                .start()
-                .err()
-                .map_or_else(String::new, |error| error.to_string());
+        if ctx.input(|input| input.viewport().close_requested())
+            && let Some(job) = &self.job
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.close_when_stopped = true;
+            job.stop.store(true, Ordering::Relaxed);
         }
-    }
-}
-
-impl eframe::App for MinerApp {
-    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         if self
             .job
             .as_ref()
@@ -216,50 +340,37 @@ impl eframe::App for MinerApp {
                 .unwrap_or_else(|_| Err("Mining worker stopped unexpectedly.".into()))
                 .err()
                 .unwrap_or_default();
-        }
-        let status = match &self.job {
-            Some(job) if job.stop.load(Ordering::Relaxed) => "Stopping",
-            Some(_) => "Local CPU session",
-            None => "Mining stopped",
-        };
-        operator_shell::heading(ui, "CAIRN Miner", status);
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            if let Some(job) = &self.job {
-                ui.ctx().request_repaint_after(Duration::from_millis(250));
-                if let Ok(progress) = job.progress.try_lock() {
-                    ui.heading(progress.state);
-                    ui.label(format!(
-                        "{:.1} H/s · {} hashes · {} accepted blocks",
-                        progress.rate, progress.attempts, progress.accepted
-                    ));
-                    ui.label(format!(
-                        "Session {} s · {} usable nodes",
-                        job.started.elapsed().as_secs(),
-                        progress.peers
-                    ));
-                    if let Some(height) = progress.height {
-                        ui.label(format!("Candidate height {height}"));
-                    }
-                    if let Some(block) = &progress.latest {
-                        ui.label("Latest accepted block");
-                        ui.monospace(block);
-                    }
-                    operator_shell::error(ui, &progress.note);
-                }
-                if ui
-                    .add_enabled(
-                        !job.stop.load(Ordering::Relaxed),
-                        egui::Button::new("Stop mining"),
-                    )
-                    .clicked()
-                {
-                    job.stop.store(true, Ordering::Relaxed);
-                }
-            } else {
-                self.form(ui);
+            if let Ok(mut final_snapshot) = job.snapshot.lock() {
+                final_snapshot.stage = Stage::Idle;
+                final_snapshot.elapsed = job.started.elapsed();
+                final_snapshot.peers = 0;
+                self.last_session = std::mem::take(&mut *final_snapshot);
             }
-            operator_shell::error(ui, &self.error);
-        });
+            if self.close_when_stopped {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        }
+    }
+
+    fn snapshot(&mut self) -> Snapshot {
+        if let Some(job) = &self.job {
+            if let Ok(value) = job.snapshot.try_lock() {
+                self.last_session.clone_from(&value);
+            }
+            self.last_session.elapsed = job.started.elapsed();
+        }
+        self.last_session.clone()
+    }
+}
+
+impl eframe::App for MinerApp {
+    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        self.update_jobs(&ctx);
+        if self.job.is_some() || !self.tests.is_empty() {
+            ctx.request_repaint_after(Duration::from_millis(250));
+        }
+        view::show(self, ui);
     }
 }
 
@@ -273,9 +384,141 @@ impl Drop for MinerApp {
 }
 
 fn main() -> eframe::Result<()> {
+    #[cfg(feature = "visual-fixtures")]
+    if let Some(result) = fixture::run() {
+        return result;
+    }
+    let mut options = operator_shell::options();
+    options.viewport = options
+        .viewport
+        .with_inner_size([980.0, 690.0])
+        .with_min_inner_size([450.0, 510.0]);
     eframe::run_native(
         "CAIRN Miner",
-        operator_shell::options(),
-        Box::new(|_| Ok(Box::new(MinerApp::default()))),
+        options,
+        Box::new(|cc| {
+            style::fonts(&cc.egui_ctx);
+            Ok(Box::new(MinerApp::default()))
+        }),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn telemetry_uses_observed_hashes_and_bounds_memory() {
+        let mut model = Snapshot::default();
+        for _ in 0..100 {
+            model.record(
+                Event::Batch {
+                    attempts: 20,
+                    elapsed: Duration::from_secs(2),
+                },
+                Duration::ZERO,
+            );
+        }
+        assert_eq!(model.samples.len(), MAX_RATES);
+        assert_eq!(model.average(), Some(10.0));
+        assert_eq!(model.hashes, 2000);
+        for height in 1..200 {
+            model.record(
+                Event::Accepted {
+                    height,
+                    id: [1; 64],
+                },
+                Duration::ZERO,
+            );
+        }
+        assert_eq!(model.accepted, 199);
+        assert_eq!(model.activity.len(), MAX_ACTIVITY);
+    }
+
+    #[test]
+    fn configured_nodes_are_network_scoped_and_deduplicated() {
+        let mut app = MinerApp::default();
+        let node = Peer {
+            network: Network::Regtest,
+            endpoint: "127.0.0.1:49371".parse().unwrap(),
+            id: [1; 64],
+        };
+        app.node_input = cairn::node::invitation(node);
+        app.add_node().unwrap();
+        app.node_input = cairn::node::invitation(node);
+        assert!(app.add_node().is_err());
+        app.network = Network::Testnet;
+        app.node_input = cairn::node::invitation(node);
+        assert!(app.add_node().is_err());
+        assert_eq!(app.endpoints, [node]);
+    }
+
+    #[test]
+    fn all_destinations_render_at_narrow_and_wide_sizes() {
+        let ctx = egui::Context::default();
+        style::fonts(&ctx);
+        let mut app = MinerApp::default();
+        let node = Peer {
+            network: Network::Regtest,
+            endpoint: "[::1]:49371".parse().unwrap(),
+            id: [0xab; 64],
+        };
+        app.endpoints.push(node);
+        app.last_session.record(
+            Event::Batch {
+                attempts: 10,
+                elapsed: Duration::from_secs(1),
+            },
+            Duration::from_secs(2),
+        );
+        app.last_session.record(
+            Event::Accepted {
+                height: 40,
+                id: [0x13; 64],
+            },
+            Duration::from_secs(3),
+        );
+        for dark in [false, true] {
+            ctx.set_theme(if dark {
+                egui::ThemePreference::Dark
+            } else {
+                egui::ThemePreference::Light
+            });
+            for width in [450., 980.] {
+                for screen in [
+                    Screen::Overview,
+                    Screen::Mining,
+                    Screen::Connections,
+                    Screen::Activity,
+                    Screen::Settings,
+                ] {
+                    app.screen = screen;
+                    let output = cairn_wallet_desktop::headless_frame(
+                        &ctx,
+                        egui::RawInput {
+                            screen_rect: Some(egui::Rect::from_min_size(
+                                egui::Pos2::ZERO,
+                                egui::vec2(width, 650.),
+                            )),
+                            ..Default::default()
+                        },
+                        |ui| view::show(&mut app, ui),
+                    );
+                    assert!(!output.shapes.is_empty(), "{screen:?} at width {width}");
+                    let radius = egui::CornerRadius::same(style::CARD_RADIUS);
+                    for shape in &output.shapes {
+                        if let egui::Shape::Rect(card) = &shape.shape
+                            && card.corner_radius == radius
+                        {
+                            assert!(
+                                card.rect.left() >= 21. && card.rect.right() <= width - 21.,
+                                "{screen:?} card {:?} overflows width {width}",
+                                card.rect
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

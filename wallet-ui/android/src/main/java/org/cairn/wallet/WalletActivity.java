@@ -80,6 +80,7 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
     private String setupNetwork="";
     private String setupNode="";
     String network="testnet",problem="",setupMode="",walletName="",imported="",nodeName="",nodeAddress="",nodeFingerprint="";
+    String nodeMode="public";
     String scannedNodeNetwork="";
     boolean nodeTrustReview;
     String recipient="",amount="",scanned="",query="";
@@ -392,6 +393,7 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
                         refreshed=true;refreshedAt=System.currentTimeMillis();
                     }else if(includeWallet){
                         walletRevision=null;
+                        if(reply.optBoolean("syncing")&&view.has("balance"))showingSnapshot=true;
                     }
                     refreshVisibleStatus(data!=null);
                 });
@@ -1028,7 +1030,10 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
 
     private void clearNodeForm(){
         nodeName="";nodeAddress="";nodeFingerprint="";scannedNodeNetwork="";nodeTrustReview=false;
+        nodeMode="public";
     }
+
+    void changeNodeMode(String mode){nodeMode=mode;nodeTrustReview=false;problem="";render();}
 
     void clearNodeScan(){clearNodeForm();problem="";render();}
 
@@ -1068,7 +1073,7 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
     private void submitNode(String operation,String name,String address,String fingerprint){
         nodeTrustReview=false;
         call(next->{clearNodeForm();adoptNode(next);confirm("Node connected");},
-            operation,"name",name,"address",address,"fingerprint",fingerprint);
+            operation,"name",name,"address",address,"fingerprint",fingerprint,"mode",nodeMode);
     }
 
     private void adoptNode(JSONObject next){
@@ -1503,6 +1508,7 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
             case "phone-identity"->"Node identity could not be verified. Check the hostname or enter the fingerprint supplied by the node operator.";
             case "phone-fingerprint","node-fingerprint"->"Enter the 128-character node identity fingerprint from the node operator.";
             case "connection-identity-locked"->"Create or unlock your connection identity first.";
+            case "wallet-scan-incomplete"->"Wait for the wallet to verify and scan the chain.";
             case "connection-pin","node-identity","identity-pin"->"The node identity did not match. Verify the fingerprint with the operator.";
             case "connection-denied","identity-denied"->"Ask the node operator to authorize your wallet connection identity.";
             case "input-limit-or-insufficient-funds"->"The largest 128 spendable inputs cannot cover this amount and fee.";
@@ -1632,7 +1638,7 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
                 });
             case "wallet-picker"->walletPicker();
             case "transfer-activity"->{
-                var prompt=new WalletDialog(this,ink,"Transfer activity",WalletPane.transferDetails(node));
+                var prompt=new WalletDialog(this,ink,"Transfer activity",WalletPane.transferBreakdown(node));
                 prompt.action("Close",false,this::closeDialog);
                 showDialog(prompt,null);
             }

@@ -21,6 +21,7 @@ use crate::{
     service_discovery::{self, ServiceRecord},
     store::Store,
     template::MiningTemplate,
+    traffic::Traffic,
     transaction::{self, Outpoint, Transaction},
     transport::{Channel, Connector, Identity, Listener, Result, Service},
 };
@@ -142,6 +143,7 @@ pub struct Node {
     mining_sessions: AtomicUsize,
     service_catalog: Mutex<BTreeMap<Digest, (ServiceRecord, Vec<u8>)>>,
     recent_filters: Mutex<VecDeque<(Digest, Arc<[u8]>)>>,
+    traffic: Traffic,
 }
 
 struct PeerSession<'a>(&'a AtomicUsize);
@@ -335,6 +337,7 @@ impl Node {
             mining_sessions: AtomicUsize::new(0),
             service_catalog: Mutex::new(BTreeMap::new()),
             recent_filters: Mutex::new(VecDeque::new()),
+            traffic: Traffic::default(),
             state: Mutex::new(State {
                 store,
                 pool: Pool::default(),
@@ -347,6 +350,10 @@ impl Node {
 
     fn lock(&self) -> Result<MutexGuard<'_, State>> {
         self.state.lock().map_err(|_| "node-state-lock".into())
+    }
+
+    pub fn traffic(&self) -> &Traffic {
+        &self.traffic
     }
 
     pub fn status(&self) -> Result<Status> {
@@ -566,7 +573,9 @@ impl Node {
             if expires.is_some_and(|expiry| now().map_or(true, |time| expiry <= time)) {
                 break;
             }
-            if let Ok(mut client) = Client::connect(peer, identity, Service::Peer) {
+            if let Ok(mut client) =
+                Client::connect_metered(peer, identity, Service::Peer, Some(&self.traffic))
+            {
                 let _session = PeerSession::new(&self.peer_sessions);
                 let mut discover_at = std::time::Instant::now();
                 while !stop.load(Ordering::Relaxed) {
@@ -748,13 +757,16 @@ impl Node {
                     let worker = thread::Builder::new()
                         .name("cairn-connection".into())
                         .spawn(move || {
-                            let Ok(mut channel) =
-                                tls.accept(socket, &identity, |service, peer| match service {
+                            let Ok(mut channel) = tls.accept_metered(
+                                socket,
+                                &identity,
+                                |service, peer| match service {
                                     Service::WalletSync => public.wallet_sync,
                                     Service::Mining => public.mining,
                                     _ => admission.allows(service, peer),
-                                })
-                            else {
+                                },
+                                Some(node.traffic.meter(None)),
+                            ) else {
                                 return;
                             };
                             let service = channel.service();
@@ -1546,11 +1558,22 @@ impl Client {
     }
 
     pub fn connect(peer: Peer, identity: &Identity, service: Service) -> Result<Self> {
+        Self::connect_metered(peer, identity, service, None)
+    }
+
+    pub(crate) fn connect_metered(
+        peer: Peer,
+        identity: &Identity,
+        service: Service,
+        traffic: Option<&Traffic>,
+    ) -> Result<Self> {
         if peer.network != identity.network() {
             return Err("connection-identity-network".into());
         }
         let socket = TcpStream::connect_timeout(&peer.endpoint, CONNECT_TIME)?;
-        let channel = Connector::new()?.connect(socket, service, identity, peer.id)?;
+        let meter = traffic.map(|traffic| traffic.meter(Some(peer.endpoint)));
+        let channel =
+            Connector::new()?.connect_metered(socket, service, identity, peer.id, meter)?;
         Ok(Self {
             network: peer.network,
             channel,
@@ -1561,10 +1584,18 @@ impl Client {
 
     /// Connect with a new transport key that is unrelated to any wallet or operator identity.
     pub fn connect_public(peer: Peer, service: Service) -> Result<Self> {
+        Self::connect_public_metered(peer, service, None)
+    }
+
+    pub(crate) fn connect_public_metered(
+        peer: Peer,
+        service: Service,
+        traffic: Option<&Traffic>,
+    ) -> Result<Self> {
         if !matches!(service, Service::WalletSync | Service::Mining) {
             return Err("public-connection-service".into());
         }
-        Self::connect(peer, &Identity::generate(peer.network)?, service)
+        Self::connect_metered(peer, &Identity::generate(peer.network)?, service, traffic)
     }
 
     pub fn headers(&mut self, locator: &[Digest]) -> Result<Vec<Header>> {

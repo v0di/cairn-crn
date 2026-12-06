@@ -9,6 +9,7 @@ use std::{
 use crate::{
     Network, Reader, RunResult, crypto, discovery,
     node::{Client, Peer, PublicServices},
+    traffic::Traffic,
     transport::{Identity, Service, identity_id},
 };
 
@@ -37,6 +38,17 @@ pub fn connect(
     discover: bool,
     stop: &AtomicBool,
 ) -> RunResult<Vec<(Peer, Client)>> {
+    connect_metered(network, configured, service, discover, stop, None)
+}
+
+pub(crate) fn connect_metered(
+    network: Network,
+    configured: &[Peer],
+    service: Service,
+    discover: bool,
+    stop: &AtomicBool,
+    traffic: Option<&Traffic>,
+) -> RunResult<Vec<(Peer, Client)>> {
     if configured.is_empty()
         || configured.len() > MAX_CONNECTIONS
         || configured.iter().any(|peer| peer.network != network)
@@ -61,7 +73,7 @@ pub fn connect(
         {
             continue;
         }
-        match Client::connect_public(peer, service) {
+        match Client::connect_public_metered(peer, service, traffic) {
             Ok(mut client) => {
                 if discover && let Ok(records) = client.discovered_services(crate::now()) {
                     pending.extend(records.into_iter().filter_map(|record| {

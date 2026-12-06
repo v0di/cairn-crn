@@ -17,12 +17,17 @@ use crate::{
     node::{self, Balance, Client, HistoryPage, Peer, Status, TransactionStatus},
     now,
     payment::{self, Price, Review},
+    traffic::{Reading, Sampler, Traffic},
     transaction::{MAX_BYTES, Transaction},
     transport::{Identity, Service},
     wallet::{Recovery, wallet_network},
     wallet_file,
     wallet_session::WalletSession,
 };
+
+#[path = "wallet_public.rs"]
+mod public;
+use public::{Mode, PublicWallet};
 
 const MAX_CATALOG: usize = 128;
 const MAX_SETTINGS: u64 = 128 * 1024;
@@ -48,6 +53,8 @@ struct WalletLabel {
 struct SavedNode {
     name: String,
     code: String,
+    #[serde(default)]
+    mode: Mode,
 }
 
 struct Selected {
@@ -65,6 +72,10 @@ pub struct Workspace {
     local_peer: Option<(Peer, Arc<Identity>)>,
     review: Option<(String, Instant)>,
     last_contact: Option<u64>,
+    public_wallet: Option<PublicWallet>,
+    traffic_scope: Option<(Peer, Mode)>,
+    traffic: Traffic,
+    rates: Sampler,
 }
 
 impl Workspace {
@@ -82,6 +93,10 @@ impl Workspace {
             local_peer: None,
             review: None,
             last_contact: None,
+            public_wallet: None,
+            traffic_scope: None,
+            traffic: Traffic::default(),
+            rates: Sampler::default(),
         };
         workspace.preferences()?;
         Ok(workspace)
@@ -123,6 +138,12 @@ impl Workspace {
         }
         let op = text(&request, "op")?;
         let prefs = self.preferences()?;
+        let scope = self.peer(&prefs).ok().map(|peer| (peer, self.mode(&prefs)));
+        if self.traffic_scope != scope {
+            self.traffic_scope = scope;
+            self.traffic = Traffic::default();
+            self.rates.sample(&self.traffic);
+        }
         if self.selected.as_ref().is_some_and(|session| {
             prefs.wallet.as_ref() != Some(&session.id)
                 || self
@@ -224,6 +245,7 @@ impl Workspace {
             }
             "connect-node" | "replace-node-trust" => {
                 let name = label(text(&request, "name")?)?;
+                let mode = Mode::from_request(&request["mode"])?;
                 let endpoint = request
                     .get("endpoint")
                     .and_then(Value::as_str)
@@ -237,7 +259,7 @@ impl Workspace {
                 };
                 let code = node::invitation(peer);
                 node::parse_invitation(&code)?;
-                self.connect_peer(peer)?.status()?;
+                self.connect_peer(peer, mode)?.status()?;
                 let id = hex::encode(peer.id);
                 self.edit(&prefs, |next| {
                     if let Some((key, _)) = next.nodes.iter().find(|(_, row)| {
@@ -251,12 +273,14 @@ impl Workspace {
                         let key = key.clone();
                         next.nodes.remove(&key);
                     }
-                    next.nodes.insert(id.clone(), SavedNode { name, code });
+                    next.nodes
+                        .insert(id.clone(), SavedNode { name, code, mode });
                     next.node = Some(id);
                     Ok(())
                 })?;
                 self.local_peer = None;
                 self.cancel_review();
+                self.public_wallet = None;
                 self.last_contact = Some(now());
                 self.profile(&self.preferences()?)
             }
@@ -274,6 +298,16 @@ impl Workspace {
             "history" => {
                 let text_cursor = text(&request, "cursor")?;
                 let (height, id) = text_cursor.split_once(':').ok_or("activity-cursor")?;
+                if self.mode(&prefs).enabled() {
+                    let state = self
+                        .public_wallet
+                        .as_ref()
+                        .ok_or("wallet-scan-incomplete")?;
+                    if digest(text(&request, "tip")?)? != state.headers.tip().id() {
+                        return Err("activity-tip-changed".into());
+                    }
+                    return state.history(Some((height.parse()?, digest(id)?)), None);
+                }
                 let owner = self
                     .selected
                     .as_ref()
@@ -414,7 +448,7 @@ impl Workspace {
         let current = wallets.iter().find(|row| row["active"] == true);
         let nodes = prefs.nodes.iter().map(|(id, row)| {
             let peer = node::parse_invitation(&row.code)?;
-            Ok(json!({"id":id,"name":row.name,"endpoint":peer.endpoint.to_string(),"fingerprint":id,"network":peer.network.name(),"local":false,"active":self.local_peer.is_none()&&prefs.node.as_ref()==Some(id)}))
+            Ok(json!({"id":id,"name":row.name,"endpoint":peer.endpoint.to_string(),"fingerprint":id,"network":peer.network.name(),"local":false,"active":self.local_peer.is_none()&&prefs.node.as_ref()==Some(id),"mode":row.mode}))
         }).collect::<RunResult<Vec<_>>>()?;
         let endpoint = self.peer(prefs).ok().map(|peer| peer.endpoint.to_string());
         let address = self.selected.as_ref().map(|state| state.wallet.address());
@@ -596,18 +630,33 @@ impl Workspace {
         node::parse_invitation(&row.code)
     }
 
-    fn connect_peer(&self, peer: Peer) -> RunResult<Client> {
+    fn mode(&self, prefs: &Preferences) -> Mode {
+        if self.local_peer.is_some() {
+            return Mode::Authorized;
+        }
+        prefs
+            .node
+            .as_ref()
+            .and_then(|id| prefs.nodes.get(id))
+            .map_or(Mode::Authorized, |row| row.mode)
+    }
+
+    fn connect_peer(&self, peer: Peer, mode: Mode) -> RunResult<Client> {
+        let traffic = (self.traffic_scope == Some((peer, mode))).then_some(&self.traffic);
+        if mode.enabled() {
+            return Client::connect_public_metered(peer, Service::WalletSync, traffic);
+        }
         if let Some((saved, key)) = &self.local_peer
             && *saved == peer
         {
-            return Client::connect(peer, key, Service::Wallet);
+            return Client::connect_metered(peer, key, Service::Wallet, traffic);
         }
         let key = self.identity.as_ref().ok_or("connection-identity-locked")?;
-        Client::connect(peer, key, Service::Wallet)
+        Client::connect_metered(peer, key, Service::Wallet, traffic)
     }
 
     fn client(&self, prefs: &Preferences) -> RunResult<Client> {
-        self.connect_peer(self.peer(prefs)?)
+        self.connect_peer(self.peer(prefs)?, self.mode(prefs))
     }
 
     fn node_action(&mut self, prefs: &Preferences, request: &Value, op: &str) -> RunResult<Value> {
@@ -615,7 +664,7 @@ impl Workspace {
         let row = prefs.nodes.get(id).ok_or("node-selection")?;
         let peer = node::parse_invitation(&row.code)?;
         if matches!(op, "test-node" | "use-node") {
-            let status = self.connect_peer(peer)?.status()?;
+            let status = self.connect_peer(peer, row.mode)?.status()?;
             if op == "test-node" {
                 return Ok(
                     json!({"state":"connected","network":self.network.name(),"endpoint":peer.endpoint.to_string(),"chain":{"height":status.height,"tip":hex::encode(status.tip)}}),
@@ -643,6 +692,7 @@ impl Workspace {
             self.local_peer = None;
         }
         self.cancel_review();
+        self.public_wallet = None;
         self.profile(&self.preferences()?)
     }
 
@@ -652,10 +702,22 @@ impl Workspace {
         };
         let endpoint = peer.endpoint.to_string();
         match self
-            .connect_peer(peer)
+            .connect_peer(peer, self.mode(prefs))
             .and_then(|mut client| client.status())
         {
-            Ok(status) => Ok(self.connected_status(peer, status)),
+            Ok(status) => {
+                let mut node = self.connected_status(peer, status);
+                if self.mode(prefs).enabled()
+                    && let Some(sync) = &self.public_wallet
+                {
+                    node["mode"] = json!(self.mode(prefs));
+                    node["walletSync"] = sync.progress();
+                    if sync.headers.tip().id() != status.tip {
+                        node["walletSync"]["complete"] = json!(false);
+                    }
+                }
+                Ok(node)
+            }
             Err(error) => Ok(
                 json!({"state":"disconnected","endpoint":endpoint,"problem":public_error(&error.to_string()),"lastContact":self.last_contact}),
             ),
@@ -664,10 +726,119 @@ impl Workspace {
 
     fn connected_status(&mut self, peer: Peer, status: Status) -> Value {
         self.last_contact = Some(now());
-        json!({"state":"connected","endpoint":peer.endpoint.to_string(),"nodeType":if self.local_peer.is_some(){"local"}else{"wallet"},"lastContact":self.last_contact,"network":self.network.name(),"chain":{"height":status.height,"tip":hex::encode(status.tip),"network":self.network.name()}})
+        let mut result = json!({"state":"connected","endpoint":peer.endpoint.to_string(),"nodeType":if self.local_peer.is_some(){"local"}else{"wallet"},"lastContact":self.last_contact,"network":self.network.name(),"chain":{"height":status.height,"tip":hex::encode(status.tip),"network":self.network.name()}});
+        if self.traffic_scope.is_some() {
+            let sample = self.rates.sample(&self.traffic);
+            let mut traffic = traffic_reading(sample.aggregate);
+            traffic["scope"] = json!("wallet");
+            traffic["measurement"] = json!("encrypted-tcp");
+            traffic["sampleMs"] = json!(sample.window.map(|window| window.as_millis()));
+            traffic["endpoints"] = json!(
+                sample
+                    .endpoints
+                    .iter()
+                    .map(|(endpoint, reading)| {
+                        let mut value = traffic_reading(*reading);
+                        value["endpoint"] = json!(endpoint.to_string());
+                        value
+                    })
+                    .collect::<Vec<_>>()
+            );
+            result["traffic"] = traffic;
+        }
+        result
+    }
+
+    fn public_context(&mut self, prefs: &Preferences) -> RunResult<&mut PublicWallet> {
+        let mode = self.mode(prefs);
+        let primary = self.peer(prefs)?;
+        let owner = self
+            .selected
+            .as_ref()
+            .ok_or("wallet-locked")?
+            .wallet
+            .owner();
+        let mut peers = vec![primary];
+        if mode == Mode::Public {
+            for row in prefs.nodes.values().filter(|row| row.mode == Mode::Public) {
+                let peer = node::parse_invitation(&row.code)?;
+                if peer != primary {
+                    peers.push(peer);
+                    if peers.len() == crate::service_discovery::MAX_CONNECTIONS {
+                        break;
+                    }
+                }
+            }
+        }
+        if self
+            .public_wallet
+            .as_ref()
+            .is_none_or(|session| !session.matches(mode, &peers, owner))
+        {
+            self.public_wallet = Some(PublicWallet::new(self.network, mode, peers, owner)?);
+        }
+        self.public_wallet
+            .as_mut()
+            .ok_or_else(|| "wallet-scan-incomplete".into())
+    }
+
+    fn refresh_public(&mut self, prefs: &Preferences, request: &Value) -> RunResult<Value> {
+        let endpoint = self.peer(prefs)?.endpoint.to_string();
+        let traffic = self.traffic.clone();
+        let (peer, status, _) = match self.public_context(prefs)?.sync(&traffic) {
+            Ok(status) => status,
+            Err(error) => {
+                return Ok(json!({"node":{"state":"disconnected","endpoint":endpoint,
+                "problem":public_error(&error.to_string()),"lastContact":self.last_contact}}));
+            }
+        };
+        let mut node = self.connected_status(peer, status);
+        let public = self
+            .public_wallet
+            .as_ref()
+            .ok_or("wallet-scan-incomplete")?;
+        node["walletSync"] = public.progress();
+        node["mode"] = json!(self.mode(prefs));
+        if public.ready().is_err() {
+            return Ok(json!({"node":node,"syncing":true}));
+        }
+        let wallet = self.selected.as_ref().ok_or("wallet-locked")?;
+        let mut pending = self.pending(prefs)?;
+        if let Some(tx) = pending.as_ref()
+            && public
+                .scan
+                .history(&public.headers)?
+                .iter()
+                .any(|row| row.id == tx.id())
+        {
+            let outbox = self.outbox(&wallet.id)?;
+            if let Ok(_guard) = lock_outbox(&outbox)
+                && self
+                    .pending(prefs)?
+                    .is_some_and(|current| current.id() == tx.id())
+            {
+                self.finish(&outbox, tx)?;
+                pending = None;
+            }
+        }
+        let revision = if let Some(tx) = &pending {
+            reference(&[public.headers.tip().id(), tx.id()].concat())
+        } else {
+            hex::encode(public.headers.tip().id())
+        };
+        let unchanged = request["known"].as_str() == Some(&revision);
+        let view = if unchanged {
+            None
+        } else {
+            Some(public.view(&wallet.wallet.address(), pending.as_ref())?)
+        };
+        Ok(json!({"node":node,"view":view,"revision":revision,"unchanged":unchanged}))
     }
 
     fn refresh(&mut self, prefs: &Preferences, request: &Value) -> RunResult<Value> {
+        if self.mode(prefs).enabled() && self.selected.is_some() && request["wallet"] == true {
+            return self.refresh_public(prefs, request);
+        }
         let Some(selected) = self.selected.as_ref().filter(|_| request["wallet"] == true) else {
             return Ok(json!({"node":self.node_status(prefs)?}));
         };
@@ -676,7 +847,7 @@ impl Workspace {
         };
         let known = request["known"].as_str().map(digest).transpose()?;
         match self
-            .connect_peer(peer)
+            .connect_peer(peer, Mode::Authorized)
             .and_then(|mut client| client.wallet_snapshot(&selected.wallet.owner(), known))
         {
             Ok(snapshot) => {
@@ -694,6 +865,14 @@ impl Workspace {
     }
 
     fn wallet_view(&mut self, prefs: &Preferences) -> RunResult<Value> {
+        if self.mode(prefs).enabled() {
+            let refresh = self.refresh_public(prefs, &Value::Null)?;
+            return refresh
+                .get("view")
+                .filter(|view| !view.is_null())
+                .cloned()
+                .ok_or_else(|| "wallet-scan-incomplete".into());
+        }
         let mut client = self.client(prefs)?;
         let selected = self.selected.as_ref().ok_or("wallet-locked")?;
         let snapshot = client.wallet_snapshot(&selected.wallet.owner(), None)?;
@@ -717,7 +896,17 @@ impl Workspace {
         let valid = crypto::decode_address(self.network, text(request, "address")?)
             .ok()
             .and_then(|_| requested_amount(text(request, "amount").ok()?).ok());
-        let coins = if valid.is_some() {
+        let coins = if valid.is_some() && self.mode(prefs).enabled() {
+            let state = self
+                .public_wallet
+                .as_ref()
+                .ok_or("wallet-scan-incomplete")?;
+            state.ready()?;
+            if self.pending(prefs)?.is_some() {
+                return Err("check-previous-payment".into());
+            }
+            state.scan.spendable_coins(&state.headers)?
+        } else if valid.is_some() {
             self.client(prefs)?.coins(&owner)?.1
         } else {
             Vec::new()
@@ -755,18 +944,41 @@ impl Workspace {
                 request["feePriority"].as_str().unwrap_or("standard"),
             )?
         };
-        let mut client = self.client(prefs)?;
         self.cancel_review();
-        let state = self.selected.as_mut().ok_or("wallet-locked")?;
         let Review {
             amount,
             fee,
             total,
             input_count,
             ..
-        } = state
-            .wallet
-            .review_priced(&mut client, address, amount, price)?;
+        } = if self.mode(prefs).enabled() {
+            let sender = self
+                .selected
+                .as_ref()
+                .ok_or("wallet-locked")?
+                .wallet
+                .owner();
+            let recipient = crypto::decode_address(self.network, address)?;
+            let state = self
+                .public_wallet
+                .as_mut()
+                .ok_or("wallet-scan-incomplete")?;
+            state.ready()?;
+            let draft =
+                state
+                    .scan
+                    .prepare_priced(&state.headers, sender, recipient, amount, price)?;
+            let details = draft.review();
+            state.draft = Some(draft);
+            details
+        } else {
+            let mut client = self.client(prefs)?;
+            self.selected
+                .as_mut()
+                .ok_or("wallet-locked")?
+                .wallet
+                .review_priced(&mut client, address, amount, price)?
+        };
         let approval = random_id()?;
         self.review = Some((approval.clone(), Instant::now()));
         Ok(
@@ -786,13 +998,30 @@ impl Workspace {
         let _wallet_guard = wallet_file::mutation_lock(&self.path(prefs, id)?)?;
         let outbox = self.outbox(id)?;
         let _guard = lock_outbox(&outbox)?;
-        let mut client = self.client(prefs)?;
         let bytes = self.read_wallet(prefs, id)?;
+        let mode = self.mode(prefs);
         let state = self.selected.as_mut().ok_or("wallet-locked")?;
         if state.reference != reference(&bytes) {
             return Err("wallet-file-changed".into());
         }
         drop(Recovery::open(self.network, &bytes, password)?);
+        if mode.enabled() {
+            let traffic = self.traffic.clone();
+            let (_, _, mut clients) = self.public_context(prefs)?.sync(&traffic)?;
+            let public = self
+                .public_wallet
+                .as_mut()
+                .ok_or("wallet-scan-incomplete")?;
+            public.ready()?;
+            let draft = public.draft.take().ok_or("payment-review-required")?;
+            let state = self.selected.as_ref().ok_or("wallet-locked")?;
+            let tx = state
+                .wallet
+                .authorize_local(draft, &public.headers, &outbox)?;
+            return Ok(submit_public(&mut clients, &tx));
+        }
+        let mut client = self.client(prefs)?;
+        let state = self.selected.as_mut().ok_or("wallet-locked")?;
         let tx = state.wallet.authorize_payment(&mut client, &outbox)?;
         self.broadcast(&mut client, tx, &outbox)
     }
@@ -840,7 +1069,7 @@ impl Workspace {
     }
 
     fn payment_status(
-        &self,
+        &mut self,
         prefs: &Preferences,
         request: &Value,
         password: &[u8],
@@ -850,6 +1079,9 @@ impl Workspace {
         let wallet = prefs.wallet.as_deref().ok_or("wallet-selection")?;
         let outbox = self.outbox(wallet)?;
         let _guard = lock_outbox(&outbox)?;
+        if self.mode(prefs).enabled() {
+            return self.public_payment_status(prefs, id, wallet, &outbox, password, rebroadcast);
+        }
         let mut client = self.client(prefs)?;
         let pending = self.pending(prefs)?.filter(|tx| tx.id() == id);
         if rebroadcast {
@@ -883,8 +1115,61 @@ impl Workspace {
         )
     }
 
+    fn public_payment_status(
+        &mut self,
+        prefs: &Preferences,
+        id: Digest,
+        wallet: &str,
+        outbox: &Path,
+        password: &[u8],
+        rebroadcast: bool,
+    ) -> RunResult<Value> {
+        if self.selected.is_none() {
+            return Err("wallet-locked".into());
+        }
+        let pending = self.pending(prefs)?.filter(|tx| tx.id() == id);
+        if rebroadcast {
+            drop(Recovery::open(
+                self.network,
+                &self.read_wallet(prefs, wallet)?,
+                password,
+            )?);
+        }
+        let traffic = self.traffic.clone();
+        let (_, _, mut clients) = self.public_context(prefs)?.sync(&traffic)?;
+        let state = self
+            .public_wallet
+            .as_ref()
+            .ok_or("wallet-scan-incomplete")?;
+        state.ready()?;
+        if let Some(row) = state
+            .scan
+            .history(&state.headers)?
+            .iter()
+            .find(|row| row.id == id)
+        {
+            if let Some(tx) = &pending {
+                self.finish(outbox, tx)?;
+            }
+            return Ok(
+                json!({"txid":hex::encode(id),"state":"confirmed","height":row.height,
+                "confirmations":state.headers.tip().height - row.height + 1}),
+            );
+        }
+        if rebroadcast {
+            return Ok(submit_public(
+                &mut clients,
+                &pending.ok_or("payment-unavailable")?,
+            ));
+        }
+        Ok(json!({"txid":hex::encode(id),"state":"unknown","height":null,"confirmations":0}))
+    }
+
     fn cancel_review(&mut self) {
         self.review = None;
+        if let Some(state) = &mut self.public_wallet {
+            state.draft = None;
+        }
         if let Some(state) = &mut self.selected {
             state.wallet.cancel_review();
         }
@@ -893,7 +1178,24 @@ impl Workspace {
     fn lock(&mut self) {
         self.review = None;
         self.selected = None;
+        self.public_wallet = None;
     }
+}
+
+fn traffic_reading(reading: Reading) -> Value {
+    json!({
+        "downloaded": reading.total.downloaded,
+        "uploaded": reading.total.uploaded,
+        "downRate": reading.per_second.map(|rate| rate.downloaded),
+        "upRate": reading.per_second.map(|rate| rate.uploaded),
+    })
+}
+
+fn submit_public(clients: &mut [Client], tx: &Transaction) -> Value {
+    let accepted = clients
+        .iter_mut()
+        .any(|client| client.submit_transaction(tx).is_ok());
+    json!({"txid":hex::encode(tx.id()),"uncertain":!accepted,"state":if accepted {"mempool"}else{"unknown"}})
 }
 
 fn lock_outbox(path: &Path) -> RunResult<fs::File> {

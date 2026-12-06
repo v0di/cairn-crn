@@ -82,6 +82,15 @@ impl WalletSession {
         self.pending_review = None;
     }
 
+    pub(crate) fn authorize_local(
+        &self,
+        draft: crate::light_wallet::LocalDraft,
+        headers: &crate::header_chain::HeaderChain,
+        outbox: &Path,
+    ) -> crate::RunResult<Transaction> {
+        draft.authorize(headers, &self.key, outbox)
+    }
+
     /// Consume the reviewed operation and publish the exact signed bytes before submission.
     /// An existing outbox file is preserved and never silently overwritten.
     pub fn authorize_payment(&mut self, client: &mut Client, outbox: &Path) -> Result<Transaction> {

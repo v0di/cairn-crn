@@ -886,39 +886,20 @@ impl Wallet {
             }
             card(ui, t, 16, |ui| {
                 ui.label(heading("Saved nodes", 18., t.ink));
-                let controls = |ui: &mut Ui| {
-                    ui.add_enabled_ui(self.busy.is_none(), |ui| {
-                        if action(
-                            ui,
-                            t,
-                            "Connect to a local node",
-                            Some(Icon::Network),
-                            true,
-                            vec2(184., 38.),
-                        )
-                        .clicked()
-                        {
-                            self.local_node_picker = true;
-                        }
-                        if action(
-                            ui,
-                            t,
-                            "Connect to wallet endpoint",
-                            Some(Icon::Lightning),
-                            false,
-                            vec2(208., 38.),
-                        )
-                        .clicked()
-                        {
-                            self.open_remote_form();
-                        }
-                    });
-                };
-                if ui.available_width() < 408. {
-                    ui.vertical(controls);
-                } else {
-                    style::control_row(ui, controls);
-                }
+                ui.add_enabled_ui(self.busy.is_none(), |ui| {
+                    if action(
+                        ui,
+                        t,
+                        "Connect to wallet endpoint",
+                        Some(Icon::Lightning),
+                        true,
+                        vec2(208., 38.),
+                    )
+                    .clicked()
+                    {
+                        self.open_remote_form();
+                    }
+                });
             });
             if let Some(unavailable) = self.saved_nodes["unavailable"].as_array()
                 && !unavailable.is_empty()
@@ -940,11 +921,15 @@ impl Wallet {
             if self.node_filters.controls(ui) {
                 self.node_page = 0;
             }
-            let entries = self.saved_nodes["nodes"]
+            let entries: Vec<_> = self.saved_nodes["nodes"]
                 .as_array()
-                .map_or(&[][..], Vec::as_slice);
+                .into_iter()
+                .flatten()
+                .filter(|row| row["local"] != true)
+                .cloned()
+                .collect();
             let no_saved_nodes = entries.is_empty();
-            let (pinned, remaining) = self.node_filters.entries(entries);
+            let (pinned, remaining) = self.node_filters.entries(&entries);
             let pinned = pinned.cloned();
             let pages = remaining.len().div_ceil(PAGE_SIZE);
             self.node_page = self.node_page.min(pages.saturating_sub(1));

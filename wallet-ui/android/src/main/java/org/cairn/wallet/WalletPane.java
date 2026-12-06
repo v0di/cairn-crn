@@ -78,6 +78,7 @@ final class WalletPane {
     private TextView headerStatus;
     private View headerType;
     private LinearLayout transferChip;
+    private TextView connectionTransfers;
     private TextView downRate, upRate;
     private HeaderState headerState=HeaderState.NO_NODE;
     private TextView availableValue, freshnessLabel, confirmedValue, pendingValue, immatureValue, reservedValue;
@@ -302,7 +303,25 @@ final class WalletPane {
             bytes(traffic.optLong("uploaded"))+" total";
     }
 
+    static String transferBreakdown(JSONObject status){
+        var details=new StringBuilder(transferDetails(status));
+        var traffic=status.optJSONObject("traffic");
+        var endpoints=traffic==null?null:traffic.optJSONArray("endpoints");
+        if(!"connected".equals(status.optString("state"))||endpoints==null)return details.toString();
+        for(int i=0;i<endpoints.length();i++){
+            var endpoint=endpoints.optJSONObject(i);
+            if(endpoint==null)continue;
+            details.append("\n\n").append(endpoint.optString("endpoint"));
+            details.append("\nDownload ").append(rate(endpoint,"downRate","Measuring…"))
+                .append(" · ").append(bytes(endpoint.optLong("downloaded"))).append(" total");
+            details.append("\nUpload ").append(rate(endpoint,"upRate","Measuring…"))
+                .append(" · ").append(bytes(endpoint.optLong("uploaded"))).append(" total");
+        }
+        return details.append("\n\nEncrypted TCP bytes for this wallet session").toString();
+    }
+
     void updateTransfers(JSONObject status){
+        setText(connectionTransfers,transferDetails(status));
         if(transferChip==null)return;
         var traffic="connected".equals(status.optString("state"))?status.optJSONObject("traffic"):null;
         String down=rate(traffic,"downRate","—"),up=rate(traffic,"upRate","—");
@@ -507,6 +526,10 @@ final class WalletPane {
         connectionProblem=ui.label("",12,ui.p.amber(),false);
         connectionProblem.setVisibility(View.GONE);
         ui.add(panel,connectionProblem,6);
+        if(!showDetails){
+            connectionTransfers=ui.label("",12,ui.p.quiet(),false);
+            ui.add(panel,connectionTransfers,6);
+        }else connectionTransfers=null;
         ui.add(content,panel,showDetails?14:0);
         setVisible(panel,!optionalConnection||!a.connection.equals("Connected"));
         return panel;

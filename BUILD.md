@@ -13,6 +13,8 @@ cargo test --locked --release --manifest-path mobile/rust/Cargo.toml
 
 The node and CLI are in `target/release/cairn` and the desktop wallet is in `wallet-ui/desktop/target/release/cairn-wallet-desktop`. Both executables have an `.exe` extension on Windows. The first desktop start accepts `--data-dir` for a disposable directory and `--network regtest` for local evaluation. Direct Cargo builds use your host toolchain. Windows requires working native Rust link tools and a desktop resource compiler. Linux desktop requires the OpenGL and window system dependencies listed in CI.
 
+The root build also produces `cairn-node`, `cairn-wallet` and `cairn-miner`. The desktop package builds `cairn-node-desktop` and `cairn-miner-desktop` alongside the existing wallet. Build a single command with `cargo build --locked --release --bin cairn-node`, or a single graphical tool with `cargo build --locked --release --manifest-path wallet-ui/desktop/Cargo.toml --bin cairn-node-desktop`. See the [independent services guide](docs/INDEPENDENT_SERVICES.md) for the corresponding commands and service requirements.
+
 ## Android
 
 On Windows, install JDK 21, Android SDK platform 37, build-tools 36.0.0 and NDK 30.0.16248370. Install the two Rust Android targets. Set `JAVA_HOME` and `ANDROID_HOME`.

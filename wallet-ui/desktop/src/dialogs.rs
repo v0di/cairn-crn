@@ -14,6 +14,7 @@ pub(super) struct RemoteNodeForm {
     address: String,
     fingerprint: String,
     confirmed_change: bool,
+    connection_mode: usize,
 }
 
 enum LocalNodeChoice {
@@ -291,6 +292,21 @@ impl Wallet {
                         )
                         .changed();
                 }
+                egui::ComboBox::from_id_salt("wallet-connection-mode")
+                    .selected_text(["Public network", "Trusted node only", "Authorized node"][form.connection_mode])
+                    .show_ui(ui, |ui| {
+                        for (index, label) in ["Public network", "Trusted node only", "Authorized node"].iter().enumerate() {
+                            changed |= ui.selectable_value(&mut form.connection_mode, index, *label).changed();
+                        }
+                    });
+                if form.connection_mode != 2 {
+                    let explanation = if form.connection_mode == 1 {
+                        "Use only this node. It supplies the filters used to find wallet transactions."
+                    } else {
+                        "Verify the chain locally and compare filters from multiple wallet-sync nodes."
+                    };
+                    ui.label(RichText::new(explanation).color(t.quiet));
+                }
                 if changed {
                     form.confirmed_change = false;
                 }
@@ -307,7 +323,7 @@ impl Wallet {
             } else if !self.error.is_empty() && !changed {
                 style::signal(ui, t, public_error(&self.error), t.red, 13.);
             }
-            if !self.profile["connectionIdentity"].is_null() {
+            if form.connection_mode == 2 && !self.profile["connectionIdentity"].is_null() {
                 ui.label(heading("Wallet connection identity", 12., t.quiet));
                 if style::copy_value(
                     ui,
@@ -319,7 +335,7 @@ impl Wallet {
                         Some((Instant::now(), "Connection identity copied".into(), false));
                 }
             }
-            if !self.identity_ready {
+            if form.connection_mode == 2 && !self.identity_ready {
                 ui.label("The node operator must authorize your wallet connection identity.");
                 ui.label("Connection identity password");
                 let password = ui.add(
@@ -345,7 +361,7 @@ impl Wallet {
             }
             style::control_row(ui, |ui| {
                 let can_connect = !busy
-                    && self.identity_ready
+                    && (form.connection_mode != 2 || self.identity_ready)
                     && !form.address.trim().is_empty()
                     && form.fingerprint.trim().len() == 128
                     && (!require_confirmation || form.confirmed_change || changed);
@@ -389,7 +405,8 @@ impl Wallet {
                 "connect-node"
             };
             let request = json!({"op":operation,"name":if name.is_empty() {"Wallet endpoint"} else {name},
-                "address":form.address.trim(),"fingerprint":form.fingerprint.trim()});
+                "address":form.address.trim(),"fingerprint":form.fingerprint.trim(),
+                "mode":(["public","trusted","authorized"][form.connection_mode])});
             form.confirmed_change = false;
             self.call("connect-node", request);
         } else if !busy && (panel.inner.1 || panel.should_close()) {

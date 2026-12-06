@@ -111,19 +111,25 @@ struct MiningRun {
     accepted: u64,
 }
 
+#[cfg_attr(not(feature = "visual-fixtures"), derive(Default))]
 pub(super) struct MiningForm {
+    #[cfg(feature = "visual-fixtures")]
     address: String,
+    #[cfg(feature = "visual-fixtures")]
     workers: u32,
+    #[cfg(feature = "visual-fixtures")]
     memory_mib: u32,
     candidate: Option<MiningRun>,
 }
 
+#[cfg(feature = "visual-fixtures")]
 fn mining_threads() -> u32 {
     std::thread::available_parallelism()
         .map_or(1, usize::from)
         .min(64) as u32
 }
 
+#[cfg(feature = "visual-fixtures")]
 impl Default for MiningForm {
     fn default() -> Self {
         Self {
@@ -156,6 +162,7 @@ impl Wallet {
     }
 
     pub(super) fn reset_operator(&mut self) {
+        #[cfg(feature = "visual-fixtures")]
         self.mining_form.address.zeroize();
         self.node_options = None;
         self.operator_dialog = None;
@@ -195,6 +202,7 @@ impl Wallet {
         }
     }
 
+    #[cfg(feature = "visual-fixtures")]
     pub(super) fn mining_page(&mut self, ui: &mut Ui, t: Theme) {
         let available = self.active_node().is_some_and(|row| row["local"] == true)
             && self.node["state"] == "connected";
@@ -208,6 +216,7 @@ impl Wallet {
         );
     }
 
+    #[cfg(feature = "visual-fixtures")]
     fn mining_controls(&mut self, ui: &mut Ui, t: Theme, available: bool) {
         let running = self.mining_form.candidate.is_some();
         card(ui, t, 14, |ui| {
@@ -303,6 +312,7 @@ impl Wallet {
         });
     }
 
+    #[cfg(feature = "visual-fixtures")]
     fn mining_status(&mut self, ui: &mut Ui, t: Theme, available: bool) {
         card(ui, t, 14, |ui| {
             ui.label(heading("Node and chain", 18., t.ink));
@@ -369,6 +379,7 @@ impl Wallet {
         }
     }
 
+    #[cfg(feature = "visual-fixtures")]
     fn mining_hardware(&mut self, ui: &mut Ui, t: Theme) {
         style::slider(
             ui,
@@ -433,6 +444,7 @@ impl Wallet {
         self.mining_form.candidate.is_some()
     }
 
+    #[cfg(feature = "visual-fixtures")]
     fn start_mining(&mut self) {
         let address = self.mining_form.address.trim().to_owned();
         if Network::named(&self.network)

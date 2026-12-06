@@ -397,21 +397,23 @@ pub fn icon(p: &egui::Painter, center: Pos2, extent: f32, glyph: Icon, color: Co
     let offset = galley.mesh_bounds.center().to_vec2();
     p.galley(center - offset, galley, color);
 }
-pub(super) fn copy_value(ui: &mut Ui, theme: Theme, value: &str, description: &str) -> bool {
+pub fn copy_value(ui: &mut Ui, theme: Theme, value: &str, description: &str) -> bool {
     ui.horizontal(|ui| {
         let font = FontId::monospace(13.);
         let text_size = ui
             .painter()
             .layout_no_wrap(value.to_owned(), font, theme.ink)
             .size();
-        let width = text_size.x.min((ui.available_width() - 32.).max(26.));
+        let copy_width = 24.;
+        let available_width = ui.available_width() - copy_width - ui.spacing().item_spacing.x;
+        let width = text_size.x.min(available_width.max(26.));
         let label = ui.add_sized(
             vec2(width, 0.),
             egui::Label::new(RichText::new(value).size(13.).monospace())
                 .selectable(true)
                 .wrap(),
         );
-        let (slot, response) = ui.allocate_exact_size(vec2(24., 25.), egui::Sense::click());
+        let (slot, response) = ui.allocate_exact_size(vec2(copy_width, 25.), egui::Sense::click());
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, description));
         let color = if response.hovered() || response.has_focus() {
             theme.teal

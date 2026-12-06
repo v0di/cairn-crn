@@ -30,6 +30,12 @@ The Windows host used Rust 1.100.0 and eight logical CPUs. All mining and traffi
 | Public services | Closed roles, wrong server fingerprint, role boundaries, advertised capabilities and two-source filter agreement passed. A template from one node produced a block accepted by another. The lightweight wallet matched 5,000,000,000 immature grains locally. |
 | Observed latency | The one-block, two-node filter scan and matched-body lookup took 95 ms after header sync. The separate miner process took 2,701 ms from launch to one accepted Regtest block. These are individual observations from the local fixture. |
 | OSV and licence metadata | Windows core 111 dependencies and desktop 243 dependencies checked. OSV returned zero matches on both inventories. This is scoped to the queried target and locked versions. |
+| Repeated Regtest workload | Two passes took 41.181 s and 44.692 s. Peak aggregate working set was 533.73 MiB and 533.31 MiB for the runner and up to six disposable nodes. See `var/independent-evidence/network-repeat.json`. |
+| Windows CLI packages | Three portable ZIPs in `var/independent-windows`. Two independently populated build directories produced identical executable hashes. Package scans reported zero matches. Extracted binaries verified three distinct genesis profiles, preserved an archive during wrong-network verification, and agreed after recovery. The restricted sandbox blocked archive creation on the first attempt. The same smoke test passed with regular Windows file access. |
+| Linux CLI packages | Three static x86-64 tarballs in `var/independent-linux`. The unprivileged offline Alpine guest ran the exact binaries, verified their hashes and genesis profiles, rejected the wrong network and recovered a copy. Linux OSV returned zero matches across 113 dependencies. The test is a launch and archive smoke test. |
+| Mobile Rust bridge | Four Windows-hosted tests passed, including concurrent close, handle limits and encrypted recovery. |
+| Windows desktop tests | 27 passed and one optional render measurement was ignored. The initial sandboxed run returned Windows access-denied errors for disposable wallet and node profiles. Both checks passed when rerun with normal file and loopback access. |
+| Android build | Gradle completed the offline development APK and unsigned AAB build. Both files and their SHA-256 manifest are in `var/independent-android`. The Android build retains the existing wallet workspace. |
 
 ## Run three commands against a disposable node
 
@@ -82,7 +88,22 @@ Public roles have four wallet and two miner sessions per node, in addition to th
 
 ## Desktop tools
 
-The desktop package builds separate `cairn-node-desktop` and `cairn-miner-desktop` executables. The Node app opens or creates a profile directory, configures the listener, bootstrap peers and service switches, displays chain work and storage size, and stops its own node. The Miner app needs a public mining service and a CAIRN reward address. It shows measured hashes, session time, accepted blocks and active worker settings. Each tool owns its own worker and shuts it down when the window closes. The installed wallet remains on its current launch path.
+The desktop package builds separate `cairn-node-desktop` and `cairn-miner-desktop` executables. The Node app opens or creates a profile directory, configures the listener, bootstrap peers and service switches, displays chain work and storage size, and stops its own node. The Miner app uses the existing Cairn fonts, palette, cards and Phosphor icons. Its Overview, Mining, Connections, Activity and Settings views show measured rates, session history, workload presets and authenticated node tests. It needs a public mining service and a CAIRN reward address. Each tool owns its own worker and shuts it down when the window closes. The installed wallet remains on its current launch path.
+
+Build the normal Miner executable or render a synthetic Miner preview with the development-only fixture feature.
+
+```powershell
+cargo build --release --locked --manifest-path wallet-ui/desktop/Cargo.toml --bin cairn-miner-desktop
+cargo run --locked --manifest-path wallet-ui/desktop/Cargo.toml --features visual-fixtures --bin cairn-miner-desktop -- --fixture overview dark 980 690 "$PWD/miner-overview.png"
+```
+
+The fixture renders the real app interface with synthetic session data. The output path must be new. To exercise the other pages, use `mining`, `connections`, `activity`, or `settings` in place of `overview`.
+
+The Miner layout tests cover all five screens at 450 and 980 points in both themes. They check that cards fit within the window gutters, including Activity cards with full block IDs. The native captures in `var/independent-evidence/miner-final` show the two Overview themes, CPU setup, Connections, Activity and narrow Settings. The reward-address action sends keyboard focus to the address field.
+
+The December 6 Windows x64 Miner build is available locally at `var/independent-desktop/cairn-miner-desktop.exe` with a `SHA256SUMS` file. This optimized executable is unsigned. The full desktop run passed 27 tests before the final Miner layout fixes, and the focused Miner and shared UI tests cover those fixes.
+
+In the Desktop `cairn` checkout, open the Node and Miner executables in `dist/independent/desktop`. The CLI packages, Android development builds, screenshots and verification records are in neighboring folders under `dist/independent`. Each artifact folder includes a SHA-256 manifest.
 
 ## Acceptance gates still open
 

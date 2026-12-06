@@ -8,7 +8,7 @@ use std::{
 
 use crate::{
     Digest, Network, RunResult, header_chain::HeaderChain, node::Peer, pow, service_discovery,
-    transport::Service,
+    traffic::Traffic, transport::Service,
 };
 
 pub struct Config<'a> {
@@ -32,7 +32,25 @@ pub enum Event {
 pub fn mine(
     config: Config<'_>,
     stop: &AtomicBool,
+    report: impl FnMut(Event) -> bool,
+) -> RunResult<()> {
+    mine_inner(config, stop, report, None)
+}
+
+pub fn mine_metered(
+    config: Config<'_>,
+    stop: &AtomicBool,
+    report: impl FnMut(Event) -> bool,
+    traffic: &Traffic,
+) -> RunResult<()> {
+    mine_inner(config, stop, report, Some(traffic))
+}
+
+fn mine_inner(
+    config: Config<'_>,
+    stop: &AtomicBool,
     mut report: impl FnMut(Event) -> bool,
+    traffic: Option<&Traffic>,
 ) -> RunResult<()> {
     let capacity = thread::available_parallelism().map_or(1, usize::from);
     if config.workers == 0
@@ -47,7 +65,7 @@ pub fn mine(
         if !report(Event::Connecting) {
             break;
         }
-        match round(&config, &mut headers, stop, &mut report) {
+        match round(&config, &mut headers, stop, &mut report, traffic) {
             Ok(Some((height, id))) => {
                 backoff = 1;
                 if !report(Event::Accepted { height, id }) {
@@ -80,13 +98,15 @@ fn round(
     headers: &mut HeaderChain,
     stop: &AtomicBool,
     report: &mut impl FnMut(Event) -> bool,
+    traffic: Option<&Traffic>,
 ) -> RunResult<Option<(u32, Digest)>> {
-    let mut sessions = service_discovery::connect(
+    let mut sessions = service_discovery::connect_metered(
         config.network,
         config.endpoints,
         Service::Mining,
         config.discover,
         stop,
+        traffic,
     )?;
     let mut synced = Vec::new();
     for (peer, mut client) in sessions.drain(..) {
@@ -158,12 +178,13 @@ fn round(
                 }
             }
             if !accepted {
-                let mut fresh = service_discovery::connect(
+                let mut fresh = service_discovery::connect_metered(
                     config.network,
                     config.endpoints,
                     Service::Mining,
                     config.discover,
                     stop,
+                    traffic,
                 )?;
                 for (_, client) in &mut fresh {
                     if client

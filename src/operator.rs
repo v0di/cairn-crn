@@ -5,7 +5,7 @@ use std::{
     net::{SocketAddr, TcpListener},
     path::PathBuf,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
     thread::{self, JoinHandle},
@@ -21,6 +21,7 @@ use crate::{
     wallet_file,
 };
 
+#[derive(Clone)]
 pub struct Launch {
     pub network: Network,
     pub directory: PathBuf,
@@ -42,6 +43,9 @@ pub struct RunningNode {
     directory: PathBuf,
     listen: SocketAddr,
 }
+
+// The encrypted identity KDF uses a process-wide memory budget.
+static IDENTITY_OPEN: Mutex<()> = Mutex::new(());
 
 impl RunningNode {
     pub fn start(config: Launch, password: &[u8]) -> RunResult<Self> {
@@ -87,13 +91,16 @@ impl RunningNode {
         let actual = listener.local_addr()?;
         let advertise = config.advertise.unwrap_or(actual);
         let identity_file = config.directory.join("node.idn");
-        let identity = match wallet_file::load_identity(config.network, &identity_file, password) {
-            Ok(identity) => identity,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                wallet_file::create_identity(config.network, &identity_file, password)?;
-                wallet_file::load_identity(config.network, &identity_file, password)?
+        let identity = {
+            let _guard = IDENTITY_OPEN.lock().map_err(|_| "node-identity-lock")?;
+            match wallet_file::load_identity(config.network, &identity_file, password) {
+                Ok(identity) => identity,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    wallet_file::create_identity(config.network, &identity_file, password)?;
+                    wallet_file::load_identity(config.network, &identity_file, password)?
+                }
+                Err(error) => return Err(error.into()),
             }
-            Err(error) => return Err(error.into()),
         };
         let peer = Peer {
             network: config.network,
@@ -191,6 +198,9 @@ impl RunningNode {
 
     pub fn local_status(&self) -> RunResult<node::LocalStatus> {
         self.node.local_status()
+    }
+    pub fn traffic(&self) -> &crate::traffic::Traffic {
+        self.node.traffic()
     }
     pub fn attach(&self, workspace: &mut crate::wallet_client::Workspace) -> RunResult<()> {
         workspace.local_connection(self.client_peer, Arc::clone(&self.client_key))
