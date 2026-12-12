@@ -1,5 +1,7 @@
 # Cairn requirements and verification map
 
+The current audit maps its 65 checks to source and local evidence in the [engineering audit check matrix](docs/AUDIT_CHECK_MATRIX.md).
+
 | Area | Active source | Verification |
 | --- | --- | --- |
 | Canonical encoding, issuance, work, timestamps and fork choice | `src/transaction.rs`, `src/ledger.rs`, `src/pow.rs`, `src/lib.rs` | `tests/conformance.rs`, `tests/chain.rs`, `tests/network.rs` |

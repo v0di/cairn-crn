@@ -117,6 +117,71 @@ fn profiles_reject_another_chain_and_archive_metadata() {
 }
 
 #[test]
+fn coinbase_claim_is_bounded_to_the_grain_and_underclaim_stays_unissued() {
+    const FIRST_REWARD: u64 = 5_000_000_000;
+    let temp = Temporary::new();
+    let archive = temp.0.join("chain.redb");
+    let network = Network::Regtest;
+    let owner = [19; 64];
+    let mut store = Store::create(network, &archive).unwrap();
+    let genesis = store.tip_id();
+    let clock = store.chain().tip().time + 10;
+    let header = store
+        .chain()
+        .template(&genesis, clock, 0, owner, vec![])
+        .unwrap()
+        .header;
+    let candidate = |amount| {
+        let reward = Transaction::authorize(
+            Body {
+                network,
+                height: 1,
+                extra: 0,
+                inputs: vec![],
+                outputs: vec![Output { owner, amount }],
+            },
+            &[],
+        )
+        .unwrap();
+        let mut block = Block::assemble(header.clone(), vec![reward]).unwrap();
+        mine(&mut block);
+        block
+    };
+    assert_eq!(
+        store
+            .accept(candidate(FIRST_REWARD + 1), clock)
+            .unwrap_err()
+            .to_string(),
+        "coinbase-reward"
+    );
+    assert_eq!(store.tip_id(), genesis);
+    assert_eq!(store.chain().balance(&owner).unwrap(), (0, 0));
+    store.verify(clock).unwrap();
+    drop(store);
+
+    let mut store = Store::open(network, &archive, clock).unwrap();
+    assert_eq!(store.tip_id(), genesis);
+    assert_eq!(store.chain().balance(&owner).unwrap(), (0, 0));
+    store.verify(clock).unwrap();
+
+    let paid = candidate(FIRST_REWARD - 1);
+    let expected = paid.header.id();
+    assert!(store.accept(paid, clock).unwrap());
+    store.verify(clock).unwrap();
+    assert_eq!(
+        store.chain().balance(&owner).unwrap(),
+        (0, FIRST_REWARD - 1)
+    );
+    drop(store);
+    let reopened = Store::open(network, &archive, clock).unwrap();
+    assert_eq!(reopened.tip_id(), expected);
+    assert_eq!(
+        reopened.chain().balance(&owner).unwrap(),
+        (0, FIRST_REWARD - 1)
+    );
+}
+
+#[test]
 fn replay_detects_a_missing_tail_even_in_an_intact_database() {
     let temp = Temporary::new();
     let archive = temp.0.join("chain.redb");

@@ -16,7 +16,7 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $archivePath = if (!$IndependentBinDirectory) { [IO.Path]::GetFullPath($Archive,$root) }
 $independent = if ($IndependentBinDirectory) { (Resolve-Path -LiteralPath $IndependentBinDirectory).Path }
-if ($independent -and ($TestExecutables -or $TestDiskFull)) {
+if ($independent -and $TestExecutables) {
     throw 'The independent launch smoke and legacy archive suites use separate payloads.'
 }
 $working = Join-Path $root ('var/vm-' + [Guid]::NewGuid().ToString('N').Substring(0,8))
@@ -96,9 +96,13 @@ test "$(id -u)" = 65534
 uname -srmo
 cd /tmp
 sha256sum -c /cairn-independent-hashes
-/cairn-node --help
-/cairn-wallet --help
-/cairn-miner --help
+bin=/tmp/cairn-install/bin
+install -d "$bin"
+for command in cairn-node cairn-wallet cairn-miner; do
+    install -m 755 "/$command" "$bin/$command"
+    cmp "/$command" "$bin/$command"
+    "$bin/$command" --help
+done
 for network in regtest testnet mainnet; do
     /cairn-node --network "$network" init "$network.redb"
     /cairn-node --network "$network" verify "$network.redb" | grep '^height=0 tip='
@@ -110,6 +114,9 @@ fi
 test "$(sha256sum regtest.redb)" = "$before"
 /cairn-node --network regtest recover regtest.redb restored.redb
 test "$(/cairn-node --network regtest verify regtest.redb)" = "$(/cairn-node --network regtest verify restored.redb)"
+if [ -f /cairn-disk-full.sh ]; then
+    sh /cairn-disk-full.sh /cairn-node recover
+fi
 printf 'CAIRN_INDEPENDENT_LINUX_SMOKE=1\n'
 '@
 }

@@ -2,7 +2,7 @@
 
 ## Current engineering audit
 
-The worktree audit starts at `3df7a35` with 36 existing changes. The [current engineering audit](docs/ENGINEERING_AUDIT_AND_RELEASE_REPORT.md) records the archive recovery fix, current network verification tooling, expanded privacy checks, and the three `serde_json` lockfile updates. Windows setup and client packages follow the signed release and exact-package validation gates in [Build Cairn](BUILD.md).
+The worktree audit starts at `3df7a35` with 36 existing changes. Local binary build revision `922951d2486b113e2e4f2d2d6c62af3a162e8dc1` passed 50 core tests, 34 desktop tests, four Rust bridge tests and 32 Android JVM tests. The follow-up core suite passed all 51 checks. The [current engineering audit](docs/ENGINEERING_AUDIT_AND_RELEASE_REPORT.md) records the archive recovery fix, current network verification tooling, expanded privacy checks, and the three `serde_json` lockfile updates. Windows, Linux and Android test artifacts and the iOS source ZIP are staged with checksums. Distribution signatures, mobile runtime evidence and publication are separate gates. See the [65-check matrix](docs/AUDIT_CHECK_MATRIX.md) for the current outcomes.
 
 ## Earlier validation
 

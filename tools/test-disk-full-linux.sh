@@ -4,6 +4,11 @@ umask 077
 
 volume=/cairn-full
 binary=$(realpath "${1:-./Linux/cairn}")
+recovery=${2:-recover-db}
+case "$recovery" in
+    recover|recover-db) ;;
+    *) exit 2 ;;
+esac
 test "$(id -u)" = 65534
 awk '$2 == "/cairn-full" && $3 == "tmpfs" { found=1 } END { exit !found }' /proc/mounts
 work=$(mktemp -d "$volume/cairn.XXXXXXXX")
@@ -29,7 +34,7 @@ fi
 grep -qi 'No space left on device' "$scratch/node.log"
 test ! -e "$work/interrupted.redb"
 
-if call recover-db "$original" "$work/recovered.redb" 2>"$scratch/recovery.log"; then
+if call "$recovery" "$original" "$work/recovered.redb" 2>"$scratch/recovery.log"; then
     printf '%s\n' 'Recovery unexpectedly succeeded on a full filesystem' >&2
     exit 1
 fi
@@ -39,7 +44,7 @@ sha256sum -c "$scratch/before"
 
 rm -- "$work/filler"
 call verify "$original" > "$scratch/original-tip"
-call recover-db "$original" "$work/recovered.redb" >/dev/null
+call "$recovery" "$original" "$work/recovered.redb" >/dev/null
 call verify "$work/recovered.redb" > "$scratch/recovered-tip"
 cmp "$scratch/original-tip" "$scratch/recovered-tip"
 call init "$work/interrupted.redb" >/dev/null

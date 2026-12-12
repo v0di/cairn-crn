@@ -1,13 +1,15 @@
 # Cairn on Linux
 
-The x86-64 Linux package includes the `cairn` CLI and a checksum-verified installer. Extract the package, then run:
+The current Linux x86-64 downloads provide separate static Node, Wallet, and Miner command-line tools. Verify the download against the release checksums before extracting it. For example, install the Node CLI in your user account as follows.
 
 ```sh
-sha256sum -c SHA256SUMS
-sh ./install-linux.sh --prefix "$HOME/.local"
-"$HOME/.local/bin/cairn" --help
+sha256sum cairn-node-linux-x64.tar.gz
+tar -xzf cairn-node-linux-x64.tar.gz
+install -d "$HOME/.local/bin"
+install -m 755 cairn-node-linux-x64/cairn-node "$HOME/.local/bin/cairn-node"
+"$HOME/.local/bin/cairn-node" --help
 ```
 
-See the [quick start](README.md) to mine and send on Regtest. The installer accepts an absolute prefix and uses an atomic replacement for the executable. Use a separate profile for each network.
+Compare the printed digest with the matching `SHA256SUMS` entry obtained through the release verification process. Use the same steps with `cairn-wallet` and `cairn-miner` for those packages. The [build guide](BUILD.md) documents supported targets and the [local quick start](README.md#connect-to-a-local-node-by-address) shows how to connect the three tools on Regtest. Use a separate database and identity for each network.
 
-A Linux desktop build uses the platform libraries in [Build Cairn](BUILD.md). The CLI package and its installer ran in an isolated offline x86-64 guest. [Validation report](VALIDATION_REPORT.md)
+Linux desktop builds require the platform libraries in the build guide. `tools/install-linux.sh` applies only to an integrated release directory that contains `Linux/cairn` and `SHA256SUMS`. Current package and guest test results are in the [engineering audit](docs/ENGINEERING_AUDIT_AND_RELEASE_REPORT.md).

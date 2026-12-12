@@ -1,5 +1,9 @@
 # Cairn 0.9.0 validation
 
+## Current engineering audit
+
+See the [engineering audit and release report](docs/ENGINEERING_AUDIT_AND_RELEASE_REPORT.md) for the current 0.9.0 build and platform results, and the [check matrix](docs/AUDIT_CHECK_MATRIX.md) for the remaining validation requirements. Earlier evidence below applies to its recorded builds.
+
 The [operator application validation](docs/OPERATOR_INSPECTORS_VALIDATION.md) records the current Node and Miner changes, Desktop distribution, verification evidence, and remaining scope.
 
 The [independent services validation](docs/INDEPENDENT_SERVICES.md#observed-validation-on-december-5-2026) records new tests from the development tree based on `807c04b`. The release evidence below applies to the earlier integrated-client release.

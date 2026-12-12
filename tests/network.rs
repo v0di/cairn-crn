@@ -18,7 +18,7 @@ use cairn::{
     header_chain::HeaderChain,
     ledger::Block,
     light_wallet::{FilterPolicy, WalletScan},
-    node::{self, Admission, Client, Node, Peer, PublicServices, TransactionStatus},
+    node::{self, Admission, Client, Node, Peer, PublicServices, Rejection, TransactionStatus},
     pow,
     store::Store,
     transaction::{Body, Outpoint, Output, Transaction},
@@ -396,8 +396,26 @@ fn await_result<F: FnMut() -> bool>(label: &str, mut check: F) {
     panic!("timed out: {label}");
 }
 
+fn retry_state_contention<T>(
+    mut request: impl FnMut() -> cairn::RunResult<T>,
+) -> cairn::RunResult<T> {
+    let start = Instant::now();
+    loop {
+        let result = request();
+        let busy = result.as_ref().err().is_some_and(|error| {
+            error
+                .downcast_ref::<Rejection>()
+                .is_some_and(|reason| reason.to_string() == "busy")
+        });
+        if !busy || start.elapsed() >= TIMEOUT {
+            return result;
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+}
+
 fn mine_at(client: &mut Client, owner: &[u8; 64], time: u64, extra: u64) -> Block {
-    let mut candidate = client.template(owner, extra).unwrap();
+    let mut candidate = retry_state_contention(|| client.template(owner, extra)).unwrap();
     candidate.header.time = time;
     candidate.header = pow::mine(
         &candidate.header,
@@ -408,7 +426,7 @@ fn mine_at(client: &mut Client, owner: &[u8; 64], time: u64, extra: u64) -> Bloc
     )
     .unwrap()
     .expect("proof");
-    assert!(client.submit_block(&candidate).unwrap());
+    assert!(retry_state_contention(|| client.submit_block(&candidate)).unwrap());
     candidate
 }
 
@@ -528,9 +546,8 @@ fn five_nodes_sync_mine_relay_and_reorganize_over_authenticated_transport() {
     assert_eq!(draft.body().outputs[1].amount, 5_000_000_000 - fee - amount);
     let signed = std::fs::read(&outbox).unwrap();
     assert_eq!(signed, draft.encode());
-    let id = source_wallet
-        .submit_transaction(&Transaction::decode(&signed).unwrap())
-        .unwrap();
+    let signed = Transaction::decode(&signed).unwrap();
+    let id = retry_state_contention(|| source_wallet.submit_transaction(&signed)).unwrap();
     assert!(
         stale
             .authorize_payment(&mut source_wallet, &existing)
@@ -564,7 +581,12 @@ fn five_nodes_sync_mine_relay_and_reorganize_over_authenticated_transport() {
         &[&key],
     )
     .unwrap();
-    assert!(source_wallet.submit_transaction(&competing).is_err());
+    let conflict =
+        retry_state_contention(|| source_wallet.submit_transaction(&competing)).unwrap_err();
+    assert_eq!(
+        conflict.downcast_ref::<Rejection>().unwrap().to_string(),
+        "mempool-conflict"
+    );
     drop(source_wallet);
     for follower in &followers {
         await_result("transaction relay", || {
@@ -614,7 +636,10 @@ fn five_nodes_sync_mine_relay_and_reorganize_over_authenticated_transport() {
     }
     let mut source_miner = Client::connect(source.peer, &miner, Service::Peer).unwrap();
     for (position, block) in alternate.iter().enumerate() {
-        assert_eq!(source_miner.submit_block(block).unwrap(), position == 2);
+        assert_eq!(
+            retry_state_contention(|| source_miner.submit_block(block)).unwrap(),
+            position == 2
+        );
     }
     drop(source_miner);
     let winning = alternate.last().unwrap().header.id();
