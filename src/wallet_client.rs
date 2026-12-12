@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::{
-    Digest, Network, RunResult, crypto,
+    Digest, Network, RunResult, address_connection, crypto,
     node::{self, Balance, Client, HistoryPage, Peer, Status, TransactionStatus},
     now,
     payment::{self, Price, Review},
@@ -52,9 +52,41 @@ struct WalletLabel {
 #[derive(Clone, Deserialize, Serialize)]
 struct SavedNode {
     name: String,
-    code: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    code: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    endpoint: Option<std::net::SocketAddr>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    fingerprint: Option<String>,
     #[serde(default)]
     mode: Mode,
+}
+
+impl SavedNode {
+    fn peer(&self, network: Network) -> RunResult<Peer> {
+        match (&self.code, self.endpoint, &self.fingerprint) {
+            (Some(code), None, None) => address_connection::target(network, code),
+            (None, Some(endpoint), Some(pin)) => {
+                let endpoint = address_connection::endpoint(network, &endpoint.to_string())?;
+                Ok(Peer {
+                    network,
+                    endpoint,
+                    id: digest(pin)?,
+                })
+            }
+            _ => Err("invalid-saved-node".into()),
+        }
+    }
+
+    fn new(name: String, peer: Peer, mode: Mode) -> Self {
+        Self {
+            name,
+            code: None,
+            endpoint: Some(peer.endpoint),
+            fingerprint: Some(hex::encode(peer.id)),
+            mode,
+        }
+    }
 }
 
 struct Selected {
@@ -76,6 +108,7 @@ pub struct Workspace {
     traffic_scope: Option<(Peer, Mode)>,
     traffic: Traffic,
     rates: Sampler,
+    trust_review: Option<(Peer, Option<Digest>, Mode, Instant)>,
 }
 
 impl Workspace {
@@ -97,6 +130,7 @@ impl Workspace {
             traffic_scope: None,
             traffic: Traffic::default(),
             rates: Sampler::default(),
+            trust_review: None,
         };
         workspace.preferences()?;
         Ok(workspace)
@@ -238,9 +272,15 @@ impl Workspace {
             }
             "connection-identity" => self.identity(&prefs, password),
             "inspect-connection-code" => {
-                let peer = node::parse_invitation(text(&request, "code")?)?;
+                let input = text(&request, "code")?;
+                let peer = if input.starts_with("cairn:") {
+                    node::parse_invitation(input)?
+                } else {
+                    address_connection::target(self.network, input)?
+                };
+                let fingerprint = (peer.id != [0; 64]).then(|| hex::encode(peer.id));
                 Ok(
-                    json!({"network":peer.network.name(),"endpoint":peer.endpoint.to_string(),"address":peer.endpoint.to_string(),"fingerprint":hex::encode(peer.id)}),
+                    json!({"network":peer.network.name(),"endpoint":peer.endpoint.to_string(),"address":peer.endpoint.to_string(),"fingerprint":fingerprint}),
                 )
             }
             "connect-node" | "replace-node-trust" => {
@@ -251,30 +291,71 @@ impl Workspace {
                     .and_then(Value::as_str)
                     .or_else(|| request["address"].as_str())
                     .ok_or("node-endpoint")?;
-                let pin = text(&request, "fingerprint")?;
-                let peer = Peer {
-                    network: self.network,
-                    endpoint: endpoint.parse()?,
-                    id: digest(pin)?,
+                let endpoint = address_connection::endpoint(self.network, endpoint)?;
+                let saved = prefs.nodes.iter().find_map(|(id, row)| {
+                    row.peer(self.network)
+                        .ok()
+                        .filter(|peer| peer.endpoint == endpoint)
+                        .map(|peer| (id, peer.id))
+                });
+                let previous = saved.map(|(_, pin)| pin);
+                let supplied = request["fingerprint"]
+                    .as_str()
+                    .filter(|pin| !pin.is_empty())
+                    .map(digest)
+                    .transpose()?;
+                if op == "connect-node"
+                    && let (Some(saved), Some(supplied)) = (previous, supplied)
+                    && saved != supplied
+                {
+                    return Err("connection-server-pin".into());
+                }
+                let review = self.trust_review.take();
+                let peer = if op == "replace-node-trust" {
+                    let (peer, prior, reviewed_mode, until) =
+                        review.ok_or("node-trust-review-expired")?;
+                    if peer.endpoint != endpoint
+                        || previous != prior
+                        || reviewed_mode != mode
+                        || Instant::now() > until
+                    {
+                        return Err("node-trust-review-expired".into());
+                    }
+                    peer
+                } else if let Some(id) = previous.or(supplied) {
+                    Peer {
+                        network: self.network,
+                        endpoint,
+                        id,
+                    }
+                } else {
+                    return self.review_endpoint(endpoint, previous, mode);
                 };
-                let code = node::invitation(peer);
-                node::parse_invitation(&code)?;
-                self.connect_peer(peer, mode)?.status()?;
+                match self
+                    .connect_peer(peer, mode)
+                    .and_then(|mut client| client.status())
+                {
+                    Ok(_) => {}
+                    Err(error)
+                        if op == "connect-node"
+                            && previous.is_some()
+                            && error.to_string() == "connection-server-pin"
+                            && mode.enabled() =>
+                    {
+                        return self.review_endpoint(endpoint, previous, mode);
+                    }
+                    Err(error) => return Err(error),
+                }
                 let id = hex::encode(peer.id);
                 self.edit(&prefs, |next| {
-                    if let Some((key, _)) = next.nodes.iter().find(|(_, row)| {
-                        node::parse_invitation(&row.code).ok().is_some_and(|saved| {
-                            saved.endpoint == peer.endpoint && saved.id != peer.id
-                        })
-                    }) {
-                        if op != "replace-node-trust" {
-                            return Err("node-trust-confirmation".into());
-                        }
-                        let key = key.clone();
-                        next.nodes.remove(&key);
+                    if let Some((key, _)) = saved {
+                        next.nodes.remove(key);
+                    }
+                    if next.nodes.contains_key(&id) {
+                        return Err("node-identity-already-saved".into());
                     }
                     next.nodes
-                        .insert(id.clone(), SavedNode { name, code, mode });
+                        .insert(id.clone(), SavedNode::new(name, peer, mode));
                     next.node = Some(id);
                     Ok(())
                 })?;
@@ -338,14 +419,38 @@ impl Workspace {
         }
     }
 
+    fn review_endpoint(
+        &mut self,
+        endpoint: std::net::SocketAddr,
+        previous: Option<Digest>,
+        mode: Mode,
+    ) -> RunResult<Value> {
+        if !mode.enabled() {
+            return Err("connection-authorized-pin-required".into());
+        }
+        let candidate = Client::probe_public(self.network, endpoint, Service::WalletSync)?;
+        self.trust_review = Some((
+            candidate,
+            previous,
+            mode,
+            Instant::now() + Duration::from_secs(180),
+        ));
+        Err("node-trust-confirmation".into())
+    }
+
     fn preferences(&self) -> RunResult<Preferences> {
         let path = self.root.join("settings.json");
-        let result = match bounded(&path, MAX_SETTINGS) {
+        let mut result: Preferences = match bounded(&path, MAX_SETTINGS) {
             Ok(raw) => serde_json::from_slice(&raw)?,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Preferences::default(),
             Err(error) => return Err(error.into()),
         };
-        check_preferences(&result)?;
+        check_preferences(self.network, &result)?;
+        for row in result.nodes.values_mut() {
+            if row.code.is_some() {
+                *row = SavedNode::new(row.name.clone(), row.peer(self.network)?, row.mode);
+            }
+        }
         Ok(result)
     }
 
@@ -365,7 +470,7 @@ impl Workspace {
             return Err("settings-changed".into());
         }
         change(&mut next)?;
-        check_preferences(&next)?;
+        check_preferences(self.network, &next)?;
         let bytes = serde_json::to_vec(&next)?;
         if bytes.len() as u64 > MAX_SETTINGS {
             return Err("settings-size".into());
@@ -447,7 +552,7 @@ impl Workspace {
         });
         let current = wallets.iter().find(|row| row["active"] == true);
         let nodes = prefs.nodes.iter().map(|(id, row)| {
-            let peer = node::parse_invitation(&row.code)?;
+            let peer = row.peer(self.network)?;
             Ok(json!({"id":id,"name":row.name,"endpoint":peer.endpoint.to_string(),"fingerprint":id,"network":peer.network.name(),"local":false,"active":self.local_peer.is_none()&&prefs.node.as_ref()==Some(id),"mode":row.mode}))
         }).collect::<RunResult<Vec<_>>>()?;
         let endpoint = self.peer(prefs).ok().map(|peer| peer.endpoint.to_string());
@@ -627,7 +732,7 @@ impl Workspace {
             .as_ref()
             .and_then(|id| prefs.nodes.get(id))
             .ok_or("wallet-not-connected")?;
-        node::parse_invitation(&row.code)
+        row.peer(self.network)
     }
 
     fn mode(&self, prefs: &Preferences) -> Mode {
@@ -662,7 +767,7 @@ impl Workspace {
     fn node_action(&mut self, prefs: &Preferences, request: &Value, op: &str) -> RunResult<Value> {
         let id = text(request, "id")?;
         let row = prefs.nodes.get(id).ok_or("node-selection")?;
-        let peer = node::parse_invitation(&row.code)?;
+        let peer = row.peer(self.network)?;
         if matches!(op, "test-node" | "use-node") {
             let status = self.connect_peer(peer, row.mode)?.status()?;
             if op == "test-node" {
@@ -761,7 +866,7 @@ impl Workspace {
         let mut peers = vec![primary];
         if mode == Mode::Public {
             for row in prefs.nodes.values().filter(|row| row.mode == Mode::Public) {
-                let peer = node::parse_invitation(&row.code)?;
+                let peer = row.peer(self.network)?;
                 if peer != primary {
                     peers.push(peer);
                     if peers.len() == crate::service_discovery::MAX_CONNECTIONS {
@@ -1310,13 +1415,15 @@ fn bounded(path: &Path, limit: u64) -> std::io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn check_preferences(prefs: &Preferences) -> RunResult<()> {
+fn check_preferences(network: Network, prefs: &Preferences) -> RunResult<()> {
     if prefs.names.len() > MAX_CATALOG || prefs.nodes.len() > MAX_CATALOG {
         return Err("settings-limit".into());
     }
+    let mut endpoints = std::collections::BTreeSet::new();
     for (id, node) in &prefs.nodes {
         label(&node.name)?;
-        if node::parse_invitation(&node.code)?.id != digest(id)? {
+        let peer = node.peer(network)?;
+        if peer.id != digest(id)? || peer.id == [0; 64] || !endpoints.insert(peer.endpoint) {
             return Err("node-identity".into());
         }
     }

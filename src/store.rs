@@ -64,6 +64,10 @@ fn check_identity(read: &redb::ReadTransaction, network: Network) -> Result<()> 
 }
 
 impl Store {
+    pub(crate) fn archive_path(&self) -> &Path {
+        &self.path
+    }
+
     /// Identify an existing archive without opening it for writing or repairing it.
     pub fn archive_network(path: &Path) -> Result<Network> {
         let db = Database::builder().open_read_only(path)?;
@@ -143,6 +147,17 @@ impl Store {
         destination: &Path,
         clock: u64,
     ) -> Result<Digest> {
+        match fs::symlink_metadata(destination) {
+            Ok(_) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    "Cairn recovery destination already exists",
+                )
+                .into());
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
         // Read-only preflight refuses a database held by a live exclusive writer.
         match Database::builder().open_read_only(source) {
             Ok(db) => check_identity(&db.begin_read()?, network)?,
@@ -171,6 +186,8 @@ impl Store {
             .write(true)
             .open(&staged.0)?
             .sync_all()?;
+        // The initial check avoids unnecessary replay. The link still refuses
+        // any path created by another process while recovery was running.
         fs::hard_link(&staged.0, destination)?;
         drop(staged);
         sync_directory(parent)?;

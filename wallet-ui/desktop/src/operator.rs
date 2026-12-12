@@ -1,5 +1,6 @@
 use super::*;
 use cairn::{Network, RunResult, operator as engine};
+use cairn_wallet_desktop::bootstrap::{self, Record};
 use serde::{Deserialize, Serialize};
 
 #[derive(Serialize, Deserialize)]
@@ -10,6 +11,8 @@ pub(super) struct NodeOptions {
     bind: String,
     port: String,
     peers: String,
+    #[serde(default)]
+    peer_bindings: Option<(String, Vec<Record>)>,
     advertise: String,
     wallet_ids: String,
     open_peers: bool,
@@ -36,6 +39,7 @@ impl NodeOptions {
             bind: "127.0.0.1".into(),
             port: network.port().to_string(),
             peers: String::new(),
+            peer_bindings: None,
             advertise: String::new(),
             wallet_ids: String::new(),
             open_peers: true,
@@ -45,14 +49,21 @@ impl NodeOptions {
         }
     }
 
-    pub(super) fn saved(profile: crate::local_profiles::LocalProfile) -> Self {
-        Self {
+    pub(super) fn saved(profile: crate::local_profiles::LocalProfile) -> RunResult<Self> {
+        let peers = profile.bootstrap_peers()?;
+        let bindings = peers.iter().copied().map(Record::from).collect();
+        Ok(Self {
+            peer_bindings: Some((profile.network.clone(), bindings)),
             network: profile.network,
             directory: profile.directory,
             name: profile.name,
             bind: profile.bind.ip().to_string(),
             port: profile.bind.port().to_string(),
-            peers: profile.bootstrap.join(" "),
+            peers: peers
+                .iter()
+                .map(|peer| peer.endpoint.to_string())
+                .collect::<Vec<_>>()
+                .join(" "),
             advertise: profile
                 .advertise
                 .map(|address| address.to_string())
@@ -62,13 +73,20 @@ impl NodeOptions {
             existing: true,
             advanced: false,
             password: Zeroizing::default(),
-        }
+        })
     }
 
     fn launch(&mut self) -> RunResult<Launch> {
         let password = Zeroizing::new(self.password.as_bytes().to_vec());
         self.password.zeroize();
         let network = Network::named(&self.network)?;
+        let saved = match &self.peer_bindings {
+            Some((scope, entries)) if scope == network.name() => entries
+                .iter()
+                .map(|entry| entry.peer(network))
+                .collect::<RunResult<Vec<_>>>()?,
+            _ => Vec::new(),
+        };
         let config = engine::Launch {
             network,
             directory: self.directory.clone(),
@@ -81,7 +99,7 @@ impl NodeOptions {
             bootstrap: self
                 .peers
                 .split_whitespace()
-                .map(cairn::node::parse_invitation)
+                .map(|address| bootstrap::candidate(network, address, &saved))
                 .collect::<Result<_, _>>()?,
             wallet_ids: self
                 .wallet_ids
@@ -555,7 +573,7 @@ impl Wallet {
                         ui,
                         t,
                         "Bootstrap peers",
-                        "Connection codes separated by spaces",
+                        "IP:port addresses separated by spaces",
                         &mut form.peers,
                         true,
                     );
@@ -740,7 +758,7 @@ mod tests {
 
             launch.config.open_peers = false;
             let profile = LocalProfile::from_launch(&launch.config, "Private node")?;
-            let mut saved = NodeOptions::saved(profile);
+            let mut saved = NodeOptions::saved(profile)?;
             assert!(!saved.launch()?.config.open_peers);
         }
         Ok(())

@@ -15,6 +15,35 @@ The node and CLI are in `target/release/cairn` and the desktop wallet is in `wal
 
 The root build also produces `cairn-node`, `cairn-wallet` and `cairn-miner`. The desktop package builds `cairn-node-desktop` and `cairn-miner-desktop` alongside the existing wallet. Build a single command with `cargo build --locked --release --bin cairn-node`, or a single graphical tool with `cargo build --locked --release --manifest-path wallet-ui/desktop/Cargo.toml --bin cairn-node-desktop`. See the [independent services guide](docs/INDEPENDENT_SERVICES.md) for the corresponding commands and service requirements.
 
+## Verify network profiles
+
+Build the release CLI and the network integration test from the same source.
+Set `$NetworkTestExecutable` to the full path printed by Cargo for `tests/network.rs`.
+Use a new run directory for the disposable archives and network log.
+
+```powershell
+cargo build --locked --release --bin cairn
+cargo test --locked --release --test network --no-run
+pwsh ./tools/verify-networks.ps1 -Exe ./target/release/cairn.exe -NetworkTest $NetworkTestExecutable
+```
+
+The check verifies all three genesis archives and their expected work, rejects foreign networks without changing the archive, then exercises real loopback node processes through the integration suite.
+
+## Windows installer candidate
+
+Build the seven Windows x64 executables from one source revision. Place the
+core CLI commands and three desktop programs in one verified binary directory.
+Use the NSIS 3.13 command-line compiler. The builder verifies executable
+architecture, scans the payload for private data and machine paths, and records
+both payload and installer checksums. [NSIS MakeNSIS documentation](https://nsis.sourceforge.io/Docs/Chapter3.html)
+
+```powershell
+$Revision = git rev-parse HEAD
+pwsh ./tools/package-windows-installer.ps1 -MakeNsis $MakeNsis -BinDirectory $WindowsBinaries -SourceRevision $Revision -Destination ./dist/windows-setup-candidate
+```
+
+The candidate is unsigned. Use approved platform signing and verify the exact signed executable before publishing a distribution. The installer uses a per-user, versioned program folder so previous installations and wallet profiles can be kept. In an isolated Windows test environment, `/NOINTEGRATION` skips Windows shortcuts and registration. [NSIS command-line options](https://nsis.sourceforge.io/Which_command_line_parameters_can_be_used_to_configure_installers)
+
 ## Android
 
 On Windows, install JDK 21, Android SDK platform 37, build-tools 36.0.0 and NDK 30.0.16248370. Install the two Rust Android targets. Set `JAVA_HOME` and `ANDROID_HOME`.

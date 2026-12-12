@@ -11,10 +11,10 @@ use std::{
 };
 
 use cairn::{
-    Network, RunResult, crypto,
+    Network, RunResult, address_connection, crypto,
     header_chain::HeaderChain,
     light_wallet::{FilterPolicy, WalletScan},
-    node::{Client, parse_invitation},
+    node::Client,
     service_discovery::{self, MAX_CONNECTIONS},
     transaction::{self, Transaction},
     transport::Service,
@@ -30,6 +30,8 @@ const HELP: &str = "Cairn Wallet
   cairn-wallet --network NETWORK [--node NODE ...] [--discover] balance|history WALLET
   cairn-wallet --network NETWORK [--node NODE ...] [--discover] sign WALLET RECIPIENT AMOUNT_GRAINS FEE_GRAINS OUTBOX
   cairn-wallet --network NETWORK [--node NODE ...] [--discover] broadcast OUTBOX
+  Use --node IP:PORT and --trust-on-first-use for a new address.
+  Use --replace-node-trust IP:PORT to explicitly accept a changed node identity.
   A scan checks filters across two nodes by default. Use --trust-configured-node with one personal node.";
 
 fn main() -> ExitCode {
@@ -56,10 +58,20 @@ fn run(args: &[&str]) -> RunResult<()> {
     let mut nodes = Vec::new();
     let mut discover = false;
     let mut trusted = false;
+    let mut first_use = false;
+    let mut replace = None;
     loop {
         tail = match tail {
             ["--node", code, rest @ ..] if nodes.len() < MAX_CONNECTIONS => {
-                nodes.push(parse_invitation(code)?);
+                nodes.push(*code);
+                rest
+            }
+            ["--trust-on-first-use", rest @ ..] => {
+                first_use = true;
+                rest
+            }
+            ["--replace-node-trust", endpoint, rest @ ..] if replace.is_none() => {
+                replace = Some(*endpoint);
                 rest
             }
             ["--discover", rest @ ..] => {
@@ -115,6 +127,8 @@ fn run(args: &[&str]) -> RunResult<()> {
         }
         _ => {}
     }
+    let nodes =
+        address_connection::cli_targets(network, &nodes, Service::WalletSync, first_use, replace)?;
     let stop = Arc::new(AtomicBool::new(false));
     let signal = Arc::clone(&stop);
     ctrlc::set_handler(move || signal.store(true, Ordering::Relaxed))?;

@@ -215,6 +215,49 @@ fn work_difficulty_and_issuance_bounds() {
 }
 
 #[test]
+fn asert_fractional_rounding_matches_independent_vectors() {
+    for vector in include_str!("vectors/asert.txt").lines() {
+        let fields: Vec<_> = vector.split_ascii_whitespace().collect();
+        let [network, height, time, target, work] = fields.as_slice() else {
+            panic!("invalid ASERT fixture: {vector}");
+        };
+        let observed = target_for(
+            Network::named(network).unwrap(),
+            height.parse().unwrap(),
+            time.parse().unwrap(),
+        );
+        assert_eq!(hex::encode(observed), *target, "{vector}");
+        assert_eq!(pow::work(&observed).unwrap().to_string(), *work, "{vector}");
+    }
+}
+
+#[test]
+fn subsidy_rounding_transitions_match_independent_epoch_budgets() {
+    const CAP: u128 = 37_000_000 * 100_000_000;
+    const BLOCKS: u128 = 370_000;
+    let mut remaining = CAP;
+    let mut height = 1u32;
+    for _ in 0..33 {
+        let next = remaining / 2;
+        let budget = remaining - next;
+        let low = u64::try_from(budget / BLOCKS).unwrap();
+        let remainder = u32::try_from(budget % BLOCKS).unwrap();
+        if remainder > 0 {
+            assert_eq!(subsidy(height), low + 1);
+            assert_eq!(subsidy(height + remainder - 1), low + 1);
+        }
+        assert_eq!(subsidy(height + remainder), low);
+        assert_eq!(subsidy(height + u32::try_from(BLOCKS).unwrap() - 1), low);
+        height += u32::try_from(BLOCKS).unwrap();
+        remaining = next;
+    }
+    let tail = u32::try_from(remaining).unwrap();
+    assert_eq!(subsidy(height), 1);
+    assert_eq!(subsidy(height + tail - 1), 1);
+    assert_eq!(subsidy(height + tail), 0);
+}
+
+#[test]
 fn wallets_enforce_format_password_and_address() {
     let password = "Cairn test — café".as_bytes();
     let recovery = Recovery::generate(Network::Regtest).unwrap();

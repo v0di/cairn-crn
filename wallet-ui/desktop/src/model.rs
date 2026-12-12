@@ -484,7 +484,7 @@ impl Backend {
                 let saved = self.local(&id, &network)?;
                 Ok(serde_json::to_value(crate::operator::NodeOptions::saved(
                     saved,
-                ))?)
+                )?)?)
             }
             Command::StopNode(id, network) => {
                 self.stop(&self.local(&id, &network)?)?;

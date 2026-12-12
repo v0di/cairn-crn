@@ -13,7 +13,6 @@ pub(super) struct RemoteNodeForm {
     name: String,
     address: String,
     fingerprint: String,
-    confirmed_change: bool,
     connection_mode: usize,
 }
 
@@ -264,23 +263,26 @@ impl Wallet {
         let busy = self.busy.is_some();
         let require_confirmation = self.error == "node-trust-confirmation";
         let panel = style::dialog(ctx, t, "connect-external-node", 436., |ui| {
-            ui.label(heading("Connect to wallet endpoint", 22., t.ink));
+            ui.label(heading("Connect by address", 22., t.ink));
             ui.label(
                 RichText::new(format!("Wallet endpoint · {}", network_name(&self.network)))
                     .color(t.quiet),
             );
             let mut changed = false;
             ui.add_enabled_ui(!busy, |ui| {
-                for (label, value, hint, limit) in [
+                let mut fields = vec![
                     ("Node address", &mut form.address, "192.0.2.1:39491", 262),
                     ("Node name", &mut form.name, "Optional", 48),
-                    (
+                ];
+                if form.connection_mode == 2 {
+                    fields.push((
                         "Node identity fingerprint",
                         &mut form.fingerprint,
                         "128 hexadecimal characters",
                         128,
-                    ),
-                ] {
+                    ));
+                }
+                for (label, value, hint, limit) in fields {
                     ui.add_space(5.);
                     ui.label(label);
                     changed |= ui
@@ -307,14 +309,8 @@ impl Wallet {
                     };
                     ui.label(RichText::new(explanation).color(t.quiet));
                 }
-                if changed {
-                    form.confirmed_change = false;
-                }
                 if require_confirmation && !changed {
-                    ui.checkbox(
-                        &mut form.confirmed_change,
-                        "I verified the new trust details with the operator",
-                    );
+                    ui.label("The node proved possession of its key. Cairn cannot verify the operator. If this address was saved before, confirm the change with the operator.");
                 }
             });
             if busy {
@@ -362,16 +358,14 @@ impl Wallet {
             style::control_row(ui, |ui| {
                 let can_connect = !busy
                     && (form.connection_mode != 2 || self.identity_ready)
-                    && !form.address.trim().is_empty()
-                    && form.fingerprint.trim().len() == 128
-                    && (!require_confirmation || form.confirmed_change || changed);
+                    && !form.address.trim().is_empty();
                 let connect = ui
                     .add_enabled_ui(can_connect, |ui| {
                         action(
                             ui,
                             t,
                             if require_confirmation && !changed {
-                                "Update trust and connect"
+                                "Trust and connect"
                             } else {
                                 "Connect"
                             },
@@ -399,15 +393,14 @@ impl Wallet {
             self.authorize("connection-identity", json!({"op":"connection-identity"}));
         } else if panel.inner.0 {
             let name = form.name.trim();
-            let operation = if require_confirmation && form.confirmed_change {
+            let operation = if require_confirmation && !panel.inner.2 {
                 "replace-node-trust"
             } else {
                 "connect-node"
             };
             let request = json!({"op":operation,"name":if name.is_empty() {"Wallet endpoint"} else {name},
-                "address":form.address.trim(),"fingerprint":form.fingerprint.trim(),
+                "address":form.address.trim(),"fingerprint":if form.connection_mode == 2 {form.fingerprint.trim()} else {""},
                 "mode":(["public","trusted","authorized"][form.connection_mode])});
-            form.confirmed_change = false;
             self.call("connect-node", request);
         } else if !busy && (panel.inner.1 || panel.should_close()) {
             self.remote_form = None;
@@ -484,7 +477,7 @@ impl Wallet {
                 if self.phone_qr.is_some() {
                     self.phone_qr = None;
                 } else {
-                    let code = qr::encode(&self.phone_code);
+                    let code = qr::encode(&self.phone_address);
                     match code {
                         Ok(image) => {
                             self.phone_qr = Some(ctx.load_texture(

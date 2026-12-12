@@ -1,5 +1,11 @@
 # Cairn release status
 
+The local source adds address-only public connections, persisted peer pins,
+and explicit first-contact review in Wallet and Miner. The Windows core suite
+and its focused reruns covered 45 passing tests, and the Windows desktop suite
+passed 34 tests. See [address-based connections](docs/IP_CONNECTIONS.md) for
+the protocol, migration, verification commands, and platform limits.
+
 The [operator application validation](docs/OPERATOR_INSPECTORS_VALIDATION.md) records the current Node and Miner changes, Desktop distribution, verification evidence, and remaining scope.
 
 The current application and node share one Rust core. The normal desktop, Android and iOS package identities are unchanged. The current chain uses a new genesis and network identifier on each network. Legacy wallets and chain databases cannot be opened as current ones.
@@ -34,4 +40,4 @@ The follow-up passed 34 optimized core tests and 30 desktop tests. Both Android 
 
 The Node desktop source now manages multiple local sessions and shows each profile on its own card. Wallet, Node, and Miner use shared encrypted TCP counters. See the [connectivity and transfer record](docs/CONNECTIVITY_AND_TRAFFIC.md) for measurement semantics, testing, and open items.
 
-The connectivity and transfer pass passed 37 core tests, 31 desktop tests, and 32 Android checks across live and preview. The Desktop distribution contains verified Windows apps, Android packages, and node-card screenshots. Endpoint-only first contact and the complete detailed dashboard scope remain open.
+The connectivity and transfer pass passed 37 core tests, 31 desktop tests, and 32 Android checks across live and preview. That pass shipped Windows apps, Android packages, and node-card screenshots. Address-only first contact is covered by the later [connection update](docs/IP_CONNECTIONS.md).

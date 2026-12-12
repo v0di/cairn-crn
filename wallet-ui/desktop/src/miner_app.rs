@@ -13,9 +13,9 @@ use std::{
 };
 
 use cairn::{
-    Digest, Network, RunResult, crypto,
+    Digest, Network, RunResult, address_connection, crypto,
     miner::{self, Event},
-    node::{Client, Peer, parse_invitation},
+    node::{Client, Peer},
     pow,
     service_discovery::MAX_CONNECTIONS,
     traffic::{Sampler, Traffic},
@@ -48,6 +48,8 @@ struct MinerApp {
     network: Network,
     endpoints: Vec<Peer>,
     node_input: String,
+    node_connect: Option<Receiver<Result<EndpointReview, String>>>,
+    node_trust: Option<(Peer, Option<Digest>)>,
     reward: String,
     cpu_capacity: u16,
     workers: u16,
@@ -69,6 +71,8 @@ impl Default for MinerApp {
             network: Network::Regtest,
             endpoints: Vec::new(),
             node_input: String::new(),
+            node_connect: None,
+            node_trust: None,
             reward: String::new(),
             cpu_capacity: thread::available_parallelism()
                 .map_or(1, usize::from)
@@ -198,6 +202,14 @@ struct NodeTest {
     result: Receiver<String>,
 }
 
+enum EndpointReview {
+    Connected(Peer),
+    Confirm {
+        peer: Peer,
+        previous: Option<Digest>,
+    },
+}
+
 struct Job {
     stop: Arc<AtomicBool>,
     snapshot: Arc<Mutex<Snapshot>>,
@@ -208,8 +220,7 @@ struct Job {
 }
 
 impl MinerApp {
-    fn add_node(&mut self) -> RunResult<()> {
-        let peer = parse_invitation(self.node_input.trim())?;
+    fn add_node(&mut self, peer: Peer) -> RunResult<()> {
         if peer.network != self.network {
             return Err("Choose a node on the current network.".into());
         }
@@ -225,6 +236,70 @@ impl MinerApp {
         }
         self.endpoints.push(peer);
         self.node_input.clear();
+        Ok(())
+    }
+
+    fn connect_node(&mut self, ctx: &egui::Context, confirm: bool) -> RunResult<()> {
+        if self.node_connect.is_some() || self.job.is_some() {
+            return Ok(());
+        }
+        let requested = address_connection::target(self.network, &self.node_input)?;
+        if self.endpoints.len() >= MAX_CONNECTIONS
+            || self
+                .endpoints
+                .iter()
+                .any(|p| p.endpoint == requested.endpoint)
+        {
+            return Err("Remove the existing entry before adding this address again.".into());
+        }
+        let reviewed = self.node_trust.take();
+        let (send, receive) = mpsc::sync_channel(1);
+        let ctx = ctx.clone();
+        thread::Builder::new()
+            .name("cairn-miner-connect".into())
+            .spawn(move || {
+                let connect = || -> RunResult<EndpointReview> {
+                    let book = address_connection::user_book()?;
+                    if confirm {
+                        let (peer, previous) = reviewed
+                            .filter(|(peer, _)| {
+                                peer.endpoint == requested.endpoint
+                                    && peer.network == requested.network
+                            })
+                            .ok_or("node-trust-review-expired")?;
+                        Client::connect_public(peer, Service::Mining)?.status()?;
+                        book.remember(peer, previous)?;
+                        return Ok(EndpointReview::Connected(peer));
+                    }
+                    let previous = book.pin(requested.network, requested.endpoint)?;
+                    match book
+                        .resolve_public(requested, Service::Mining, false)
+                        .and_then(|peer| {
+                            Client::connect_public(peer, Service::Mining)?.status()?;
+                            Ok(peer)
+                        }) {
+                        Ok(peer) => Ok(EndpointReview::Connected(peer)),
+                        Err(error)
+                            if matches!(
+                                error.to_string().as_str(),
+                                "connection-first-use-confirmation-required"
+                                    | "connection-server-pin"
+                            ) =>
+                        {
+                            let peer = Client::probe_public(
+                                requested.network,
+                                requested.endpoint,
+                                Service::Mining,
+                            )?;
+                            Ok(EndpointReview::Confirm { peer, previous })
+                        }
+                        Err(error) => Err(error),
+                    }
+                };
+                let _ = send.send(connect().map_err(|error| error.to_string()));
+                ctx.request_repaint();
+            })?;
+        self.node_connect = Some(receive);
         Ok(())
     }
 
@@ -328,6 +403,32 @@ impl MinerApp {
     }
 
     fn update_jobs(&mut self, ctx: &egui::Context) {
+        if let Some(receiver) = &self.node_connect {
+            match receiver.try_recv() {
+                Ok(result) => {
+                    self.node_connect = None;
+                    self.error = match result {
+                        Ok(EndpointReview::Connected(peer)) => self
+                            .add_node(peer)
+                            .err()
+                            .map_or_else(String::new, |error| error.to_string()),
+                        Ok(EndpointReview::Confirm { peer, previous })
+                            if peer.network == self.network =>
+                        {
+                            self.node_trust = Some((peer, previous));
+                            String::new()
+                        }
+                        Ok(_) => String::new(),
+                        Err(error) => error,
+                    };
+                }
+                Err(TryRecvError::Disconnected) => {
+                    self.node_connect = None;
+                    self.error = "Node connection worker stopped.".into();
+                }
+                Err(TryRecvError::Empty) => {}
+            }
+        }
         self.tests.retain(|test| match test.result.try_recv() {
             Ok(message) => {
                 if self.endpoints.contains(&test.peer) {
@@ -385,7 +486,7 @@ impl eframe::App for MinerApp {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.update_jobs(&ctx);
-        if self.job.is_some() || !self.tests.is_empty() {
+        if self.job.is_some() || self.node_connect.is_some() || !self.tests.is_empty() {
             ctx.request_repaint_after(Duration::from_millis(250));
         }
         view::show(self, ui);
@@ -462,12 +563,12 @@ mod tests {
             id: [1; 64],
         };
         app.node_input = cairn::node::invitation(node);
-        app.add_node().unwrap();
+        app.add_node(node).unwrap();
         app.node_input = cairn::node::invitation(node);
-        assert!(app.add_node().is_err());
+        assert!(app.add_node(node).is_err());
         app.network = Network::Testnet;
         app.node_input = cairn::node::invitation(node);
-        assert!(app.add_node().is_err());
+        assert!(app.add_node(node).is_err());
         assert_eq!(app.endpoints, [node]);
     }
 

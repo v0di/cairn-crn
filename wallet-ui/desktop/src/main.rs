@@ -1928,7 +1928,7 @@ fn public_error(code: &str) -> &str {
         "mining-resources" => "Choose fewer threads or increase the mining memory limit.",
         "mining-stop-queue" => "Cairn is finishing another operation. Try stopping again.",
         "node-options" => {
-            "Check the listener, connection codes, and authorized identity fingerprints."
+            "Check the listener, peer addresses, and authorized identity fingerprints."
         }
         "node-stopped" => "Start this local node before connecting.",
         "wallet-authentication" => "That password didn’t unlock the wallet or identity.",
@@ -2038,9 +2038,16 @@ fn public_error(code: &str) -> &str {
         "phone-port-refused" => {
             "The node refused the connection. Check that its wallet listener is running."
         }
-        "node-trust-confirmation" => {
-            "This address has different saved trust details. Verify the change with the node operator."
+        "node-trust-confirmation" => "Review the node’s identity before connecting.",
+        "node-trust-review-expired" => {
+            "The identity review expired or the connection details changed. Try connecting again."
         }
+        "connection-server-pin" => "The node key changed. Cairn kept the saved identity.",
+        "connection-network" | "connection-genesis" => {
+            "The endpoint belongs to a different Cairn network."
+        }
+        "connection-service-unavailable" => "The node does not offer this connection service.",
+        "connection-address-version" => "This node must be upgraded for address-only connections.",
         "node-trust-selection" => "The saved node changed. Review your connection details again.",
         "node-connection-record" | "phone-connection-upgrade" => {
             "Re-enter connection details from the node operator."
@@ -2214,14 +2221,9 @@ impl Wallet {
                 app.phone_fingerprint = "4c3a".repeat(32);
                 app.phone_target = Some(("fixture-node".into(), "testnet".into()));
                 if view == "connection-qr" {
-                    let details = cairn::node::invitation(cairn::node::Peer {
-                        network,
-                        endpoint: app.phone_address.parse().unwrap(),
-                        id: [76; 64],
-                    });
                     app.phone_qr = Some(ctx.load_texture(
                         "Fixture connection QR",
-                        qr::encode(&details).unwrap(),
+                        qr::encode(&app.phone_address).unwrap(),
                         egui::TextureOptions::NEAREST,
                     ));
                 }

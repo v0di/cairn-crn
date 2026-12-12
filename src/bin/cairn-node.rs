@@ -11,7 +11,8 @@ const HELP: &str = "Cairn Node
   cairn-node --network NETWORK recover SOURCE_DB NEW_DB
   cairn-node --network NETWORK create-identity FILE
   cairn-node --network NETWORK serve DB BIND IDENTITY [--advertise SOCKET]
-             [--peer NODE] [--allow-peer ID] [--allow-wallet ID] [--open-peers]
+             [--peer IP:PORT] [--replace-peer-trust IP:PORT]
+             [--allow-peer ID] [--allow-wallet ID] [--open-peers]
              [--public-wallet] [--public-mining]";
 
 fn main() -> ExitCode {

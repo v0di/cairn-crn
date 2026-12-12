@@ -638,10 +638,10 @@ fn listener_card(app: &mut NodeApp, ui: &mut Ui, theme: Theme) {
             &mut app.advertise,
             "Optional when listening on loopback",
         );
-        let label = ui.label("Bootstrap node codes");
+        let label = ui.label("Bootstrap node addresses");
         ui.add(
             egui::TextEdit::multiline(&mut app.bootstrap)
-                .hint_text("One public connection code per line")
+                .hint_text("One IP and port per line")
                 .desired_width(f32::INFINITY)
                 .desired_rows(3),
         )
@@ -652,6 +652,15 @@ fn listener_card(app: &mut NodeApp, ui: &mut Ui, theme: Theme) {
 
 fn network(app: &mut NodeApp, ui: &mut Ui, theme: Theme, snapshot: &Snapshot) {
     let phase = app.phase();
+    if let Some(issue) = snapshot
+        .status
+        .as_ref()
+        .and_then(|status| status.peer_issue.as_deref())
+    {
+        style::card(ui, theme, 12, |ui| {
+            style::signal(ui, theme, issue, theme.amber, 13.)
+        });
+    }
     let (network, public_peers, services) = app
         .selected_node()
         .map_or((app.network, app.open_peers, app.services), |node| {
@@ -680,14 +689,14 @@ fn network(app: &mut NodeApp, ui: &mut Ui, theme: Theme, snapshot: &Snapshot) {
                         if style::action(
                             ui,
                             theme,
-                            "Copy connection code",
+                            "Copy address",
                             Some(Icon::Copy),
                             false,
                             vec2(0., 34.),
                         )
                         .clicked()
                         {
-                            ui.ctx().copy_text(connection.code.clone());
+                            ui.ctx().copy_text(connection.peer.endpoint.to_string());
                             record_copy(app, ui);
                         }
                         if style::action(
@@ -700,7 +709,7 @@ fn network(app: &mut NodeApp, ui: &mut Ui, theme: Theme, snapshot: &Snapshot) {
                         )
                         .clicked()
                         {
-                            match super::qr::encode(&connection.code) {
+                            match super::qr::encode(&connection.peer.endpoint.to_string()) {
                                 Ok(code) => {
                                     app.connection_qr = Some(ui.ctx().load_texture(
                                         "node-connection-code",
@@ -719,7 +728,7 @@ fn network(app: &mut NodeApp, ui: &mut Ui, theme: Theme, snapshot: &Snapshot) {
                     let message = if phase == Phase::Starting {
                         "Connection details appear after the listener starts."
                     } else {
-                        "Start the node to see its endpoint and connection code."
+                        "Start the node to see its endpoint."
                     };
                     ui.label(RichText::new(message).color(theme.quiet));
                     if phase == Phase::Stopped

@@ -28,14 +28,6 @@ fn identity(network: Network, path: &str) -> Result<Identity> {
     )?)
 }
 
-fn parse(network: Network, invitation: &str) -> Result<Peer> {
-    let peer = node::parse_invitation(invitation)?;
-    if peer.network != network {
-        return Err("invitation belongs to a different network".into());
-    }
-    Ok(peer)
-}
-
 fn digest(input: &str) -> Result<Digest> {
     if input.len() != 128
         || !input
@@ -66,6 +58,7 @@ pub fn serve(
     let mut outgoing = BTreeSet::new();
     let mut admission = Admission::default();
     let mut advertise = None;
+    let mut replace_peer = None;
     let mut services = PublicServices::default();
     let mut options = options.iter().copied();
     while let Some(option) = options.next() {
@@ -82,9 +75,15 @@ pub fn serve(
                 )
             }
             "--peer" => {
-                outgoing.insert(parse(
+                outgoing.insert(crate::address_connection::target(
                     network,
-                    options.next().ok_or("peer invitation required")?,
+                    options.next().ok_or("peer IP and port required")?,
+                )?);
+            }
+            "--replace-peer-trust" if replace_peer.is_none() => {
+                replace_peer = Some(crate::address_connection::endpoint(
+                    network,
+                    options.next().ok_or("replacement IP and port required")?,
                 )?);
             }
             "--allow-peer" => {
@@ -121,6 +120,15 @@ pub fn serve(
         Path::new(db),
         crate::now(),
     )?)?);
+    if let Some(endpoint) = replace_peer {
+        if !outgoing
+            .iter()
+            .any(|peer| peer.endpoint == endpoint && peer.id == [0; 64])
+        {
+            return Err("use --peer IP:PORT with --replace-peer-trust IP:PORT".into());
+        }
+        node.replace_peer_trust(endpoint, &identity)?;
+    }
     let stop = cancellation()?;
     println!("listen={local} invitation={invite}");
     io::stdout().flush()?;

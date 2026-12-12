@@ -50,12 +50,12 @@ cairn-node --network regtest serve chain.redb 127.0.0.1:49371 node.idn --public-
 ```powershell
 cairn-wallet --network regtest create demo.cpw
 $Reward = cairn-wallet --network regtest address demo.cpw
-$Node = Read-Host 'Paste the public node details printed by cairn-node'
+$Node = '127.0.0.1:49371'
 cairn-miner --network regtest --node $Node --reward $Reward --once
 cairn-wallet --network regtest --node $Node --trust-configured-node balance demo.cpw
 ```
 
-The first block reward is immature. A second node can use `--open-peers` plus `--peer NODE` to synchronize on the isolated network. Give the wallet both nodes and omit `--trust-configured-node` to use the two-node filter policy. `--discover` allows the client to expand its explicit seed list using signed, unexpired records. A node details string contains a network, address, and server identity fingerprint. It does not grant permissions.
+The first block reward is immature. A second node can use `--open-peers` plus `--peer 127.0.0.1:49371` to synchronize on the isolated network. Give the wallet both addresses and omit `--trust-configured-node` to use the two-node filter policy. `--discover` allows the client to expand its explicit seed list using signed, unexpired records. See [address connections](IP_CONNECTIONS.md) for first-use confirmation and how the client remembers the verified key.
 
 Use `cairn-wallet ... sign demo.cpw RECIPIENT AMOUNT_GRAINS FEE_GRAINS payment.tx` to review and save a signed transaction. The independent `broadcast payment.tx` command relays those exact bytes. A missing receipt leaves the file available for status reconciliation or a repeat broadcast of the same transaction.
 

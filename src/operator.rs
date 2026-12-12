@@ -181,6 +181,10 @@ impl RunningNode {
     pub fn invitation(&self) -> String {
         node::invitation(self.peer)
     }
+
+    pub fn advertised_peer(&self) -> Peer {
+        self.peer
+    }
     pub fn running(&self) -> bool {
         self.join.as_ref().is_some_and(|join| !join.is_finished())
     }

@@ -15,11 +15,11 @@ use std::{
 
 use cairn::{
     Network, RunResult,
-    node::{BlockInspection, BlockQuery, LocalStatus, Peer, PublicServices, parse_invitation},
+    node::{BlockInspection, BlockQuery, LocalStatus, Peer, PublicServices},
     operator::{Launch, RunningNode},
     traffic::{Report as TrafficReport, Sampler},
 };
-use cairn_wallet_desktop::{operator_shell, style};
+use cairn_wallet_desktop::{bootstrap, operator_shell, style};
 use eframe::egui::{self, Ui};
 use zeroize::Zeroizing;
 
@@ -56,6 +56,7 @@ struct NodeApp {
     bind: String,
     advertise: String,
     bootstrap: String,
+    known_bootstrap: Vec<Peer>,
     password: Zeroizing<String>,
     reveal_password: bool,
     services: PublicServices,
@@ -79,6 +80,7 @@ impl Default for NodeApp {
             bind: "127.0.0.1:0".into(),
             advertise: String::new(),
             bootstrap: String::new(),
+            known_bootstrap: Vec::new(),
             password: Zeroizing::new(String::new()),
             reveal_password: false,
             services: PublicServices::default(),
@@ -97,7 +99,6 @@ impl Default for NodeApp {
 struct Connection {
     listener: SocketAddr,
     peer: Peer,
-    code: String,
     started: Instant,
     bootstrap_count: usize,
 }
@@ -225,18 +226,19 @@ impl NodeApp {
             return Err("Enter the node identity password (at least 12 bytes).".into());
         }
         if self.bootstrap.len() > 8192 {
-            return Err("Bootstrap connection codes must fit within 8 KiB.".into());
+            return Err("Bootstrap addresses must fit within 8 KiB.".into());
         }
         let bootstrap = self
             .bootstrap
             .split_whitespace()
-            .map(|code| {
-                let peer = parse_invitation(code)
-                    .map_err(|_| "A bootstrap node connection code is invalid.")?;
-                if peer.network != self.network {
-                    return Err("A bootstrap node belongs to a different network.");
-                }
-                Ok(peer)
+            .map(|input| {
+                bootstrap::candidate(self.network, input, &self.known_bootstrap).map_err(|error| {
+                    if error.to_string() == "connection-identity-network" {
+                        "A bootstrap node belongs to a different network.".into()
+                    } else {
+                        error
+                    }
+                })
             })
             .collect::<Result<Vec<_>, _>>()?;
         if bootstrap.len() > 16 {
@@ -307,11 +309,9 @@ impl NodeApp {
                     )?;
                     drop(password);
                     let archive = node.directory().join("chain.redb");
-                    let code = node.invitation();
                     let connection = Arc::new(Connection {
                         listener: node.listen(),
-                        peer: parse_invitation(&code)?,
-                        code,
+                        peer: node.advertised_peer(),
                         started: Instant::now(),
                         bootstrap_count,
                     });
@@ -406,10 +406,10 @@ impl NodeApp {
             .config
             .bootstrap
             .iter()
-            .copied()
-            .map(cairn::node::invitation)
+            .map(|peer| peer.endpoint.to_string())
             .collect::<Vec<_>>()
             .join("\n");
+        self.known_bootstrap.clone_from(&node.config.bootstrap);
         self.open_peers = node.config.open_peers;
         self.services = node.services;
         self.password = Zeroizing::default();

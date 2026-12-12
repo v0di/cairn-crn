@@ -34,30 +34,24 @@ Wallet actions prompt for passwords on the console. `create-wallet` prints a pub
 
 Backup and restore publish the verified encrypted envelope using an atomic non-overwriting hard link. Use a trusted, user-owned directory on a filesystem that supports hard links and restricts access to the wallet's owner. Unix creation uses mode 0600 and synchronizes the parent directory. Windows inherits the destination directory ACL. Use `cairn change-password alice.cpw` to replace the password while preserving the wallet address and keys. Existing backups keep their original password. The current `.cpw` wallet envelope and `CRNDB002` archive require the current Cairn binaries.
 
-## Run a local authenticated node
+## Connect to a local node by address
 
-Create the database and two independent connection keys. Keep their `.idn` files in a separate owner-controlled directory. Copy the public 128-character ID printed for `wallet.idn` into `WALLET_ID` below. `regtest` is the default. Use `--network` before every command when working with a different profile.
-
-```text
-cairn init node.redb
-cairn identity-create node.idn
-cairn identity-create wallet.idn
-cairn serve node.redb 127.0.0.1:39701 node.idn --allow-wallet WALLET_ID --open-peers
-```
-
-The node prints its connection invitation. In another terminal, paste that complete public invitation in place of `INVITE`, using shell quotes because it contains `|`. Supply the receiving address created earlier for `ALICE_ADDRESS` and `BOB_ADDRESS`.
+Create a disposable Regtest node. Keep its `.idn` file in an owner-controlled directory.
 
 ```text
-cairn remote-status "INVITE" wallet.idn
-cairn remote-mine "INVITE" wallet.idn ALICE_ADDRESS
-cairn remote-mine "INVITE" wallet.idn ALICE_ADDRESS
-cairn remote-mine "INVITE" wallet.idn ALICE_ADDRESS
-cairn remote-pay "INVITE" wallet.idn alice.cpw BOB_ADDRESS 100000000 1000 payment.tx
-cairn remote-mine "INVITE" wallet.idn ALICE_ADDRESS
-cairn remote-balance "INVITE" wallet.idn BOB_ADDRESS
+cairn-node --network regtest init node.redb
+cairn-node --network regtest create-identity node.idn
+cairn-node --network regtest serve node.redb 127.0.0.1:39701 node.idn --open-peers --public-wallet --public-mining
 ```
 
-Type `SEND` after reviewing the payment. The signed bytes go into `payment.tx` before broadcast. If the connection drops during submission, use `remote-tx-status "INVITE" wallet.idn TX_ID` to reconcile. `remote-submit` can submit the same signed bytes. Stop the serving node with Ctrl+C. Use a fresh database with a separate identity and port for another node. Pass `--peer "INVITE"` to it and give its own reachable address with `--advertise` as applicable.
+In another terminal, connect by address. Confirm the first-use trust prompt after checking the endpoint. The balance example uses single-node filter trust for this isolated setup. Supply the receiving address created earlier for `ALICE_ADDRESS`.
+
+```text
+cairn-miner --network regtest --node 127.0.0.1:39701 --reward ALICE_ADDRESS --once
+cairn-wallet --network regtest --node 127.0.0.1:39701 --trust-configured-node balance alice.cpw
+```
+
+Stop the serving node with Ctrl+C. Use a fresh database with a separate identity and port for another node. Pass `--peer 127.0.0.1:39701` to it. See [address connections](docs/IP_CONNECTIONS.md) for first-use trust, identity changes, and existing profiles.
 
 ## Recover an interrupted archive
 

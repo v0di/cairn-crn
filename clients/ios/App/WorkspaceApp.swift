@@ -15,7 +15,12 @@ private enum WorkspaceError: LocalizedError {
         case "wallet-size", "wallet-backup-format": return "Choose an encrypted Cairn wallet backup."
         case "phone-connect": return "Could not reach the node. Check its endpoint and retry."
         case "phone-identity": return "Node identity could not be verified. Check the address or the operator’s fingerprint."
-        case "node-trust-confirmation": return "The saved trust for this address differs. Verify the change with the node operator."
+        case "node-trust-confirmation": return "Review the node identity before connecting."
+        case "node-trust-review-expired": return "The identity review expired or connection details changed."
+        case "connection-network", "connection-genesis": return "This address belongs to a different Cairn network."
+        case "connection-server-pin": return "The node key changed. Cairn kept the saved identity."
+        case "connection-service-unavailable": return "The node does not offer wallet sync."
+        case "connection-address-version": return "This node needs an update for address-only connections."
         case "node-trust-selection": return "The saved node changed. Review its connection details again."
         case "connection-code-type", "connection-code-format", "connection-code-size", "connection-code-details":
             return "This QR is not a supported Cairn node connection code."
@@ -439,7 +444,6 @@ private struct WorkspaceScreen: View {
     @State private var connectionPassword = ""
     @State private var nodeFingerprint = ""
     @State private var scannedNodeNetwork = ""
-    @State private var verifiedTrustChange = false
     @State private var nodeTitle = ""
     @State private var nodeMode = "public"
     @State private var filter = "All"
@@ -928,7 +932,7 @@ private struct WorkspaceScreen: View {
                     }
                 }
             }
-            card("Connect to wallet endpoint") {
+            card("Connect by address") {
                 Text(network.capitalized)
                 Picker("Connection mode", selection: $nodeMode) {
                     Text("Public network").tag("public")
@@ -936,7 +940,7 @@ private struct WorkspaceScreen: View {
                     Text("Authorized node").tag("authorized")
                 }
                 .onChange(of: nodeMode) { _, _ in
-                    verifiedTrustChange = false; model.error = ""; connectionPassword = ""
+                    model.error = ""; connectionPassword = ""
                 }
                 if nodeMode == "authorized" {
                   if let identity = model.wallet["connectionIdentity"] as? String {
@@ -956,10 +960,12 @@ private struct WorkspaceScreen: View {
                   }.disabled(model.loading || connectionPassword.isEmpty)
                 }
                 field("Node IP and port", text: $nodeAddress)
-                    .onChange(of: nodeAddress) { _, _ in verifiedTrustChange = false; model.error = "" }
+                    .onChange(of: nodeAddress) { _, _ in model.error = "" }
                 field("Node name (optional)", text: $nodeTitle)
-                field("Node identity fingerprint", text: $nodeFingerprint)
-                    .onChange(of: nodeFingerprint) { _, _ in verifiedTrustChange = false; model.error = "" }
+                if nodeMode == "authorized" {
+                    field("Node identity fingerprint", text: $nodeFingerprint)
+                        .onChange(of: nodeFingerprint) { _, _ in model.error = "" }
+                }
                 Text(nodeMode == "authorized"
                     ? "Ask the node operator to authorize your wallet connection identity."
                     : nodeMode == "trusted" ? "Use only this node and trust the filters it returns."
@@ -973,19 +979,20 @@ private struct WorkspaceScreen: View {
                     Text("Switch networks before using this node.").foregroundStyle(colors.warning)
                     action("Clear scan") { nodeAddress = ""; nodeFingerprint = ""; scannedNodeNetwork = "" }
                 }
-                if needsReview { Toggle("I verified the new trust with the node operator", isOn: $verifiedTrustChange) }
-                action(needsReview ? "Update trust and connect" : "Connect", primary: true) {
+                if needsReview {
+                    Text("The node proved possession of its key. Cairn cannot verify the operator. Verify any changed identity with the operator.")
+                }
+                action(needsReview ? "Trust and connect" : "Connect", primary: true) {
                     Task {
                         let name = nodeTitle.trimmingCharacters(in: .whitespacesAndNewlines)
                         if let added = await model.call(needsReview ? "replace-node-trust" : "connect-node", fields:[
-                            "name":name.isEmpty ? "External node" : name,"address":nodeAddress,"fingerprint":nodeFingerprint,"mode":nodeMode
+                            "name":name.isEmpty ? "External node" : name,"address":nodeAddress,"fingerprint":nodeMode == "authorized" ? nodeFingerprint : "","mode":nodeMode
                         ]) {
                             model.adopt(added); nodeAddress = ""; nodeFingerprint = ""; scannedNodeNetwork = ""; clearDraft()
                             inform("Node connected")
                         }
-                        verifiedTrustChange = false
                     }
-                }.disabled(wrongNetwork || (needsReview && !verifiedTrustChange) || model.loading)
+                }.disabled(wrongNetwork || model.loading)
             }
             issue
             }

@@ -35,7 +35,13 @@ impl Temporary {
 
 impl Drop for Temporary {
     fn drop(&mut self) {
-        for file in ["chain.redb", "wallet.cpw", "wallet.cpw.lock", "backup.cpw"] {
+        for file in [
+            "chain.redb",
+            "recovered.redb",
+            "wallet.cpw",
+            "wallet.cpw.lock",
+            "backup.cpw",
+        ] {
             let _ = std::fs::remove_file(self.0.join(file));
         }
         let _ = std::fs::remove_dir(&self.0);
@@ -392,6 +398,49 @@ fn shorter_chain_wins_by_work_and_reverses_outputs() {
 }
 
 #[test]
+fn future_blocks_can_be_reconsidered_and_equal_work_keeps_the_tip() {
+    let network = Network::Regtest;
+    let mut chain = Chain::new(network).unwrap();
+    let mut headers = HeaderChain::new(network).unwrap();
+    let genesis = chain.tip().clone();
+    let timestamp = genesis.time + 121;
+    let parent = genesis.id();
+    let mut first = chain
+        .template(&parent, timestamp, 1, [10; 64], vec![])
+        .unwrap();
+    let mut second = chain
+        .template(&parent, timestamp, 2, [20; 64], vec![])
+        .unwrap();
+    mine(&mut first);
+    mine(&mut second);
+    assert_ne!(first.header.id(), second.header.id());
+
+    assert_eq!(
+        chain.accept(first.clone(), genesis.time),
+        Err("future-block")
+    );
+    assert_eq!(
+        headers.accept(first.header.clone(), genesis.time),
+        Err("future-block")
+    );
+    assert_eq!(chain.tip(), &genesis);
+    assert_eq!(headers.tip(), &genesis);
+    assert!(!chain.knows(&first.header.id()).unwrap());
+    assert!(!headers.contains(&first.header.id()));
+
+    let clock = genesis.time + 1;
+    assert!(chain.accept(first.clone(), clock).unwrap());
+    assert!(headers.accept(first.header.clone(), clock).unwrap());
+    assert!(!chain.accept(second.clone(), clock).unwrap());
+    assert!(!headers.accept(second.header, clock).unwrap());
+    assert_eq!(chain.tip(), &first.header);
+    assert_eq!(headers.tip(), &first.header);
+    assert_eq!(chain.chainwork().to_string(), "4");
+    assert_eq!(chain.balance(&[10; 64]).unwrap(), (0, 5_000_000_000));
+    assert_eq!(chain.balance(&[20; 64]).unwrap(), (0, 0));
+}
+
+#[test]
 fn mining_checks_bounds_and_cancellation() {
     let cancelled = AtomicBool::new(true);
     let mut header = Block::genesis(Network::Regtest).header;
@@ -438,4 +487,48 @@ fn foreign_archive_is_left_unchanged() {
         .is_err()
     );
     assert_eq!(std::fs::read(&path).unwrap(), before);
+}
+
+#[test]
+fn recovery_rejects_existing_destinations_before_opening_the_source() {
+    let temp = Temporary::new();
+    let source = temp.0.join("chain.redb");
+    let destination = temp.0.join("recovered.redb");
+    let clock = Block::genesis(Network::Regtest).header.time;
+    std::fs::write(&destination, b"an existing archive placeholder").unwrap();
+
+    let error = Store::recover(Network::Regtest, &source, &destination, clock).unwrap_err();
+    assert_eq!(
+        error.downcast_ref::<std::io::Error>().unwrap().kind(),
+        std::io::ErrorKind::AlreadyExists
+    );
+    assert_eq!(
+        std::fs::read(&destination).unwrap(),
+        b"an existing archive placeholder"
+    );
+    assert!(!source.exists());
+}
+
+#[test]
+fn recovery_refuses_a_live_archive_and_replays_the_stopped_copy() {
+    let temp = Temporary::new();
+    let source = temp.0.join("chain.redb");
+    let destination = temp.0.join("recovered.redb");
+    let network = Network::Regtest;
+    let clock = Block::genesis(network).header.time;
+    let writer = Store::create(network, &source).unwrap();
+    let tip = writer.tip_id();
+    assert!(Store::recover(network, &source, &destination, clock).is_err());
+    assert!(!destination.exists());
+
+    drop(writer);
+    let original = std::fs::read(&source).unwrap();
+    assert_eq!(
+        Store::recover(network, &source, &destination, clock).unwrap(),
+        tip
+    );
+    assert_eq!(std::fs::read(&source).unwrap(), original);
+    let recovered = Store::open(network, &destination, clock).unwrap();
+    assert_eq!(recovered.tip_id(), tip);
+    recovered.verify(clock).unwrap();
 }

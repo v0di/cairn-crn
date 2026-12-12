@@ -96,6 +96,7 @@ pub struct LocalStatus {
     pub next_block_work: String,
     pub peer_sessions: usize,
     pub last_peer_check: Option<u64>,
+    pub peer_issue: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -152,6 +153,8 @@ impl Admission {
 }
 
 pub struct Node {
+    peer_trust: crate::address_connection::TrustBook,
+    peer_issue: Mutex<Option<(SocketAddr, String)>>,
     state: Mutex<State>,
     proofs: Mutex<Verifier>,
     peer_sessions: AtomicUsize,
@@ -334,6 +337,9 @@ impl Pool {
 
 impl Node {
     pub fn new(mut store: Store) -> Result<Self> {
+        let peer_trust = crate::address_connection::TrustBook::new(
+            store.archive_path().with_extension("peer-trust-v1.json"),
+        );
         let time = now()?;
         let mut snapshot_epoch = [0; 32];
         getrandom::getrandom(&mut snapshot_epoch).map_err(|_| "os-entropy")?;
@@ -347,6 +353,8 @@ impl Node {
             })
             .collect();
         Ok(Self {
+            peer_trust,
+            peer_issue: Mutex::new(None),
             proofs: Mutex::new(store.take_verifier()?),
             peer_sessions: AtomicUsize::new(0),
             last_peer_check: AtomicU64::new(0),
@@ -392,6 +400,11 @@ impl Node {
                 self.last_peer_check.load(Ordering::Relaxed),
             )
             .map(std::num::NonZeroU64::get),
+            peer_issue: self.peer_issue.try_lock().ok().and_then(|issue| {
+                issue
+                    .as_ref()
+                    .map(|(endpoint, detail)| format!("{endpoint} · {detail}"))
+            }),
         })
     }
 
@@ -588,7 +601,10 @@ impl Node {
                         }
                         if peer.network != identity.network()
                             || peer.id == identity.id()
-                            || running.keys().any(|active| active.id == peer.id)
+                            || running.keys().any(|active| {
+                                active.endpoint == peer.endpoint
+                                    || (peer.id != [0; 64] && active.id == peer.id)
+                            })
                         {
                             continue;
                         }
@@ -626,13 +642,37 @@ impl Node {
         stop: &AtomicBool,
     ) {
         let mut delay = 1;
+        let mut last_issue = String::new();
         while !stop.load(Ordering::Relaxed) {
             if expires.is_some_and(|expiry| now().map_or(true, |time| expiry <= time)) {
                 break;
             }
-            if let Ok(mut client) =
-                Client::connect_metered(peer, identity, Service::Peer, Some(&self.traffic))
-            {
+            let dial = self.dial_peer(peer, identity, expires.is_none());
+            if expires.is_none() {
+                match &dial {
+                    Ok(_) => {
+                        last_issue.clear();
+                        if let Ok(mut issue) = self.peer_issue.lock()
+                            && issue
+                                .as_ref()
+                                .is_some_and(|(address, _)| *address == peer.endpoint)
+                        {
+                            *issue = None;
+                        }
+                    }
+                    Err(error) => {
+                        let message = error.to_string();
+                        if last_issue != message {
+                            eprintln!("Cairn peer {}: {message}", peer.endpoint);
+                            last_issue = message;
+                            if let Ok(mut issue) = self.peer_issue.lock() {
+                                *issue = Some((peer.endpoint, last_issue.clone()));
+                            }
+                        }
+                    }
+                }
+            }
+            if let Ok(mut client) = dial {
                 let _session = PeerSession::new(&self.peer_sessions);
                 let mut discover_at = std::time::Instant::now();
                 while !stop.load(Ordering::Relaxed) {
@@ -664,6 +704,56 @@ impl Node {
             );
             delay = (delay * 2).min(60);
         }
+    }
+
+    fn dial_peer(&self, peer: Peer, identity: &Identity, configured: bool) -> Result<Client> {
+        if peer.network != identity.network() {
+            return Err("connection-identity-network".into());
+        }
+        let known = self.peer_trust.pin(peer.network, peer.endpoint)?;
+        if known.is_some_and(|id| peer.id != [0; 64] && peer.id != id) {
+            return Err("connection-server-pin".into());
+        }
+        let expected = known.or((peer.id != [0; 64]).then_some(peer.id));
+        if expected.is_none() && !configured {
+            return Err("connection-server-pin".into());
+        }
+        let client = Client::dial(
+            peer.endpoint,
+            identity,
+            Service::Peer,
+            expected,
+            Some(&self.traffic),
+        )?;
+        let id = client.endpoint_id();
+        if id == identity.id() {
+            return Err("connection-self".into());
+        }
+        if configured && expected.is_none() {
+            self.peer_trust.remember(Peer { id, ..peer }, None)?;
+        }
+        Ok(client)
+    }
+
+    pub fn replace_peer_trust(&self, address: SocketAddr, identity: &Identity) -> Result<()> {
+        let network = identity.network();
+        let previous = self
+            .peer_trust
+            .pin(network, address)?
+            .ok_or("connection-no-existing-pin")?;
+        let client = Client::dial(address, identity, Service::Peer, None, Some(&self.traffic))?;
+        let id = client.endpoint_id();
+        if id == identity.id() {
+            return Err("connection-self".into());
+        }
+        self.peer_trust.remember(
+            Peer {
+                network,
+                endpoint: address,
+                id,
+            },
+            Some(previous),
+        )
     }
 
     fn exchange_peers(
@@ -1627,15 +1717,43 @@ impl Client {
         if peer.network != identity.network() {
             return Err("connection-identity-network".into());
         }
-        let socket = TcpStream::connect_timeout(&peer.endpoint, CONNECT_TIME)?;
-        let meter = traffic.map(|traffic| traffic.meter(Some(peer.endpoint)));
+        if peer.id == [0; 64] {
+            return Err("connection-server-pin".into());
+        }
+        Self::dial(peer.endpoint, identity, service, Some(peer.id), traffic)
+    }
+
+    pub(crate) fn dial(
+        endpoint: SocketAddr,
+        identity: &Identity,
+        service: Service,
+        expected: Option<Digest>,
+        traffic: Option<&Traffic>,
+    ) -> Result<Self> {
+        let socket = TcpStream::connect_timeout(&endpoint, CONNECT_TIME).map_err(|error| {
+            io::Error::new(error.kind(), format!("connection-unreachable: {error}"))
+        })?;
+        let meter = traffic.map(|traffic| traffic.meter(Some(endpoint)));
         let channel =
-            Connector::new()?.connect_metered(socket, service, identity, peer.id, meter)?;
+            Connector::new()?.connect_expected(socket, service, identity, expected, meter)?;
         Ok(Self {
-            network: peer.network,
+            network: identity.network(),
             channel,
             block_cursor: None,
             transaction_cursor: None,
+        })
+    }
+
+    pub fn probe_public(network: Network, endpoint: SocketAddr, service: Service) -> Result<Peer> {
+        if !matches!(service, Service::WalletSync | Service::Mining) {
+            return Err("public-connection-service".into());
+        }
+        let mut client = Self::dial(endpoint, &Identity::generate(network)?, service, None, None)?;
+        client.status()?;
+        Ok(Peer {
+            network,
+            endpoint,
+            id: client.endpoint_id(),
         })
     }
 

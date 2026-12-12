@@ -292,7 +292,7 @@ final class Controls {
     }
 
     private void connectionForm(Ink ui,WalletPane pane,LinearLayout body){
-        var panel=box(ui,body,"Connect to wallet endpoint");
+        var panel=box(ui,body,"Connect by address");
         pane.pair(panel,"Network",owner.networkTitle(),false);
         if(!owner.scannedNodeNetwork.isEmpty()){
             pane.pair(panel,"Scanned network",WalletActivity.networkTitle(owner.scannedNodeNetwork),false);
@@ -322,7 +322,8 @@ final class Controls {
             case "trusted"->"Use only this node and trust the filters it returns.";
             default->"Compare filters from multiple wallet-sync nodes.";
         });
-        field(ui,panel,"Node identity fingerprint",owner.nodeFingerprint,InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS,value->{owner.nodeFingerprint=value;owner.nodeTrustReview=false;},true);
+        if(owner.nodeMode.equals("authorized"))
+            field(ui,panel,"Node identity fingerprint",owner.nodeFingerprint,InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS,value->{owner.nodeFingerprint=value;owner.nodeTrustReview=false;},true);
         if(owner.busy){description(ui,panel,"Verifying the node and its chain…");return;}
         button(ui,panel,"Scan connection QR",SCAN,false,owner::startNodeScan);
         if(!owner.scannedNodeNetwork.isEmpty()&&!owner.scannedNodeNetwork.equals(owner.network)){
@@ -334,7 +335,7 @@ final class Controls {
             button(ui,panel,"Allow local network access",NETWORK,false,()->owner.allowLocalNetwork(owner::connectNode));
             button(ui,panel,"Open Android app settings",GEAR,false,owner::openAppSettings);
         }
-        button(ui,panel,owner.nodeTrustReview?"Review trust change":"Connect",LIGHTNING,true,owner::connectNode);
+        button(ui,panel,owner.nodeTrustReview?"Review node identity":"Connect",LIGHTNING,true,owner::connectNode);
     }
 
     private void send(Ink ui,WalletPane pane,LinearLayout body){

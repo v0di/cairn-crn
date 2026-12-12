@@ -1,8 +1,10 @@
 use crate::preferences;
 use cairn::{
-    Network, RunResult, node,
+    Network, RunResult,
+    node::Peer,
     operator::{Launch, RunningNode},
 };
+use cairn_wallet_desktop::bootstrap::Record;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -25,7 +27,7 @@ pub(super) struct LocalProfile {
     pub network: String,
     pub bind: SocketAddr,
     pub advertise: Option<SocketAddr>,
-    pub bootstrap: Vec<String>,
+    pub bootstrap: Vec<Record>,
     pub wallet_ids: Vec<String>,
     pub open_peers: bool,
 }
@@ -38,12 +40,7 @@ impl LocalProfile {
             network: launch.network.name().into(),
             bind: launch.bind,
             advertise: launch.advertise,
-            bootstrap: launch
-                .bootstrap
-                .iter()
-                .copied()
-                .map(node::invitation)
-                .collect(),
+            bootstrap: launch.bootstrap.iter().copied().map(Record::from).collect(),
             wallet_ids: launch.wallet_ids.iter().map(hex::encode).collect(),
             open_peers: launch.open_peers,
         })
@@ -82,6 +79,17 @@ impl LocalProfile {
     pub fn id(&self) -> String {
         // Paths are compared as native paths before the profile is added.
         self.directory.to_string_lossy().into_owned()
+    }
+
+    pub fn bootstrap_peers(&self) -> RunResult<Vec<Peer>> {
+        let network = Network::named(&self.network)?;
+        if self.bootstrap.len() > 16 {
+            return Err("node-admission-limit".into());
+        }
+        self.bootstrap
+            .iter()
+            .map(|entry| entry.peer(network))
+            .collect()
     }
 }
 
@@ -166,7 +174,12 @@ impl Profiles {
         self.commit(root, next)
     }
 
-    fn commit(&mut self, root: &std::path::Path, next: Vec<LocalProfile>) -> RunResult<()> {
+    fn commit(&mut self, root: &std::path::Path, mut next: Vec<LocalProfile>) -> RunResult<()> {
+        for profile in &mut next {
+            if let Ok(peers) = profile.bootstrap_peers() {
+                profile.bootstrap = peers.into_iter().map(Record::from).collect();
+            }
+        }
         if next.len() > MAX_PROFILES || serde_json::to_vec(&next)?.len() as u64 > MAX_SIZE {
             return Err("local-node-catalog-size".into());
         }
@@ -182,8 +195,7 @@ impl Profiles {
     ) -> Vec<Value> {
         self.0.iter().map(|saved| {
             let running = nodes.get(&saved.directory).filter(|node| node.running());
-            let invitation = running.map(RunningNode::invitation);
-            let peer = invitation.as_deref().and_then(|code| node::parse_invitation(code).ok());
+            let peer = running.map(RunningNode::advertised_peer);
             let listen = running.map(RunningNode::listen);
             let id = saved.id();
             json!({
@@ -214,6 +226,64 @@ pub(super) fn chain(node: &RunningNode) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn existing_bootstrap_migrates_to_address_and_preserves_its_pin() -> RunResult<()> {
+        use cairn_wallet_desktop::bootstrap;
+
+        let root =
+            std::env::temp_dir().join(format!("cairn-bootstrap-catalog-{}", std::process::id()));
+        std::fs::create_dir(&root)?;
+        let result = (|| -> RunResult<()> {
+            let network = Network::Regtest;
+            let pinned = Peer {
+                network,
+                endpoint: "127.0.0.1:39491".parse()?,
+                id: [19; 64],
+            };
+            let profile = LocalProfile {
+                directory: root.join("sample"),
+                name: "Legacy profile".into(),
+                network: network.name().into(),
+                bind: "127.0.0.1:0".parse()?,
+                advertise: None,
+                bootstrap: vec![Record::Legacy(cairn::node::invitation(pinned))],
+                wallet_ids: Vec::new(),
+                open_peers: true,
+            };
+            let identity = profile.id();
+            let path = root.join(FILE);
+            let old = serde_json::to_vec(&[profile])?;
+            std::fs::write(&path, &old)?;
+            let mut catalog = Profiles::load(&root)?;
+            assert_eq!(catalog.find(&identity)?.bootstrap_peers()?, [pinned]);
+            assert_eq!(std::fs::read(&path)?, old);
+            catalog.rename(&root, &identity, "Updated profile")?;
+            let data: Value = serde_json::from_slice(&std::fs::read(&path)?)?;
+            assert_eq!(
+                data[0]["bootstrap"][0]["endpoint"],
+                pinned.endpoint.to_string()
+            );
+            assert_eq!(
+                data[0]["bootstrap"][0]["fingerprint"],
+                hex::encode(pinned.id)
+            );
+            let stored = Profiles::load(&root)?.find(&identity)?.bootstrap_peers()?;
+            assert_eq!(
+                bootstrap::candidate(network, &pinned.endpoint.to_string(), &stored)?,
+                pinned
+            );
+            let other = cairn::node::invitation(Peer {
+                id: [18; 64],
+                ..pinned
+            });
+            assert!(bootstrap::candidate(network, &other, &stored).is_err());
+            Ok(())
+        })();
+        std::fs::remove_file(root.join(FILE))?;
+        std::fs::remove_dir(root)?;
+        result
+    }
 
     #[test]
     fn existing_profile_is_saved_without_starting_and_removal_preserves_archive() {

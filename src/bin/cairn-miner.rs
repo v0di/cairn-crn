@@ -9,13 +9,14 @@ use std::{
 };
 
 use cairn::{
-    Network, RunResult, crypto, miner, node::parse_invitation, pow,
-    service_discovery::MAX_CONNECTIONS,
+    Network, RunResult, address_connection, crypto, miner, pow, service_discovery::MAX_CONNECTIONS,
+    transport::Service,
 };
 
 const HELP: &str = "Cairn Miner
-  cairn-miner --network NETWORK --reward ADDRESS --node NODE [--node NODE ...]
-              [--discover] [--workers N] [--memory-mib N] [--once]
+  cairn-miner --network NETWORK --reward ADDRESS --node IP:PORT [--node IP:PORT ...]
+              [--trust-on-first-use] [--discover] [--workers N] [--memory-mib N] [--once]
+  Use --replace-node-trust IP:PORT to explicitly accept a changed node identity.
   Available networks are mainnet, testnet and regtest. Use Ctrl+C to stop.
   The miner builds subsidy-only blocks with the consensus CPU algorithm.";
 
@@ -42,6 +43,8 @@ fn run(args: &[&str]) -> RunResult<()> {
     let mut memory = None;
     let mut discover = false;
     let mut once = false;
+    let mut first_use = false;
+    let mut replace = None;
     let mut args = args.iter().copied();
     while let Some(flag) = args.next() {
         match flag {
@@ -51,9 +54,13 @@ fn run(args: &[&str]) -> RunResult<()> {
             "--reward" if reward.is_none() => {
                 reward = Some(args.next().ok_or("reward address required")?)
             }
-            "--node" if endpoints.len() < MAX_CONNECTIONS => endpoints.push(parse_invitation(
-                args.next().ok_or("node details required")?,
-            )?),
+            "--node" if endpoints.len() < MAX_CONNECTIONS => {
+                endpoints.push(args.next().ok_or("node IP and port required")?)
+            }
+            "--trust-on-first-use" => first_use = true,
+            "--replace-node-trust" if replace.is_none() => {
+                replace = Some(args.next().ok_or("replacement IP and port required")?)
+            }
             "--workers" => workers = args.next().ok_or("worker count required")?.parse::<u16>()?,
             "--memory-mib" => {
                 memory = Some(
@@ -71,9 +78,11 @@ fn run(args: &[&str]) -> RunResult<()> {
     }
     let network = network.ok_or("network required")?;
     let reward = crypto::decode_address(network, reward.ok_or("reward address required")?)?;
-    if endpoints.is_empty() || endpoints.iter().any(|peer| peer.network != network) {
+    if endpoints.is_empty() {
         return Err("configure at least one node on the selected network".into());
     }
+    let endpoints =
+        address_connection::cli_targets(network, &endpoints, Service::Mining, first_use, replace)?;
     let stop = Arc::new(AtomicBool::new(false));
     let signal = Arc::clone(&stop);
     ctrlc::set_handler(move || signal.store(true, Ordering::Relaxed))?;

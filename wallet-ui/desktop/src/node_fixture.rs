@@ -5,7 +5,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use cairn::node::{LocalStatus, Peer, Status, invitation};
+use cairn::node::{LocalStatus, Peer, Status};
 use eframe::egui;
 
 use super::{Connection, Launch, NodeApp, NodeSession, Screen, Snapshot};
@@ -113,7 +113,6 @@ pub(super) fn example(screen: Screen, appearance: egui::ThemePreference) -> Node
             connection: Some(Arc::new(Connection {
                 listener,
                 peer,
-                code: invitation(peer),
                 started: Instant::now() - Duration::from_secs(384),
                 bootstrap_count: 2,
             })),
@@ -127,6 +126,7 @@ pub(super) fn example(screen: Screen, appearance: egui::ThemePreference) -> Node
                 next_block_work: "256".into(),
                 peer_sessions: 3,
                 last_peer_check: None,
+                peer_issue: None,
             }),
             bytes: Some(18_874_368),
             traffic: Default::default(),

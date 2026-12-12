@@ -29,6 +29,7 @@ use crate::{
 };
 
 const ALPN: &[u8] = b"cairn/1";
+const ADDRESS_ALPN: &[u8] = b"cairn/2";
 const NAME: &str = "cairn.invalid";
 const EXPORTER: &[u8] = b"EXPORTER-Cairn-PQ-Authentication-v1";
 const INITIATE: &[u8] = b"CAIRN/PQ/1/initiate";
@@ -36,6 +37,7 @@ const RESPOND: &[u8] = b"CAIRN/PQ/1/respond";
 const KEY_BYTES: usize = 2592;
 const NONCE_BYTES: usize = 32;
 const INTRO_BYTES: usize = 5 + KEY_BYTES + NONCE_BYTES + 64;
+const ADDRESS_INTRO_BYTES: usize = INTRO_BYTES + 64;
 const HELLO_BYTES: usize = KEY_BYTES + NONCE_BYTES;
 const HANDSHAKE_BYTES: usize = 32 * 1024;
 const HANDSHAKE_TIME: Duration = Duration::from_secs(6);
@@ -179,7 +181,7 @@ fn tls_client() -> Result<ClientConfig> {
         .with_no_client_auth();
     config.resumption = Resumption::disabled();
     config.enable_early_data = false;
-    config.alpn_protocols = vec![ALPN.to_vec()];
+    config.alpn_protocols = vec![ADDRESS_ALPN.to_vec(), ALPN.to_vec()];
     Ok(config)
 }
 
@@ -197,7 +199,7 @@ impl Listener {
         config.send_tls13_tickets = 0;
         config.max_early_data_size = 0;
         config.session_storage = Arc::new(rustls::server::NoServerSessionStorage {});
-        config.alpn_protocols = vec![ALPN.to_vec()];
+        config.alpn_protocols = vec![ADDRESS_ALPN.to_vec(), ALPN.to_vec()];
         Ok(Self(Arc::new(config)))
     }
 
@@ -223,25 +225,50 @@ impl Listener {
             meter,
         )?;
         let exporter = tls.exporter()?;
-        let mut intro = [0; INTRO_BYTES];
-        tls.read_exact(&mut intro)?;
+        let address_mode = tls.conn.alpn_protocol() == Some(ADDRESS_ALPN);
+        let mut intro = [0; ADDRESS_INTRO_BYTES];
+        let intro = &mut intro[..if address_mode {
+            ADDRESS_INTRO_BYTES
+        } else {
+            INTRO_BYTES
+        }];
+        tls.read_exact(intro)?;
         let (network, body) = intro.split_at(4);
         if network != identity.network.id().to_be_bytes() {
+            if address_mode {
+                tls.write_all(&[1])?;
+            }
             return Err("connection-network".into());
+        }
+        if address_mode && intro[INTRO_BYTES..] != genesis(identity.network) {
+            tls.write_all(&[2])?;
+            return Err("connection-genesis".into());
         }
         let service = Service::decode(body[0])?;
         let key: &PublicKey = body[1..1 + KEY_BYTES].try_into()?;
         let peer = identity_id(identity.network, key);
-        if intro[INTRO_BYTES - 64..] != identity.id() {
+        let pin = &intro[INTRO_BYTES - 64..INTRO_BYTES];
+        let first_contact = address_mode && pin == [0; 64];
+        if (!first_contact && pin != identity.id()) || (first_contact && service == Service::Wallet)
+        {
+            if address_mode {
+                tls.write_all(&[3])?;
+            }
             return Err("connection-server-pin".into());
         }
         if !authorize(service, &peer) {
+            if address_mode {
+                tls.write_all(&[4])?;
+            }
             return Err("connection-authorization".into());
+        }
+        if address_mode {
+            tls.write_all(&[0])?;
         }
         let mut reply = [0; HELLO_BYTES];
         reply[..KEY_BYTES].copy_from_slice(&identity.key());
         fill_nonce(&mut reply[KEY_BYTES..])?;
-        let digest = crypto::hash(13, &[exporter.as_ref(), &intro, &reply]);
+        let digest = crypto::hash(13, &[exporter.as_ref(), intro, &reply]);
         let signature = identity.sign(RESPOND, &digest)?;
         tls.write_all(&reply)?;
         tls.write_all(&signature)?;
@@ -280,6 +307,20 @@ impl Connector {
         expected_peer: Digest,
         meter: Option<Meter>,
     ) -> Result<Channel> {
+        self.connect_expected(socket, service, identity, Some(expected_peer), meter)
+    }
+
+    pub(crate) fn connect_expected(
+        &self,
+        socket: TcpStream,
+        service: Service,
+        identity: &Identity,
+        expected_peer: Option<Digest>,
+        meter: Option<Meter>,
+    ) -> Result<Channel> {
+        if expected_peer.is_none() && service == Service::Wallet {
+            return Err("connection-authorization".into());
+        }
         let name = ServerName::try_from(NAME)?;
         let mut tls = Tls::establish(
             socket,
@@ -287,20 +328,43 @@ impl Connector {
             meter,
         )?;
         let exporter = tls.exporter()?;
-        let mut intro = [0; INTRO_BYTES];
+        let address_mode = tls.conn.alpn_protocol() == Some(ADDRESS_ALPN);
+        if !address_mode && expected_peer.is_none() {
+            return Err("connection-address-version".into());
+        }
+        let mut intro = [0; ADDRESS_INTRO_BYTES];
         intro[..4].copy_from_slice(&identity.network.id().to_be_bytes());
         intro[4] = service as u8;
         intro[5..5 + KEY_BYTES].copy_from_slice(&identity.key());
         fill_nonce(&mut intro[5 + KEY_BYTES..INTRO_BYTES - 64])?;
-        intro[INTRO_BYTES - 64..].copy_from_slice(&expected_peer);
-        tls.write_all(&intro)?;
+        intro[INTRO_BYTES - 64..INTRO_BYTES].copy_from_slice(&expected_peer.unwrap_or([0; 64]));
+        let intro = if address_mode {
+            intro[INTRO_BYTES..].copy_from_slice(&genesis(identity.network));
+            &intro[..]
+        } else {
+            &intro[..INTRO_BYTES]
+        };
+        tls.write_all(intro)?;
+        if address_mode {
+            let mut status = [0];
+            tls.read_exact(&mut status)?;
+            match status[0] {
+                0 => {}
+                1 => return Err("connection-network".into()),
+                2 => return Err("connection-genesis".into()),
+                3 => return Err("connection-server-pin".into()),
+                4 => return Err("connection-service-unavailable".into()),
+                _ => return Err("connection-protocol-status".into()),
+            }
+        }
         let mut reply = [0; HELLO_BYTES];
         tls.read_exact(&mut reply)?;
         let key: &PublicKey = reply[..KEY_BYTES].try_into()?;
-        if identity_id(identity.network, key) != expected_peer {
+        let peer = identity_id(identity.network, key);
+        if expected_peer.is_some_and(|expected| peer != expected) {
             return Err("connection-server-pin".into());
         }
-        let digest = crypto::hash(13, &[exporter.as_ref(), &intro, &reply]);
+        let digest = crypto::hash(13, &[exporter.as_ref(), intro, &reply]);
         let mut signature = [0; 4627];
         tls.read_exact(&mut signature)?;
         if !crypto::verify_in_context(RESPOND, key, &digest, &signature) {
@@ -312,12 +376,12 @@ impl Connector {
         if accepted != [0x71] {
             return Err("connection-client-authorization".into());
         }
-        Ok(Channel {
-            tls,
-            service,
-            peer: expected_peer,
-        })
+        Ok(Channel { tls, service, peer })
     }
+}
+
+fn genesis(network: Network) -> Digest {
+    crate::ledger::Block::genesis(network).header.id()
 }
 
 fn fill_nonce(out: &mut [u8]) -> Result<()> {
@@ -392,7 +456,7 @@ impl Tls {
             conn.complete_io(&mut socket)?;
         }
         if conn.protocol_version() != Some(rustls::ProtocolVersion::TLSv1_3)
-            || conn.alpn_protocol() != Some(ALPN)
+            || !matches!(conn.alpn_protocol(), Some(ALPN | ADDRESS_ALPN))
             || conn
                 .negotiated_key_exchange_group()
                 .map(|kind| u16::from(kind.name()))
@@ -408,8 +472,14 @@ impl Tls {
 
     fn exporter(&self) -> Result<Zeroizing<Digest>> {
         let mut out = Zeroizing::new([0; 64]);
-        self.conn
-            .export_keying_material(out.as_mut_slice(), EXPORTER, Some(&[]))?;
+        self.conn.export_keying_material(
+            out.as_mut_slice(),
+            EXPORTER,
+            self.conn
+                .alpn_protocol()
+                .filter(|version| *version == ADDRESS_ALPN)
+                .or(Some(&[])),
+        )?;
         Ok(out)
     }
 
@@ -570,6 +640,43 @@ mod accounting_tests {
     use super::*;
     use crate::traffic::{Bytes, Sampler, Traffic};
     use std::net::TcpListener;
+
+    #[test]
+    fn legacy_listener_still_requires_an_expected_identity() {
+        for pinned in [true, false] {
+            let socket = TcpListener::bind("[::1]:0").unwrap();
+            let address = socket.local_addr().unwrap();
+            let identity = Identity::generate(Network::Regtest).unwrap();
+            let client = Identity::generate(Network::Regtest).unwrap();
+            let expected = pinned.then(|| identity.id());
+            std::thread::scope(|scope| {
+                let server = scope.spawn(move || {
+                    let mut listener = Listener::new().unwrap();
+                    Arc::get_mut(&mut listener.0).unwrap().alpn_protocols = vec![ALPN.to_vec()];
+                    listener.accept(socket.accept().unwrap().0, &identity, |role, _| {
+                        role == Service::Peer
+                    })
+                });
+                let result = Connector::new().unwrap().connect_expected(
+                    TcpStream::connect(address).unwrap(),
+                    Service::Peer,
+                    &client,
+                    expected,
+                    None,
+                );
+                if pinned {
+                    assert_eq!(result.unwrap().peer(), &expected.unwrap());
+                    assert!(server.join().unwrap().is_ok());
+                } else {
+                    assert_eq!(
+                        result.err().unwrap().to_string(),
+                        "connection-address-version"
+                    );
+                    assert!(server.join().unwrap().is_err());
+                }
+            });
+        }
+    }
 
     #[test]
     fn wire_meter_counts_partial_io_at_the_socket_boundary() -> io::Result<()> {

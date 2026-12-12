@@ -82,7 +82,11 @@ pub(crate) fn connect_metered(
                             Service::Mining => record.services.mining,
                             _ => false,
                         };
-                        offered.then_some((record.peer, true))
+                        (offered
+                            && !configured.iter().any(|pin| {
+                                pin.endpoint == record.peer.endpoint && pin.id != record.peer.id
+                            }))
+                        .then_some((record.peer, true))
                     }));
                 }
                 groups.insert(group);

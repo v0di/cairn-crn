@@ -54,9 +54,12 @@ impl Drop for Scratch {
             "recovered.redb",
             "main.redb",
             "test.redb",
+            "cairn/endpoint-trust-v1.json",
+            "cairn/endpoint-trust-v1.lock",
         ] {
             let _ = std::fs::remove_file(self.0.join(name));
         }
+        let _ = std::fs::remove_dir(self.0.join("cairn"));
         let _ = std::fs::remove_dir(&self.0);
     }
 }
@@ -106,7 +109,7 @@ impl Process {
             Err(error) => {
                 let _ = child.kill();
                 let _ = child.wait();
-                panic!("node did not start: {error}");
+                panic!("node {:?} did not start: {error}", path.file_name());
             }
         };
         Self {
@@ -315,12 +318,15 @@ fn public_jobs_scan_and_submit_across_isolated_nodes() {
     let started = Instant::now();
     let mut miner = Command::new(env!("CARGO_BIN_EXE_cairn-miner"))
         .current_dir(&scratch.0)
+        .env("LOCALAPPDATA", &scratch.0)
+        .env("XDG_CONFIG_HOME", &scratch.0)
         .args([
             "--network",
             "regtest",
             "--once",
             "--node",
-            &node::invitation(follower.peer),
+            &follower.peer.endpoint.to_string(),
+            "--trust-on-first-use",
             "--reward",
             &crypto::address(network, &reward),
         ])
@@ -338,6 +344,12 @@ fn public_jobs_scan_and_submit_across_isolated_nodes() {
         thread::sleep(Duration::from_millis(20));
     };
     assert!(success);
+    let trust =
+        cairn::address_connection::TrustBook::new(scratch.0.join("cairn/endpoint-trust-v1.json"));
+    assert_eq!(
+        trust.pin(network, follower.peer.endpoint).unwrap(),
+        Some(follower.peer.id)
+    );
     eprintln!(
         "independent miner process startup through accepted block: {} ms",
         started.elapsed().as_millis()
@@ -461,10 +473,22 @@ fn five_nodes_sync_mine_relay_and_reorganize_over_authenticated_transport() {
     std::fs::write(&existing, b"unchanged").unwrap();
     let mut stale = WalletSession::unlock(Network::Regtest, &wallet_path, password, 0).unwrap();
     let mut source_wallet = Client::connect(source.peer, &wallet, Service::Wallet).unwrap();
-    assert_eq!(
-        session.balance(&mut source_wallet).unwrap().spendable,
-        5_000_000_000
-    );
+    await_result("source wallet balance", || {
+        match session.balance(&mut source_wallet) {
+            Ok(balance) => {
+                assert_eq!(balance.spendable, 5_000_000_000);
+                true
+            }
+            Err(error)
+                if error
+                    .downcast_ref::<node::Rejection>()
+                    .is_some_and(|reason| reason.to_string() == "busy") =>
+            {
+                false
+            }
+            Err(error) => panic!("source wallet balance failed: {error}"),
+        }
+    });
     assert!(
         session
             .review_payment(&mut source_wallet, &destination, amount, 0)

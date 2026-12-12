@@ -1,5 +1,7 @@
 #![forbid(unsafe_code)]
 
+pub mod address_connection;
+
 mod chain_index;
 pub mod compact_filter;
 pub mod crypto;

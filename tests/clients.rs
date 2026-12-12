@@ -30,6 +30,119 @@ impl Drop for Profile {
 }
 
 #[test]
+fn address_only_wallet_trust_is_explicit_persistent_and_bound_to_the_review() {
+    let profile = Profile::new();
+    let network = Network::Regtest;
+    let mut cfg = Launch {
+        network,
+        directory: profile.0.join("first"),
+        bind: "127.0.0.1:0".parse().unwrap(),
+        advertise: None,
+        bootstrap: Vec::new(),
+        wallet_ids: Default::default(),
+        open_peers: true,
+    };
+    let services = node::PublicServices {
+        wallet_sync: true,
+        mining: false,
+    };
+    let password = b"disposable operator fixture";
+    let mut server =
+        RunningNode::start_with_services(cfg.clone(), password, true, services).unwrap();
+    let first = server.advertised_peer();
+    cfg.bind = first.endpoint;
+    let connect =
+        json!({"op":"connect-node","name":"Local","address":first.endpoint,"mode":"public"});
+    let mut approve = connect.clone();
+    approve["op"] = json!("replace-node-trust");
+    let mut wallet = Workspace::open(&profile.0, network.name()).unwrap();
+    assert_eq!(
+        wallet
+            .execute(connect.clone(), &[])
+            .unwrap_err()
+            .to_string(),
+        "node-trust-confirmation"
+    );
+    assert!(
+        wallet.execute(json!({"op":"workspace"}), &[]).unwrap()["nodes"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    let mut different = approve.clone();
+    different["mode"] = json!("trusted");
+    assert!(wallet.execute(different, &[]).is_err());
+    assert!(wallet.execute(approve.clone(), &[]).is_err());
+    assert!(wallet.execute(connect.clone(), &[]).is_err());
+    wallet.execute(approve.clone(), &[]).unwrap();
+    drop(wallet);
+    let mut wallet = Workspace::open(&profile.0, network.name()).unwrap();
+    wallet.execute(connect.clone(), &[]).unwrap();
+    let settings = profile.0.join("wallet-workspace-v1/regtest/settings.json");
+    let pinned = std::fs::read(&settings).unwrap();
+    let store: Value = serde_json::from_slice(&pinned).unwrap();
+    assert!(store["nodes"][hex::encode(first.id)]["code"].is_null());
+    assert_eq!(
+        store["nodes"][hex::encode(first.id)]["fingerprint"],
+        hex::encode(first.id)
+    );
+    assert!(
+        node::Client::probe_public(network, first.endpoint, cairn::transport::Service::Mining)
+            .is_err()
+    );
+    server.stop().unwrap();
+    cfg.directory = profile.0.join("second");
+    let mut second = RunningNode::start_with_services(cfg, password, true, services).unwrap();
+    let next = second.advertised_peer();
+    assert_ne!(next.id, first.id);
+    assert_eq!(
+        wallet.execute(connect, &[]).unwrap_err().to_string(),
+        "node-trust-confirmation"
+    );
+    assert_eq!(std::fs::read(&settings).unwrap(), pinned);
+    wallet.execute(approve, &[]).unwrap();
+    let changed: Value = serde_json::from_slice(&std::fs::read(&settings).unwrap()).unwrap();
+    assert_eq!(
+        changed["nodes"][hex::encode(next.id)]["fingerprint"],
+        hex::encode(next.id)
+    );
+    second.stop().unwrap();
+}
+
+#[test]
+fn legacy_wallet_settings_keep_the_pin_when_written_as_an_address_record() {
+    let profile = Profile::new();
+    let network = Network::Regtest;
+    let mut wallet = Workspace::open(&profile.0, network.name()).unwrap();
+    let peer = node::Peer {
+        network,
+        endpoint: "127.0.0.1:39491".parse().unwrap(),
+        id: [7; 64],
+    };
+    let id = hex::encode(peer.id);
+    let path = profile.0.join("wallet-workspace-v1/regtest/settings.json");
+    let legacy = serde_json::to_vec(&json!({
+        "node":id,"nodes":{id.clone():{"name":"Old node","code":node::invitation(peer),"mode":"public"}}
+    })).unwrap();
+    std::fs::write(&path, &legacy).unwrap();
+    let abandoned = path.with_file_name(format!(".cairn-{}.tmp", "3a".repeat(16)));
+    std::fs::write(&abandoned, b"{\"partial\":").unwrap();
+    let editing = std::fs::File::create(path.with_extension("lock")).unwrap();
+    editing.try_lock().unwrap();
+    let rename = json!({"op":"rename-node","id":id,"name":"My node"});
+    assert!(wallet.execute(rename.clone(), &[]).is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), legacy);
+    drop(editing);
+    drop(wallet);
+    let mut reopened = Workspace::open(&profile.0, network.name()).unwrap();
+    reopened.execute(rename, &[]).unwrap();
+    let saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert!(saved["nodes"][&id]["code"].is_null());
+    assert_eq!(saved["nodes"][&id]["endpoint"], peer.endpoint.to_string());
+    assert_eq!(saved["nodes"][&id]["fingerprint"], id);
+}
+
+#[test]
 fn shared_client_connects_mines_and_sends_with_an_independent_identity() {
     let profile = Profile::new();
     let network = Network::Regtest;

@@ -1053,15 +1053,14 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
             return;
         }
         String name=nodeName.trim().isEmpty()?"Wallet endpoint":nodeName.trim();
-        String fingerprint=nodeFingerprint.trim().toLowerCase(Locale.ROOT);
-        if(!fingerprint.matches("[0-9a-f]{128}")){problem="Enter the 128-character node identity fingerprint.";render();return;}
+        String fingerprint=nodeMode.equals("authorized")?nodeFingerprint.trim().toLowerCase(Locale.ROOT):"";
         if(nodeTrustReview){
-            var prompt=new WalletDialog(this,ink,"Update trust for this node?",
-                "Confirm these details with the node operator before replacing the saved trust.");
+            var prompt=new WalletDialog(this,ink,"Trust this node?",
+                "The node proved possession of its key. Cairn cannot verify the operator. If you have used this address before, confirm the change with the operator.");
             ink.add(prompt.content,ink.identifier(address),6);
-            ink.add(prompt.content,ink.identifier(fingerprint),6);
+            ink.add(prompt.content,ink.identifier(network),6);
             long scope=version;
-            prompt.action("Verify and connect",true,()->{
+            prompt.action("Trust and connect",true,()->{
                 closeDialog();
                 if(!stale(scope)&&screen==CONNECT_NODE)submitNode("replace-node-trust",name,address,fingerprint);
             });
@@ -1512,7 +1511,12 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
             case "connection-pin","node-identity","identity-pin"->"The node identity did not match. Verify the fingerprint with the operator.";
             case "connection-denied","identity-denied"->"Ask the node operator to authorize your wallet connection identity.";
             case "input-limit-or-insufficient-funds"->"The largest 128 spendable inputs cannot cover this amount and fee.";
-            case "node-trust-confirmation"->"The saved trust for this address differs. Verify the change with the node operator.";
+            case "node-trust-confirmation"->"Review the node’s identity before connecting.";
+            case "node-trust-review-expired"->"The identity review expired or the connection changed. Try again.";
+            case "connection-network","connection-genesis"->"This address belongs to a different Cairn network.";
+            case "connection-server-pin"->"The node key changed. Cairn kept the saved identity.";
+            case "connection-service-unavailable"->"The node does not offer wallet sync.";
+            case "connection-address-version"->"This node needs an update for address-only connections.";
             case "node-trust-selection"->"The saved node changed. Review its connection details again.";
             case "node-connection-record"->"Enter the node’s current connection details.";
             case "connection-code-type","connection-code-size","connection-code-format","connection-code-details"->"This QR is not a supported Cairn node connection code.";

@@ -1,11 +1,6 @@
 use std::time::Duration;
 
-use cairn::{
-    Network, crypto,
-    node::{Peer, invitation},
-    pow,
-    service_discovery::MAX_CONNECTIONS,
-};
+use cairn::{Network, crypto, node::Peer, pow, service_discovery::MAX_CONNECTIONS};
 use cairn_wallet_desktop::style::{self, Icon, Theme};
 use eframe::egui::{self, RichText, Ui, vec2};
 
@@ -480,23 +475,40 @@ fn connections(app: &mut MinerApp, ui: &mut Ui, theme: Theme, snapshot: &Snapsho
         style::card(ui, theme, 13, |ui| node_card(app, ui, theme, active, peer));
     }
     style::card(ui, theme, 14, |ui| {
-        ui.add_enabled_ui(!active, |ui| {
-            let label = ui.label("Node connection details");
+        ui.add_enabled_ui(!active && app.node_connect.is_none(), |ui| {
+            let label = ui.label("Node IP and port");
             let input = ui
                 .add(
                     egui::TextEdit::singleline(&mut app.node_input)
                         .desired_width(f32::INFINITY)
                         .char_limit(384)
-                        .hint_text("Paste the details from a Cairn node"),
+                        .hint_text("192.0.2.1:39491"),
                 )
                 .labelled_by(label.id);
             let submitted =
                 input.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
-            if style::action(ui, theme, "Add node", Some(Icon::Plus), true, vec2(0., 35.)).clicked()
+            if input.changed() {
+                app.node_trust = None;
+            }
+            let trust = app.node_trust.is_some();
+            if let Some((peer, previous)) = app.node_trust {
+                ui.label(format!(
+                    "{} · {}",
+                    network_name(peer.network),
+                    peer.endpoint
+                ));
+                ui.label(if previous.is_some() {
+                    "The key changed. Verify the new identity with the operator before trusting it."
+                } else {
+                    "The node proved possession of its key. Cairn cannot verify the operator."
+                });
+            }
+            let label = if trust { "Trust this node" } else { "Connect" };
+            if style::action(ui, theme, label, Some(Icon::Plus), true, vec2(0., 35.)).clicked()
                 || submitted
             {
                 app.error = app
-                    .add_node()
+                    .connect_node(&ui.ctx().clone(), trust)
                     .err()
                     .map_or_else(String::new, |error| error.to_string());
             }
@@ -563,14 +575,14 @@ fn node_card(app: &mut MinerApp, ui: &mut Ui, theme: Theme, active: bool, peer: 
         if style::action(
             ui,
             theme,
-            "Copy details",
+            "Copy address",
             Some(Icon::Copy),
             false,
             vec2(0., 32.),
         )
         .clicked()
         {
-            ui.ctx().copy_text(invitation(peer));
+            ui.ctx().copy_text(peer.endpoint.to_string());
         }
         ui.add_enabled_ui(!active, |ui| {
             if style::action(ui, theme, "Remove", Some(Icon::Trash), false, vec2(0., 32.)).clicked()
