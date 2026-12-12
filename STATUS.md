@@ -1,5 +1,11 @@
 # Cairn release status
 
+## Current engineering audit
+
+The worktree audit starts at `3df7a35` with 36 existing changes. The [current engineering audit](docs/ENGINEERING_AUDIT_AND_RELEASE_REPORT.md) records the archive recovery fix, current network verification tooling, expanded privacy checks, and the three `serde_json` lockfile updates. Windows setup and client packages follow the signed release and exact-package validation gates in [Build Cairn](BUILD.md).
+
+## Earlier validation
+
 The local source adds address-only public connections, persisted peer pins,
 and explicit first-contact review in Wallet and Miner. The Windows core suite
 and its focused reruns covered 45 passing tests, and the Windows desktop suite

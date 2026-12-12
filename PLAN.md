@@ -1,5 +1,7 @@
 # Cairn cutover milestones
 
+The [engineering audit](docs/ENGINEERING_AUDIT_AND_RELEASE_REPORT.md) records the current evidence and release gates. Keep new runs on disposable profiles and use `RUST_TEST_THREADS=1` for the full core suite.
+
 | Milestone | Verification |
 |---|---|
 | Canonical protocol, genesis and exact issuance | `cargo test --locked --release --test conformance --test kem` |

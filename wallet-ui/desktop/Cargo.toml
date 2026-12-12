@@ -28,7 +28,7 @@ cairn = { path = "../.." }
 eframe = { version = "=0.37.0", default-features = false, features = ["default_fonts", "glow", "wayland", "x11", "accesskit", "clipboard"] }
 image = { version = "=0.25.10", default-features = false, features = ["png"] }
 serde = { version = "=1.0.228", features = ["derive"] }
-serde_json = "=1.0.149"
+serde_json = "=1.0.157"
 zeroize = "=1.8.2"
 base64 = "=0.22.1"
 rfd = { version = "=0.18.0", default-features = false, features = ["xdg-portal"] }
