@@ -9,6 +9,7 @@ param(
     [string]$TestExecutables,
     [string]$IndependentBinDirectory,
     [switch]$TestDiskFull,
+    [switch]$TestStorageFaults,
     [ValidateRange(30,900)][int]$TimeoutSeconds = 360
 )
 
@@ -18,6 +19,9 @@ $archivePath = if (!$IndependentBinDirectory) { [IO.Path]::GetFullPath($Archive,
 $independent = if ($IndependentBinDirectory) { (Resolve-Path -LiteralPath $IndependentBinDirectory).Path }
 if ($independent -and $TestExecutables) {
     throw 'The independent launch smoke and legacy archive suites use separate payloads.'
+}
+if ($TestStorageFaults -and !$independent) {
+    throw 'The storage fault suite requires the standalone node binary.'
 }
 $working = Join-Path $root ('var/vm-' + [Guid]::NewGuid().ToString('N').Substring(0,8))
 New-Item -ItemType Directory -Force -Path $working | Out-Null
@@ -117,6 +121,9 @@ test "$(/cairn-node --network regtest verify regtest.redb)" = "$(/cairn-node --n
 if [ -f /cairn-disk-full.sh ]; then
     sh /cairn-disk-full.sh /cairn-node recover
 fi
+if [ -f /cairn-storage-faults.sh ]; then
+    sh /cairn-storage-faults.sh /cairn-node
+fi
 printf 'CAIRN_INDEPENDENT_LINUX_SMOKE=1\n'
 '@
 }
@@ -139,6 +146,10 @@ try {
     if ($TestDiskFull) {
         $script = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'test-disk-full-linux.sh')).Replace([string][char]13,'')
         Write-Newc 'cairn-disk-full.sh' 33188 ([Text.Encoding]::UTF8.GetBytes($script)) (++$sequence)
+    }
+    if ($TestStorageFaults) {
+        $script = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'test-storage-faults-linux.sh')).Replace([string][char]13,'')
+        Write-Newc 'cairn-storage-faults.sh' 33188 ([Text.Encoding]::UTF8.GetBytes($script)) (++$sequence)
     }
     if ($TestExecutables) {
         $tests = @(Get-Content -LiteralPath $TestExecutables -Raw | ConvertFrom-Json)
@@ -190,7 +201,11 @@ if ($independent -and $results -notmatch '(?m)^CAIRN_INDEPENDENT_LINUX_SMOKE=1\r
 if ($TestDiskFull -and $results -notmatch '(?m)^CAIRN_DISK_FULL=init_and_recovery_rejected_original_preserved_retry_verified\r?$') {
     throw 'Linux guest disk-full check did not complete successfully'
 }
+if ($TestStorageFaults -and $results -notmatch '(?m)^CAIRN_STORAGE_FAULTS=read_only_truncated_and_links_passed\r?$') {
+    throw 'Linux guest storage fault checks did not complete successfully'
+}
 [ordered]@{guestPassed=$true;testedArchiveSha256=if($archivePath){(Get-FileHash -LiteralPath $archivePath).Hash.ToLowerInvariant()};
     independentSmoke=[bool]$independent;
     suites=if($TestExecutables){$required}else{@()};diskFullTested=[bool]$TestDiskFull;
+    storageFaultsTested=[bool]$TestStorageFaults;
     console=[IO.Path]::GetRelativePath($root,$serial)} | ConvertTo-Json

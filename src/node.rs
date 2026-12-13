@@ -2053,7 +2053,11 @@ impl Client {
         let mut waits = BUSY_RETRY_MS.into_iter();
         let response = loop {
             self.channel.send(&request)?;
-            let response = self.channel.receive()?;
+            let response = if command == SUBMIT_BLOCK {
+                self.channel.receive_block_result()?
+            } else {
+                self.channel.receive()?
+            };
             // This response is sent before the server acquires the state lock.
             // Transport failures have no such guarantee and are surfaced to the caller.
             if let ([ERROR, b'b', b'u', b's', b'y'], Some(ms)) = (response.as_slice(), waits.next())
@@ -2215,6 +2219,41 @@ mod tests {
         drop(node);
         std::fs::remove_file(path).unwrap();
         std::fs::remove_dir(directory).unwrap();
+    }
+
+    #[test]
+    fn block_result_can_start_after_the_frame_window() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let network = Network::Regtest;
+        let identity = Identity::generate(network).unwrap();
+        let peer = Peer {
+            network,
+            endpoint: listener.local_addr().unwrap(),
+            id: identity.id(),
+        };
+        let block = Block::genesis(network);
+        let encoded = block.encode();
+        let id = block.header.id();
+        let server = thread::spawn(move || {
+            let socket = listener.accept().unwrap().0;
+            let mut channel = Listener::new()
+                .unwrap()
+                .accept(socket, &identity, |_, _| true)
+                .unwrap();
+            let request = channel.receive_request(&AtomicBool::new(false)).unwrap();
+            assert_eq!(
+                request.split_first(),
+                Some((&SUBMIT_BLOCK, encoded.as_slice()))
+            );
+            thread::sleep(Duration::from_millis(8_250));
+            let mut response = vec![OK, 1];
+            response.extend_from_slice(&id);
+            channel.send(&response).unwrap();
+        });
+        let mut client =
+            Client::connect(peer, &Identity::generate(network).unwrap(), Service::Peer).unwrap();
+        assert!(client.submit_block(&block).unwrap());
+        server.join().unwrap();
     }
 
     #[test]

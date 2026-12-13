@@ -43,6 +43,7 @@ const HANDSHAKE_BYTES: usize = 32 * 1024;
 const HANDSHAKE_TIME: Duration = Duration::from_secs(6);
 const FRAME_TIME: Duration = Duration::from_secs(8);
 const REQUEST_IDLE: Duration = Duration::from_secs(30);
+const BLOCK_RESULT_START: Duration = Duration::from_secs(30);
 const IDLE_CANCEL_POLL: Duration = Duration::from_millis(500);
 pub const MAX_FRAME: usize = 1_048_577;
 const FRAME_WIRE_BYTES: usize = MAX_FRAME + 64 * 1024;
@@ -415,11 +416,15 @@ impl Channel {
     }
 
     pub fn receive(&mut self) -> io::Result<Vec<u8>> {
-        self.transfer(|tls| tls.read_frame(None))
+        self.transfer(|tls| tls.read_frame(Duration::ZERO, None))
+    }
+
+    pub(crate) fn receive_block_result(&mut self) -> io::Result<Vec<u8>> {
+        self.transfer(|tls| tls.read_frame(BLOCK_RESULT_START, None))
     }
 
     pub(crate) fn receive_request(&mut self, stop: &AtomicBool) -> io::Result<Vec<u8>> {
-        self.transfer(|tls| tls.read_frame(Some(stop)))
+        self.transfer(|tls| tls.read_frame(REQUEST_IDLE, Some(stop)))
     }
 
     fn transfer<T>(&mut self, action: impl FnOnce(&mut Tls) -> io::Result<T>) -> io::Result<T> {
@@ -483,15 +488,18 @@ impl Tls {
         Ok(out)
     }
 
-    fn read_frame(&mut self, wait_for_request: Option<&AtomicBool>) -> io::Result<Vec<u8>> {
+    fn read_frame(
+        &mut self,
+        start_wait: Duration,
+        stop: Option<&AtomicBool>,
+    ) -> io::Result<Vec<u8>> {
         let mut length = [0; 4];
-        if let Some(stop) = wait_for_request {
+        if !start_wait.is_zero() {
             match self.conn.reader().read(&mut length[..1]) {
                 Ok(1) => self.read_exact(&mut length[1..])?,
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                    // Allow quiet authenticated sessions to wait. Once any bytes reach
-                    // the socket, the absolute frame deadline limits slow delivery.
-                    self.socket.wait_for_request(stop)?;
+                    // Service processing and idle time precede the wire budget.
+                    self.socket.wait_for_frame(start_wait, stop)?;
                     self.socket.reset(FRAME_TIME, FRAME_WIRE_BYTES);
                     self.read_exact(&mut length)?;
                 }
@@ -579,10 +587,10 @@ impl BudgetSocket {
             .ok_or_else(|| io::Error::new(io::ErrorKind::TimedOut, "connection-deadline"))
     }
 
-    fn wait_for_request(&self, stop: &AtomicBool) -> io::Result<()> {
-        let deadline = Instant::now() + REQUEST_IDLE;
+    fn wait_for_frame(&self, start_wait: Duration, stop: Option<&AtomicBool>) -> io::Result<()> {
+        let deadline = Instant::now() + start_wait;
         let mut pending = [0];
-        while !stop.load(Ordering::Relaxed) {
+        while !stop.is_some_and(|stop| stop.load(Ordering::Relaxed)) {
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
                 return Err(io::ErrorKind::TimedOut.into());

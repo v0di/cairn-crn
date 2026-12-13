@@ -68,6 +68,51 @@ fn reopening_a_trust_book_keeps_pins_and_rejects_stale_replacements() {
 }
 
 #[test]
+fn trust_book_serializes_competing_writers_and_keeps_staged_bytes_private() {
+    let mut nonce = [0; 12];
+    getrandom::getrandom(&mut nonce).unwrap();
+    let directory = std::env::temp_dir().join(format!("cairn-trust-race-{}", hex::encode(nonce)));
+    std::fs::create_dir(&directory).unwrap();
+    let path = directory.join("trust.json");
+    let mut first = target(Network::Regtest, "127.0.0.1:12000").unwrap();
+    first.id = [1; 64];
+    let second = cairn::node::Peer {
+        id: [2; 64],
+        ..first
+    };
+    let gate = std::sync::Barrier::new(2);
+    let results = std::thread::scope(|scope| {
+        let handles = [first, second].map(|peer| {
+            let path = path.clone();
+            let gate = &gate;
+            scope.spawn(move || {
+                gate.wait();
+                TrustBook::new(path).remember(peer, None).is_ok()
+            })
+        });
+        handles.map(|handle| handle.join().unwrap())
+    });
+    let winner = match results {
+        [true, false] => first,
+        [false, true] => second,
+        _ => panic!("exactly one first-use identity may be committed"),
+    };
+    // Simulate interruption before a staged file is renamed into the active path.
+    let abandoned = directory.join(".cairn-interrupted.tmp");
+    std::fs::write(&abandoned, b"{incomplete").unwrap();
+    let restarted = TrustBook::new(path.clone());
+    assert_eq!(
+        restarted.pin(winner.network, winner.endpoint).unwrap(),
+        Some(winner.id)
+    );
+    assert_eq!(std::fs::read(&abandoned).unwrap(), b"{incomplete");
+    for file in [path.with_extension("lock"), path, abandoned] {
+        std::fs::remove_file(file).unwrap();
+    }
+    std::fs::remove_dir(directory).unwrap();
+}
+
+#[test]
 fn public_bootstrap_persists_the_identity_at_an_address() {
     use cairn::{
         node::{Admission, Node},

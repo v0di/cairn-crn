@@ -29,7 +29,7 @@ $sourceEntries = @(
     'LICENSE','README.md','PROTOCOL.md','PLAN.md','STATUS.md','SECURITY.md','SPEC.md','THREAT_MODEL.md',
     'STORAGE.md','WIRE.md','DECISIONS.md','VALIDATION_REPORT.md','REVIEW.md'
 )
-$meta = (& $Cargo metadata --locked --offline --format-version 1 | Out-String) | ConvertFrom-Json
+$meta = (& $Cargo metadata --locked --offline --format-version 1 --filter-platform x86_64-pc-windows-gnu | Out-String) | ConvertFrom-Json
 if ($LASTEXITCODE -ne 0) { throw 'Cannot read locked core dependencies' }
 $crates = @($meta.packages | Where-Object { $_.source })
 $registry = Split-Path -Parent (Split-Path -Parent $crates[0].manifest_path)
@@ -52,10 +52,10 @@ function Build-Clean([string]$Name) {
     $env:CARGO_INCREMENTAL = '0'
     Push-Location $folder
     try {
-        & $Cargo build --release --locked --offline | Out-Host
+        & $Cargo build --release --locked --offline --bin cairn | Out-Host
         if ($LASTEXITCODE -ne 0) { throw "Clean build $Name failed" }
     } finally { Pop-Location }
-    Join-Path $folder 'obj/release/cairn-rust.exe'
+    Join-Path $folder 'obj/release/cairn.exe'
 }
 
 try {

@@ -1,12 +1,17 @@
 param(
     [Parameter(Mandatory)][string]$NetworkTest,
-    [ValidateRange(1, 30)][int]$Repeats = 3
+    [ValidateRange(1, 30)][int]$Repeats = 3,
+    [string]$Evidence
 )
 
 $ErrorActionPreference = 'Stop'
 $NetworkTest = (Resolve-Path -LiteralPath $NetworkTest).Path
 $processName = [IO.Path]::GetFileNameWithoutExtension($NetworkTest)
 $testName = 'five_nodes_sync_mine_relay_and_reorganize_over_authenticated_transport'
+if ($Evidence) {
+    # Reserve a fresh evidence file rather than overwriting another run.
+    New-Item -ItemType File -Path $Evidence | Out-Null
+}
 
 function Get-TestProcesses {
     Get-Process -Name $processName -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $NetworkTest }
@@ -30,8 +35,14 @@ $results = foreach ($iteration in 1..$Repeats) {
         $peakHandles = 0
         $peakThreads = 0
         $peakProcesses = 0
+        $timedOut = $false
         while (!$process.WaitForExit(200)) {
-            if ($timer.Elapsed.TotalSeconds -gt 180) { throw "Network test $iteration exceeded 180 seconds" }
+            if ($timer.Elapsed.TotalSeconds -gt 180) {
+                $timedOut = $true
+                $process.Kill($true)
+                $process.WaitForExit()
+                break
+            }
             $sample = @(Get-TestProcesses)
             $peakProcesses = [math]::Max($peakProcesses,$sample.Count)
             $peakWorking = [math]::Max($peakWorking,($sample | Measure-Object WorkingSet64 -Sum).Sum)
@@ -39,8 +50,7 @@ $results = foreach ($iteration in 1..$Repeats) {
             $peakHandles = [math]::Max($peakHandles,($sample | Measure-Object HandleCount -Sum).Sum)
             $peakThreads = [math]::Max($peakThreads,($sample | ForEach-Object { $_.Threads.Count } | Measure-Object -Sum).Sum)
         }
-        if ($process.ExitCode) { throw ($stdout.Result + $stderr.Result) }
-        [ordered]@{
+        $result = [ordered]@{
             run=$iteration
             seconds=[math]::Round($timer.Elapsed.TotalSeconds,3)
             peakProcessCount=$peakProcesses
@@ -48,8 +58,13 @@ $results = foreach ($iteration in 1..$Repeats) {
             peakAggregatePrivateMiB=[math]::Round($peakPrivate / 1MB,2)
             peakAggregateHandles=$peakHandles
             peakAggregateThreads=$peakThreads
-            passed=$true
+            passed=(!$timedOut -and $process.ExitCode -eq 0)
+            exitCode=$process.ExitCode
+            timedOut=$timedOut
+            diagnostics=if ($timedOut -or $process.ExitCode) { $stdout.Result + $stderr.Result }
         }
+        if ($Evidence) { $result | ConvertTo-Json -Compress | Add-Content -LiteralPath $Evidence }
+        $result
     } finally {
         if (!$process.HasExited) { $process.Kill($true); $process.WaitForExit() }
         $process.Dispose()
@@ -62,3 +77,4 @@ $results = foreach ($iteration in 1..$Repeats) {
     testExecutableSha256=(Get-FileHash -LiteralPath $NetworkTest).Hash.ToLowerInvariant()
     runs=@($results)
 } | ConvertTo-Json -Depth 4
+if ($results | Where-Object { !$_.passed }) { throw 'One or more measured network runs failed. See the per-run diagnostics.' }

@@ -1,5 +1,12 @@
 use cairn::Network;
-use std::{path::PathBuf, sync::atomic::AtomicBool};
+use std::{
+    io::{BufRead, BufReader, Read},
+    path::PathBuf,
+    process::{Command, Stdio},
+    sync::{atomic::AtomicBool, mpsc},
+    thread,
+    time::Duration,
+};
 
 use cairn::{
     crypto,
@@ -38,6 +45,7 @@ impl Drop for Temporary {
         for file in [
             "chain.redb",
             "recovered.redb",
+            "staged-block.bin",
             "wallet.cpw",
             "wallet.cpw.lock",
             "backup.cpw",
@@ -596,4 +604,116 @@ fn recovery_refuses_a_live_archive_and_replays_the_stopped_copy() {
     let recovered = Store::open(network, &destination, clock).unwrap();
     assert_eq!(recovered.tip_id(), tip);
     recovered.verify(clock).unwrap();
+}
+
+#[test]
+fn archive_interrupt_worker() {
+    let Some(root) = std::env::var_os("CAIRN_TEST_ARCHIVE_INTERRUPT") else {
+        return;
+    };
+    let root = PathBuf::from(root);
+    let source = root.join("chain.redb");
+    let block_path = root.join("staged-block.bin");
+    let wait_for_parent = || {
+        println!("CAIRN_ARCHIVE_WRITE_READY");
+        let _ = std::io::stdin().read(&mut [0]);
+    };
+    if block_path.exists() {
+        let block = Block::decode(&std::fs::read(block_path).unwrap()).unwrap();
+        let clock = block.header.time;
+        let mut store = Store::open(Network::Regtest, &source, clock).unwrap();
+        assert!(store.accept(block, clock).unwrap());
+        wait_for_parent();
+        drop(store);
+    } else {
+        let db = redb::Database::open(&source).unwrap();
+        let mut write = db.begin_write().unwrap();
+        write.set_durability(redb::Durability::Immediate).unwrap();
+        let blocks = redb::TableDefinition::<u64, &[u8]>::new("cairn_blocks");
+        let ids = redb::TableDefinition::<cairn::Digest, u64>::new("cairn_block_ids");
+        let raw = write
+            .open_table(blocks)
+            .unwrap()
+            .remove(0)
+            .unwrap()
+            .unwrap()
+            .value()
+            .to_vec();
+        let id = Block::decode(&raw).unwrap().header.id();
+        assert!(write.open_table(ids).unwrap().remove(id).unwrap().is_some());
+        wait_for_parent();
+        write.abort().unwrap();
+    }
+}
+
+#[test]
+fn archive_recovers_only_committed_writes_after_process_exit() {
+    let network = Network::Regtest;
+    let reward = [7; 64];
+    let subsidy = 5_000_000_000;
+    for committed in [false, true] {
+        let temp = Temporary::new();
+        let source = temp.0.join("chain.redb");
+        let destination = temp.0.join("recovered.redb");
+        let mut store = Store::create(network, &source).unwrap();
+        let time = store.chain().tip().time + 10;
+        let mut first = store
+            .chain()
+            .template(&store.tip_id(), time, 1, reward, vec![])
+            .unwrap();
+        mine(&mut first);
+        let first_id = first.header.id();
+        assert!(store.accept(first, time).unwrap());
+        let clock = time + 10;
+        let expected = if committed {
+            let mut second = store
+                .chain()
+                .template(&first_id, clock, 2, reward, vec![])
+                .unwrap();
+            mine(&mut second);
+            std::fs::write(temp.0.join("staged-block.bin"), second.encode()).unwrap();
+            second.header.id()
+        } else {
+            first_id
+        };
+        drop(store);
+
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "archive_interrupt_worker", "--nocapture"])
+            .env("CAIRN_TEST_ARCHIVE_INTERRUPT", &temp.0)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let output = BufReader::new(child.stdout.take().unwrap());
+        let (ready, signal) = mpsc::channel();
+        let reader = thread::spawn(move || {
+            for line in output.lines().map_while(Result::ok) {
+                if line.contains("CAIRN_ARCHIVE_WRITE_READY") {
+                    let _ = ready.send(());
+                }
+            }
+        });
+        let observed = signal.recv_timeout(Duration::from_secs(30));
+        let killed = child.kill();
+        let exit = child.wait().unwrap();
+        reader.join().unwrap();
+        observed.unwrap();
+        killed.unwrap();
+        assert!(!exit.success());
+
+        let bytes = std::fs::read(&source).unwrap();
+        assert_eq!(
+            Store::recover(network, &source, &destination, clock).unwrap(),
+            expected
+        );
+        assert_eq!(std::fs::read(&source).unwrap(), bytes);
+        let recovered = Store::open(network, &destination, clock).unwrap();
+        assert_eq!(recovered.tip_id(), expected);
+        assert_eq!(
+            recovered.chain().balance(&reward).unwrap(),
+            (0, subsidy * if committed { 2 } else { 1 })
+        );
+        recovered.verify(clock).unwrap();
+    }
 }

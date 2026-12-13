@@ -252,6 +252,34 @@ mod c_adapter {
 mod tests {
     use super::*;
 
+    #[cfg(not(target_os = "android"))]
+    #[test]
+    fn c_adapter_rejects_null_and_oversized_buffers() {
+        use super::c_adapter::*;
+        use std::{ffi::CStr, ptr};
+
+        // SAFETY: Rejected null or over-limit inputs must be checked before
+        // dereferencing. The returned response is freed exactly once.
+        unsafe {
+            assert_eq!(cairn_mobile_open(ptr::null(), 1, ptr::null(), 0), 0);
+            assert_eq!(cairn_mobile_open(ptr::null(), 4097, ptr::null(), 0), 0);
+            for (command_length, secret_length) in [(1, 0), (8193, 0), (0, 1025)] {
+                let response = cairn_mobile_request(
+                    0,
+                    ptr::null(),
+                    command_length,
+                    ptr::null(),
+                    secret_length,
+                );
+                assert!(!response.is_null());
+                let value = CStr::from_ptr(response).to_bytes().to_vec();
+                cairn_mobile_free(response);
+                assert_eq!(value, br#"{"error":"invalid-native-request"}"#);
+            }
+            cairn_mobile_free(ptr::null_mut());
+        }
+    }
+
     #[test]
     fn handles_are_bounded_and_close_invalidates_access() {
         let path = std::env::temp_dir().join(format!("cairn-native-{}", random_handle().unwrap()));
