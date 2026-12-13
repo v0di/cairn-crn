@@ -47,3 +47,9 @@ The per-file register is a full inventory and static screen with manual review o
 - iOS runtime and signing checks need macOS and Xcode. System-wide Windows installer execution was outside this pass. The local Windows Sandbox executable was unavailable.
 - The ThreadSanitizer runner expects Linux GNU with the pinned nightly and Rust sources. The local Linux guest is Alpine musl. Deterministic concurrency and process tests ran on Windows. Instrumented races, a controlled packet-loss run, and multi-hour single-node profiling remain separate coverage items.
 - GitHub updates and the Windows installer release asset are deferred at the user's request.
+
+## Git history privacy correction
+
+The earlier privacy scan found one personal email in six Git author headers. The repair substituted a reserved example address in author, committer and tagger fields where the flagged address matched. The resulting 115 commit trees, commit messages and ancestry matched the prior history. The current audit source is recorded at `f0117ecdc921385783052a4fe9731c76d5452bd2`. One release tag moved to its rewritten commit. Its file tree stayed identical.
+
+The private GitHub branch and tag were updated atomically with exact leases. A fresh mirror clone passed a scan of every reachable Git object and contained zero occurrences of the flagged address. This evidence covers the published branches and tags. Pre-existing clones, backups and GitHub cached references can retain the previous objects.
