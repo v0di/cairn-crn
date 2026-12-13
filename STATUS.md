@@ -51,3 +51,7 @@ The follow-up passed 34 optimized core tests and 30 desktop tests. Both Android 
 The Node desktop source now manages multiple local sessions and shows each profile on its own card. Wallet, Node, and Miner use shared encrypted TCP counters. See the [connectivity and transfer record](docs/CONNECTIVITY_AND_TRAFFIC.md) for measurement semantics, testing, and open items.
 
 The connectivity and transfer pass passed 37 core tests, 31 desktop tests, and 32 Android checks across live and preview. That pass shipped Windows apps, Android packages, and node-card screenshots. Address-only first contact is covered by the later [connection update](docs/IP_CONNECTIONS.md).
+
+## Wallet catch-up and pending activity
+
+The 0.9.1 update uses bounded scan batches and live change notifications for the public WalletSync and explicit Trusted Node paths. The [live wallet validation record](docs/LIVE_WALLET_VALIDATION.md) tracks the verification gates for both trust modes and the client packages.

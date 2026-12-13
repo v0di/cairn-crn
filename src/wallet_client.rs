@@ -1264,7 +1264,13 @@ impl Workspace {
             )?);
         }
         let traffic = self.traffic.clone();
-        let (_, _, mut clients) = self.public_context(prefs)?.sync(&traffic)?;
+        let session = self.public_context(prefs)?;
+        let mut clients = if rebroadcast {
+            session.sync(&traffic)?.2
+        } else {
+            session.follow(&traffic, false)?;
+            Vec::new()
+        };
         let state = self
             .public_wallet
             .as_ref()

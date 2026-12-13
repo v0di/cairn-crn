@@ -298,6 +298,7 @@ fn public_wallet_verifies_and_reserves_payments_without_an_authorized_identity()
     assert!(unlocked["connectionIdentity"].is_null());
     let owner = crypto::decode_address(network, unlocked["address"].as_str().unwrap()).unwrap();
     let refresh = json!({"op":"refresh","wallet":true});
+    let follow = json!({"op":"refresh","wallet":true,"follow":true});
     let one = wallet.execute(refresh.clone(), &[]).unwrap();
     assert_eq!(
         one["node"]["walletSync"]["problem"],
@@ -329,7 +330,12 @@ fn public_wallet_verifies_and_reserves_payments_without_an_authorized_identity()
 
     let mut view = wallet.execute(refresh.clone(), &[]).unwrap();
     assert_eq!(view["catchingUp"], true);
-    assert_eq!(view["node"]["walletSync"]["scannedHeight"], 8);
+    assert!(view["view"].is_null());
+    wait_until(|| {
+        view = wallet.execute(follow.clone(), &[]).unwrap();
+        view["node"]["walletSync"]["scannedHeight"] == 8
+    });
+    assert_eq!(view["catchingUp"], true);
     assert!(view["view"].is_null());
     wait_until(|| {
         view = wallet.execute(refresh.clone(), &[]).unwrap();
@@ -364,7 +370,6 @@ fn public_wallet_verifies_and_reserves_payments_without_an_authorized_identity()
         .unwrap();
     let unlocked = receiver.execute(json!({"op":"unlock"}), password).unwrap();
     let destination = unlocked["address"].as_str().unwrap();
-    let follow = json!({"op":"refresh","wallet":true,"follow":true});
     wait_until(|| {
         receiver.execute(follow.clone(), &[]).unwrap()["view"]["balance"]["confirmed"] == "0"
     });

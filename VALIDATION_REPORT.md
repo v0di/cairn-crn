@@ -1,5 +1,7 @@
 # Cairn 0.9.0 validation
 
+For the 0.9.1 wallet update, see the [live wallet validation record](docs/LIVE_WALLET_VALIDATION.md). The measurements below apply to their recorded 0.9.0 and earlier builds.
+
 ## Current engineering audit
 
 See the [local audit follow-up](docs/LOCAL_AUDIT_FOLLOWUP.md) for the latest core, network, archive, client and packaging evidence. The [engineering audit and release report](docs/ENGINEERING_AUDIT_AND_RELEASE_REPORT.md) identifies the previous 0.9.0 artifacts and their tested revision. The [check matrix](docs/AUDIT_CHECK_MATRIX.md) records remaining validation requirements. Earlier evidence below applies to its recorded builds.
