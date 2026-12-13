@@ -191,12 +191,18 @@ impl WalletScan {
         self.prepare_priced(headers, sender, recipient, Some(amount), Price::Fee(fee))
     }
 
-    pub(crate) fn spendable_coins(&self, headers: &HeaderChain) -> RunResult<Vec<AvailableCoin>> {
+    pub(crate) fn spendable_coins_excluding(
+        &self,
+        headers: &HeaderChain,
+        reserved: &BTreeSet<Outpoint>,
+    ) -> RunResult<Vec<AvailableCoin>> {
         let status = self.current(headers)?;
         let mut coins: Vec<_> = self
             .coins
             .iter()
-            .filter(|(_, coin)| coin.maturity <= status.height.saturating_add(1))
+            .filter(|(point, coin)| {
+                coin.maturity <= status.height.saturating_add(1) && !reserved.contains(point)
+            })
             .map(|(point, coin)| AvailableCoin {
                 point: *point,
                 amount: coin.amount,
@@ -215,11 +221,23 @@ impl WalletScan {
         amount: Option<u64>,
         price: Price,
     ) -> RunResult<LocalDraft> {
+        self.prepare_priced_excluding(headers, sender, recipient, amount, price, &BTreeSet::new())
+    }
+
+    pub(crate) fn prepare_priced_excluding(
+        &self,
+        headers: &HeaderChain,
+        sender: Digest,
+        recipient: Digest,
+        amount: Option<u64>,
+        price: Price,
+        reserved: &BTreeSet<Outpoint>,
+    ) -> RunResult<LocalDraft> {
         let status = self.current(headers)?;
         if self.owners.len() != 1 || !self.owners.contains(&sender) {
             return Err("wallet-payment-owner".into());
         }
-        let coins = self.spendable_coins(headers)?;
+        let coins = self.spendable_coins_excluding(headers, reserved)?;
         let (count, amount, fee, change) = quote(&coins, amount, price)?;
         let inputs = coins[..count].iter().map(|coin| coin.point).collect();
         let mut outputs = vec![Output {
@@ -261,10 +279,13 @@ impl WalletScan {
         self.scanned.len().saturating_sub(1) as u32
     }
 
-    pub(crate) fn reserved_by(&self, headers: &HeaderChain, tx: &Transaction) -> RunResult<u64> {
+    pub(crate) fn reserved_by(
+        &self,
+        headers: &HeaderChain,
+        points: &BTreeSet<Outpoint>,
+    ) -> RunResult<u64> {
         let spend_height = self.current(headers)?.height.saturating_add(1);
-        tx.body()
-            .inputs
+        points
             .iter()
             .try_fold(0, |total, point| {
                 transaction::add_amount(
@@ -276,6 +297,33 @@ impl WalletScan {
                 )
             })
             .map_err(Into::into)
+    }
+
+    pub(crate) fn observed_pending(
+        &self,
+        headers: &HeaderChain,
+        tx: &Transaction,
+        owner: Digest,
+    ) -> RunResult<Option<(i64, Vec<Outpoint>)>> {
+        let height = self.current(headers)?.height.saturating_add(1);
+        let incoming = tx
+            .body()
+            .outputs
+            .iter()
+            .filter(|out| out.owner == owner)
+            .try_fold(0, |sum, out| transaction::add_amount(sum, out.amount))?;
+        let mut spent = Vec::new();
+        let mut outgoing = 0;
+        for (index, point) in tx.body().inputs.iter().enumerate() {
+            if let Some(coin) = self.coins.get(point) {
+                if coin.maturity > height || tx.verify_input(index, &owner).is_err() {
+                    return Ok(None);
+                }
+                outgoing = transaction::add_amount(outgoing, coin.amount)?;
+                spent.push(*point);
+            }
+        }
+        Ok((incoming != 0 || outgoing != 0).then_some((incoming as i64 - outgoing as i64, spent)))
     }
 
     pub(crate) fn pending_debit(&self, tx: &Transaction, owner: Digest) -> RunResult<Option<i128>> {
@@ -418,6 +466,13 @@ pub struct LocalDraft {
 }
 
 impl LocalDraft {
+    pub(crate) fn conflicts_with(&self, reserved: &BTreeSet<Outpoint>) -> bool {
+        self.body
+            .inputs
+            .iter()
+            .any(|point| reserved.contains(point))
+    }
+
     pub fn review(&self) -> Review {
         self.review
     }

@@ -224,17 +224,28 @@ impl Transaction {
         let length = message.len();
         message.extend_from_slice(&[0; 4]);
         for (index, (owner, witness)) in owners.iter().zip(&self.witnesses).enumerate() {
-            require(
-                *owner == crypto::owner(self.body.network, &witness.key),
-                "wrong-owner",
-            )?;
             message[length..].copy_from_slice(&(index as u32).to_be_bytes());
-            require(
-                crypto::verify(&witness.key, &message, &witness.signature),
-                "invalid-signature",
-            )?;
+            self.verify_witness(owner, witness, &message)?;
         }
         Ok(())
+    }
+
+    pub(crate) fn verify_input(&self, index: usize, owner: &Digest) -> Result<()> {
+        let witness = self.witnesses.get(index).ok_or("witness-count")?;
+        let mut message = self.body.encode();
+        message.extend_from_slice(&(index as u32).to_be_bytes());
+        self.verify_witness(owner, witness, &message)
+    }
+
+    fn verify_witness(&self, owner: &Digest, witness: &Witness, message: &[u8]) -> Result<()> {
+        require(
+            *owner == crypto::owner(self.body.network, &witness.key),
+            "wrong-owner",
+        )?;
+        require(
+            crypto::verify(&witness.key, message, &witness.signature),
+            "invalid-signature",
+        )
     }
 }
 

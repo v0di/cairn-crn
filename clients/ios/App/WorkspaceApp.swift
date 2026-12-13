@@ -90,6 +90,7 @@ private final class WalletWorkspace: ObservableObject {
     @Published var snapshot = [String: Any]()
     @Published var history = [String: Any]()
     @Published var current: Date?
+    @Published var catchingUp = false
     @Published var error = ""
     @Published var loading = false
     @Published var ready = false
@@ -108,6 +109,10 @@ private final class WalletWorkspace: ObservableObject {
     var exists: Bool { wallet["hasWallet"] as? Bool == true }
     var wallets: [[String: Any]] { wallet["wallets"] as? [[String: Any]] ?? [] }
     var nodes: [[String: Any]] { wallet["nodes"] as? [[String: Any]] ?? [] }
+    var liveWallet: Bool {
+        let mode = node["mode"] as? String ?? ""
+        return mode == "public" || mode == "trusted"
+    }
 
     func select(network: String) async {
         guard networks.contains(network), !loading else { return }
@@ -129,6 +134,7 @@ private final class WalletWorkspace: ObservableObject {
     }
 
     func adopt(_ profile: [String: Any]) {
+        revision &+= 1
         wallet = profile
         ready = true
         deferred = nil
@@ -137,7 +143,7 @@ private final class WalletWorkspace: ObservableObject {
     }
 
     func clearPrivate() {
-        snapshot = [:]; history = [:]; current = nil
+        snapshot = [:]; history = [:]; current = nil; catchingUp = false
     }
 
     func acknowledgePayment(_ id: String) {
@@ -180,18 +186,22 @@ private final class WalletWorkspace: ObservableObject {
         return result?["options"] as? [String: Any]
     }
 
-    func snapshotNow() async {
+    func snapshotNow(follow: Bool = false) async {
         guard opened, !loading, !refreshing, endpoint != nil, let access else { return }
         let stamp = revision
         refreshing = true
         defer { refreshing = false }
         do {
-            var fields: [String: Any] = ["wallet": true]
+            var fields: [String: Any] = ["wallet": true, "follow": follow]
             if let known = snapshot["revision"] as? String { fields["known"] = known }
             let response = try await send(access, op: "refresh", fields: fields, secret: Data())
             guard revision == stamp, opened, !Task.isCancelled else { return }
             guard let status = response["node"] as? [String: Any] else { return }
             node = status
+            catchingUp = response["catchingUp"] as? Bool == true
+            if response["syncing"] as? Bool == true {
+                snapshot["revision"] = nil
+            }
             if response["unchanged"] as? Bool == true { current = .now; return }
             guard var next = response["view"] as? [String: Any] else { return }
             next["revision"] = response["revision"]
@@ -488,9 +498,15 @@ private struct WorkspaceScreen: View {
             }
             if scenePhase == .active {
                 while !Task.isCancelled {
-                    if path.isEmpty && (tab == .home || tab == .activity) { await model.snapshotNow() }
+                    if model.liveWallet || path.isEmpty && (tab == .home || tab == .activity) {
+                        await model.snapshotNow(follow: true)
+                    }
                     if path.last == .send { await refreshPayment() }
-                    try? await Task.sleep(for: .seconds(5))
+                    let sync = model.node["walletSync"] as? [String: Any]
+                    let synchronized = sync?["complete"] as? Bool == true && sync?["liveUpdates"] as? Bool == true
+                    let delay = model.opened && model.catchingUp ? 40 :
+                        (model.opened && synchronized ? 300 : 5000)
+                    try? await Task.sleep(for: .milliseconds(delay))
                 }
             }
         }
@@ -745,7 +761,13 @@ private struct WorkspaceScreen: View {
                         Image(systemName: hidden ? "eye.slash" : "eye").frame(width: 44,height:44)
                     }.buttonStyle(.plain).accessibilityLabel(hidden ? "Show balances" : "Hide balances")
                 }
-                Text(model.current.map { "Updated \($0.formatted(date: .omitted, time: .shortened))" } ?? "Balance unavailable")
+                let sync = model.node["walletSync"] as? [String: Any]
+                let waiting = sync?["complete"] as? Bool == false ||
+                    model.node["state"] as? String == "disconnected"
+                Text(model.current.map {
+                    let prefix = waiting ? "Cached balance" : "Updated"
+                    return "\(prefix) · \($0.formatted(date: .omitted, time: .shortened))"
+                } ?? "Balance unavailable")
                     .font(.footnote).foregroundStyle(colors.quiet)
                 if !balance.isEmpty {
                     Divider()

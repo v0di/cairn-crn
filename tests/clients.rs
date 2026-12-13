@@ -322,12 +322,15 @@ fn public_wallet_verifies_and_reserves_payments_without_an_authorized_identity()
         other.endpoint.to_string()
     );
     first.mine(owner, 1, 64).unwrap();
-    wait_until(|| first.status().is_ok_and(|s| s.height >= 3));
+    wait_until(|| first.status().is_ok_and(|s| s.height >= 10));
     first.stop_mining().unwrap();
     let tip = first.status().unwrap();
     wait_until(|| second.status().is_ok_and(|s| s == tip));
 
-    let mut view = Value::Null;
+    let mut view = wallet.execute(refresh.clone(), &[]).unwrap();
+    assert_eq!(view["catchingUp"], true);
+    assert_eq!(view["node"]["walletSync"]["scannedHeight"], 8);
+    assert!(view["view"].is_null());
     wait_until(|| {
         view = wallet.execute(refresh.clone(), &[]).unwrap();
         view["node"]["walletSync"]["complete"] == true
@@ -350,12 +353,26 @@ fn public_wallet_verifies_and_reserves_payments_without_an_authorized_identity()
                 .sum::<u64>()
         );
     }
-    assert!(view["view"]["balance"]["unconfirmed"].is_null());
-    let destination = crypto::address(network, &[0x57; 64]);
+    assert_eq!(view["view"]["balance"]["unconfirmed"], "0");
+    let mut receiver = Workspace::open(&profile.0.join("receiver"), network.name()).unwrap();
+    receiver.execute(connect(other, "trusted"), &[]).unwrap();
+    receiver
+        .execute(
+            json!({"op":"create-wallet","name":"Receiving wallet"}),
+            password,
+        )
+        .unwrap();
+    let unlocked = receiver.execute(json!({"op":"unlock"}), password).unwrap();
+    let destination = unlocked["address"].as_str().unwrap();
+    let follow = json!({"op":"refresh","wallet":true,"follow":true});
+    wait_until(|| {
+        receiver.execute(follow.clone(), &[]).unwrap()["view"]["balance"]["confirmed"] == "0"
+    });
     let prepare = json!({"op":"prepare","address":destination,"amount":"1.25","fee":"1000"});
     let approval = wallet.execute(prepare.clone(), &[]).unwrap();
     assert_eq!(approval["total"], "125001000");
     let send = json!({"op":"send","approval":approval["approval"]});
+    let pending_started = Instant::now();
     let receipt = wallet.execute(send.clone(), password).unwrap();
     assert_eq!(receipt["state"], "mempool");
     assert!(wallet.execute(send, password).is_err());
@@ -367,8 +384,43 @@ fn public_wallet_verifies_and_reserves_payments_without_an_authorized_identity()
         "-125001000"
     );
 
+    let mut received = Value::Null;
+    wait_until(|| {
+        received = receiver.execute(follow.clone(), &[]).unwrap();
+        received["view"]["balance"]["unconfirmed"] == "125000000"
+    });
+    assert_eq!(received["view"]["balance"]["spendable"], "0");
+    assert_eq!(
+        received["view"]["history"]["entries"][0]["txid"],
+        receipt["txid"]
+    );
+    assert_eq!(
+        received["view"]["history"]["entries"][0]["status"],
+        "pending"
+    );
+    eprintln!(
+        "trusted receiving wallet showed pending after {:?}",
+        pending_started.elapsed()
+    );
+    let unchanged =
+        json!({"op":"refresh","wallet":true,"follow":true,"known":received["revision"]});
+    assert_eq!(receiver.execute(unchanged, &[]).unwrap()["unchanged"], true);
+
     // Wait for relay from the selected endpoint to the mining node.
     wait_until(|| first.local_status().is_ok_and(|status| status.pending == 1));
+    receiver.execute(connect(peer, "public"), &[]).unwrap();
+    assert!(receiver.execute(follow.clone(), &[]).unwrap()["view"].is_null());
+    receiver.execute(connect(other, "public"), &[]).unwrap();
+    let two_node_started = Instant::now();
+    wait_until(|| {
+        received = receiver.execute(follow.clone(), &[]).unwrap();
+        received["view"]["balance"]["unconfirmed"] == "125000000"
+    });
+    assert_eq!(received["view"]["balance"]["spendable"], "0");
+    eprintln!(
+        "two-source receiving wallet caught up and showed pending after {:?}",
+        two_node_started.elapsed()
+    );
     first.mine(owner, 1, 64).unwrap();
     wait_until(|| first.status().is_ok_and(|s| s.height > tip.height));
     first.stop_mining().unwrap();
@@ -379,6 +431,15 @@ fn public_wallet_verifies_and_reserves_payments_without_an_authorized_identity()
         view["node"]["walletSync"]["complete"] == true
     });
     assert_eq!(view["view"]["balance"]["reserved"], "0");
+    wait_until(|| {
+        received = receiver.execute(follow.clone(), &[]).unwrap();
+        received["view"]["balance"]["confirmed"] == "125000000"
+    });
+    assert_eq!(received["view"]["balance"]["unconfirmed"], "0");
+    assert_eq!(
+        received["view"]["history"]["entries"][0]["status"],
+        "confirmed"
+    );
     let payment = wallet
         .execute(json!({"op":"payment-status","txid":receipt["txid"]}), &[])
         .unwrap();

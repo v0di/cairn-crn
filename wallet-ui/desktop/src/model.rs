@@ -373,26 +373,20 @@ impl Backend {
     }
 
     fn watch(&mut self, scope: &WatchScope, known: Option<String>) -> RunResult<Value> {
-        let profile = self.profile()?;
-        let remote = profile["nodes"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .find(|row| row["active"] == true);
-        let current_id = self
-            .selected
-            .as_deref()
-            .or_else(|| remote.and_then(|row| row["id"].as_str()));
-        if profile["network"] != scope.network
-            || profile["walletId"] != scope.wallet
-            || profile["locked"] != false
-            || current_id != Some(scope.node.as_str())
+        let local = self.selected.as_deref();
+        if local.is_some_and(|id| id != scope.node)
+            || self.core()?.network().name() != scope.network
         {
             return Err("wallet-context-changed".into());
         }
-        let mut result = self
-            .core()?
-            .execute(json!({"op":"refresh","wallet":true,"known":known}), &[])?;
+        let expected_node = self.selected.is_none().then_some(scope.node.as_str());
+        let mut result = self.core()?.execute(
+            json!({
+                "op":"refresh","wallet":true,"known":known,"follow":true,
+                "expectedWallet":scope.wallet,"expectedNode":expected_node,
+            }),
+            &[],
+        )?;
         self.enrich_status(&mut result["node"]);
         Ok(result)
     }

@@ -176,7 +176,7 @@ impl HeaderChain {
     pub fn synchronize(&mut self, client: &mut Client, stop: &AtomicBool) -> crate::RunResult<()> {
         let mut cursor = None;
         loop {
-            cursor = self.synchronize_page(client, cursor, stop)?;
+            cursor = self.synchronize_page(client, cursor, stop, usize::MAX)?;
             if cursor.is_none() {
                 return Ok(());
             }
@@ -188,12 +188,13 @@ impl HeaderChain {
         client: &mut Client,
         cursor: Option<Digest>,
         stop: &AtomicBool,
+        limit: usize,
     ) -> crate::RunResult<Option<Digest>> {
         if stop.load(Ordering::Relaxed) {
             return Err("header-sync-cancelled".into());
         }
         let locators = self.locators(cursor)?;
-        let headers = client.headers(&locators)?;
+        let mut headers = client.headers(&locators)?;
         let Some(first) = headers.first() else {
             let remote = client.status()?;
             if self
@@ -212,6 +213,7 @@ impl HeaderChain {
         {
             return Err("headers-page-continuity".into());
         }
+        headers.truncate(limit);
         let last = headers.last().ok_or("headers-empty")?.id();
         if cursor == Some(last) {
             return Err("headers-page-repeated".into());

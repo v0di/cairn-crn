@@ -599,12 +599,13 @@ impl Wallet {
     }
 
     fn watch_wallet_state(&mut self, ctx: &egui::Context) {
+        let public = matches!(self.node["mode"].as_str(), Some("public" | "trusted"));
         let eligible = !self.lock_pending
             && self.busy.is_none()
             && self.profile["locked"] == false
             && self.node["state"] == "connected"
             && !self.phone_details
-            && matches!(self.page, Page::Overview | Page::Activity | Page::Details)
+            && (public || matches!(self.page, Page::Overview | Page::Activity | Page::Details))
             && ctx.input(|input| input.viewport().minimized != Some(true));
         let scope = if eligible {
             self.active_node().map(|node| WatchScope {
@@ -641,7 +642,16 @@ impl Wallet {
                         } else if value["syncing"] == true {
                             self.showing_snapshot = self.balance.is_object();
                         }
-                        self.watch_after = Instant::now() + Duration::from_secs(3);
+                        let delay = if value["catchingUp"] == true {
+                            Duration::from_millis(40)
+                        } else if value["node"]["walletSync"]["complete"] == true
+                            && value["node"]["walletSync"]["liveUpdates"] == true
+                        {
+                            Duration::from_millis(300)
+                        } else {
+                            Duration::from_secs(3)
+                        };
+                        self.watch_after = Instant::now() + delay;
                     }
                     Err(error) => {
                         self.wallet_revision = None;

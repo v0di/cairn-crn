@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.9.1
+
+- Continue verifying wallet history in bounded background batches during catch-up.
+- Reuse authenticated WalletSync connections and wake on node changes to the chain or mempool.
+- Show observed pending transfers separately from confirmed funds. One configured node supplies observations in Trusted node mode. Public mode waits for two distinct node identities to agree.
+- Keep confirmed wallet synchronization compatible with 0.9.0 nodes. Live pending activity requires updated nodes.
+
 ## Production engineering audit
 
 - Coordinate bounded block requests across peer sessions and keep transport alive when an individual block download stalls.

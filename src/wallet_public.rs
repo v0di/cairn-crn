@@ -1,16 +1,20 @@
-use std::{collections::BTreeMap, sync::atomic::AtomicBool};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::atomic::AtomicBool,
+    time::{Duration, Instant},
+};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::{
-    Digest, Network, RunResult,
+    Digest, Network, RunResult, crypto,
     header_chain::HeaderChain,
     light_wallet::{FilterPolicy, LocalDraft, WalletScan},
     node::{Client, Peer, Status},
     service_discovery,
     traffic::Traffic,
-    transaction::Transaction,
+    transaction::{self, Outpoint, Transaction},
     transport::Service,
 };
 
@@ -39,6 +43,13 @@ impl Mode {
     }
 }
 
+struct PendingFeed {
+    revision: Digest,
+    entries: BTreeMap<Digest, (i64, Vec<Outpoint>)>,
+}
+
+type Sessions = Vec<(Peer, Client)>;
+
 pub(super) struct PublicWallet {
     mode: Mode,
     peers: Vec<Peer>,
@@ -49,6 +60,13 @@ pub(super) struct PublicWallet {
     pub(super) draft: Option<LocalDraft>,
     ready: bool,
     issue: Option<&'static str>,
+    sessions: Sessions,
+    discover_after: Option<Instant>,
+    feeds: BTreeMap<Digest, PendingFeed>,
+    reported: BTreeMap<Digest, i64>,
+    pub(super) reserved: BTreeSet<Outpoint>,
+    incoming: Option<u64>,
+    live: bool,
 }
 
 impl PublicWallet {
@@ -68,6 +86,13 @@ impl PublicWallet {
             draft: None,
             ready: false,
             issue: None,
+            sessions: Vec::new(),
+            discover_after: None,
+            feeds: BTreeMap::new(),
+            reported: BTreeMap::new(),
+            reserved: BTreeSet::new(),
+            incoming: None,
+            live: false,
         })
     }
 
@@ -76,27 +101,69 @@ impl PublicWallet {
     }
 
     pub(super) fn sync(&mut self, traffic: &Traffic) -> RunResult<(Peer, Status, Vec<Client>)> {
+        let (peer, status, sessions) = self.sync_round(traffic, false)?;
+        Ok((
+            peer,
+            status,
+            sessions.into_iter().map(|(_, client)| client).collect(),
+        ))
+    }
+
+    pub(super) fn follow(&mut self, traffic: &Traffic, wait: bool) -> RunResult<(Peer, Status)> {
+        let had_session = !self.sessions.is_empty();
+        let result = self.sync_round(traffic, wait);
+        let (peer, status, sessions) = match result {
+            Err(_) if had_session => self.sync_round(traffic, false)?,
+            result => result?,
+        };
+        self.sessions = sessions;
+        Ok((peer, status))
+    }
+
+    fn sync_round(&mut self, traffic: &Traffic, wait: bool) -> RunResult<(Peer, Status, Sessions)> {
+        let wait = wait && self.ready;
         self.ready = false;
         self.issue = None;
         let stop = AtomicBool::new(false);
-        let sessions = service_discovery::connect_metered(
-            self.headers.tip().network,
-            &self.peers,
-            Service::WalletSync,
-            self.mode == Mode::Public,
-            &stop,
-            Some(traffic),
-        )?;
+        let minimum = if self.mode == Mode::Public { 2 } else { 1 };
+        let sessions = if self.sessions.is_empty()
+            || (self.sessions.len() < minimum
+                && self
+                    .discover_after
+                    .is_none_or(|after| Instant::now() >= after))
+        {
+            self.sessions.clear();
+            self.discover_after = Some(Instant::now() + Duration::from_secs(4));
+            service_discovery::connect_metered(
+                self.headers.tip().network,
+                &self.peers,
+                Service::WalletSync,
+                self.mode == Mode::Public,
+                &stop,
+                Some(traffic),
+            )?
+        } else {
+            std::mem::take(&mut self.sessions)
+        };
         let mut usable = Vec::new();
         let mut reachable = None;
         let mut reports = Vec::new();
         let mut completed = false;
-        // Each refresh validates at most one header page per service connection.
+        // Only the primary session waits. Other sources are checked in the same round.
         self.cursors
             .retain(|id, _| sessions.iter().any(|(peer, _)| peer.id == *id));
-        for (peer, mut client) in sessions {
-            let Ok(remote) = client.status() else {
-                continue;
+        for (index, (peer, mut client)) in sessions.into_iter().enumerate() {
+            let known = if wait && index == 0 {
+                self.feeds.get(&peer.id).map(|feed| feed.revision)
+            } else {
+                None
+            };
+            let (remote, revision) = match client.wallet_change(known) {
+                Ok((status, revision)) => (status, Some(revision)),
+                Err(_) => match client.status() {
+                    Ok(status) => (status, None),
+                    Err(_) => continue,
+                },
             };
             reachable.get_or_insert((peer, remote));
             let cursor = self.cursors.get(&peer.id).copied();
@@ -105,7 +172,8 @@ impl PublicWallet {
             {
                 Ok(None)
             } else {
-                self.headers.synchronize_page(&mut client, cursor, &stop)
+                self.headers
+                    .synchronize_page(&mut client, cursor, &stop, 16)
             };
             match page {
                 Ok(Some(last)) => {
@@ -120,7 +188,7 @@ impl PublicWallet {
                     continue;
                 }
             }
-            reports.push((peer, remote));
+            reports.push((peer, remote, revision));
             usable.push(client);
         }
         let winning = self.headers.tip();
@@ -128,19 +196,19 @@ impl PublicWallet {
         let matches_winner = reports
             .iter()
             .copied()
-            .find(|(_, status)| status.height == winning.height && status.tip == winning_id);
+            .find(|(_, status, _)| status.height == winning.height && status.tip == winning_id);
         let (peer, remote) = matches_winner
             .or_else(|| reports.first().copied())
+            .map(|(peer, status, _)| (peer, status))
             .or(reachable)
             .ok_or("wallet-public-unavailable")?;
+        self.live = reports.iter().any(|(_, _, revision)| revision.is_some());
         let policy = match self.mode {
             Mode::Trusted => FilterPolicy::TrustConfiguredNode,
             _ => FilterPolicy::RequireTwoNodes,
         };
-        // An unfinished branch may still overtake the verified tip. Wait for the
-        // next page before using that tip for a newly authorized payment.
         let headers_ready = completed && self.cursors.is_empty();
-        if self.mode == Mode::Public && usable.len() < 2 {
+        if usable.len() < minimum {
             self.issue = Some("wallet-filter-quorum-unavailable");
         } else if headers_ready && matches_winner.is_some() {
             match self
@@ -150,8 +218,112 @@ impl PublicWallet {
                 Ok(()) => self.ready = self.scan.history(&self.headers).is_ok(),
                 Err(_) => self.issue = Some("wallet-filter-scan-unavailable"),
             }
+        } else if headers_ready {
+            self.issue = Some("wallet-verified-tip-unavailable");
         }
-        Ok((peer, remote, usable))
+        if self.ready {
+            self.update_pending(&reports, &mut usable, minimum);
+        }
+        Ok((
+            peer,
+            remote,
+            reports
+                .into_iter()
+                .map(|(peer, _, _)| peer)
+                .zip(usable)
+                .collect(),
+        ))
+    }
+
+    fn update_pending(
+        &mut self,
+        reports: &[(Peer, Status, Option<Digest>)],
+        clients: &mut [Client],
+        minimum: usize,
+    ) {
+        let tip = self.headers.tip().id();
+        let Ok(history) = self.scan.history(&self.headers) else {
+            return;
+        };
+        self.feeds.retain(|id, feed| {
+            reports.iter().any(|(peer, status, rev)| {
+                peer.id == *id && status.tip == tip && *rev == Some(feed.revision)
+            })
+        });
+        let mut confirmed = None;
+        for ((peer, status, revision), client) in reports.iter().zip(clients) {
+            let Some(revision) = *revision else { continue };
+            if status.tip != tip || self.feeds.contains_key(&peer.id) {
+                continue;
+            }
+            if let Ok(transactions) = client.wallet_pending(revision) {
+                let confirmed = confirmed.get_or_insert_with(|| {
+                    history.iter().map(|row| row.id).collect::<BTreeSet<_>>()
+                });
+                let entries = transactions
+                    .into_iter()
+                    .filter(|tx| !confirmed.contains(&tx.id()))
+                    .filter_map(|tx| {
+                        self.scan
+                            .observed_pending(&self.headers, &tx, self.owner)
+                            .ok()
+                            .flatten()
+                            .map(|entry| (tx.id(), entry))
+                    })
+                    .collect();
+                self.feeds
+                    .insert(peer.id, PendingFeed { revision, entries });
+            }
+        }
+        self.reported.clear();
+        self.reserved.clear();
+        self.incoming = (self.feeds.len() >= minimum).then_some(0);
+        if self.incoming.is_none() {
+            return;
+        }
+        let mut votes = BTreeMap::new();
+        for feed in self.feeds.values() {
+            for (id, entry) in &feed.entries {
+                let (count, value) = votes.entry(*id).or_insert((0, entry));
+                if *value == entry {
+                    *count += 1;
+                }
+            }
+        }
+        for (id, (count, (delta, points))) in votes {
+            if count < minimum || points.iter().any(|point| self.reserved.contains(point)) {
+                continue;
+            }
+            self.reported.insert(id, *delta);
+            self.reserved.extend(points.iter().copied());
+            self.incoming = self
+                .incoming
+                .and_then(|sum| transaction::add_amount(sum, (*delta).max(0) as u64).ok());
+        }
+    }
+
+    pub(super) fn reported_pending(&self, id: &Digest) -> bool {
+        self.reported.contains_key(id)
+    }
+
+    pub(super) fn revision(&self, pending: Option<&Transaction>) -> String {
+        let ids = self.reported.keys().copied().flatten().collect::<Vec<_>>();
+        let outbox = pending.map(Transaction::id).unwrap_or([0; 64]);
+        hex::encode(crypto::hash(
+            36,
+            &[
+                &self.headers.tip().id(),
+                &self.owner,
+                &[u8::from(self.mode == Mode::Trusted)],
+                &[u8::from(self.incoming.is_some())],
+                &ids,
+                &outbox,
+            ],
+        ))
+    }
+
+    pub(super) fn catching_up(&self) -> bool {
+        !self.ready && self.issue.is_none()
     }
 
     pub(super) fn ready(&self) -> RunResult<()> {
@@ -163,25 +335,28 @@ impl PublicWallet {
     }
 
     pub(super) fn progress(&self) -> Value {
-        json!({"verifiedHeight":self.headers.tip().height,"scannedHeight":self.scan.scanned_height(),"complete":self.ready,"problem":self.issue})
+        json!({"verifiedHeight":self.headers.tip().height,"scannedHeight":self.scan.scanned_height(),
+            "complete":self.ready,"liveUpdates":self.live,"problem":self.issue})
     }
 
     pub(super) fn view(&self, address: &str, pending: Option<&Transaction>) -> RunResult<Value> {
         self.ready()?;
         let balance = self.scan.balance(&self.headers)?;
         let history = self.history(None, pending)?;
-        let reserved = pending
-            .map(|tx| self.scan.reserved_by(&self.headers, tx))
-            .transpose()?
-            .unwrap_or(0);
+        let mut reserved = self.reserved.clone();
+        if let Some(tx) = pending {
+            reserved.extend(tx.body().inputs.iter().copied());
+        }
+        let reserved = self.scan.reserved_by(&self.headers, &reserved)?;
         let spendable = balance
             .spendable
             .checked_sub(reserved)
             .ok_or("wallet-reservation-range")?;
-        let confirmed = crate::transaction::add_amount(balance.spendable, balance.immature)?;
+        let confirmed = transaction::add_amount(balance.spendable, balance.immature)?;
         Ok(
             json!({"address":address,"height":balance.status.height,"tip":hex::encode(balance.status.tip),"history":history,
-            "balance":{"spendable":spendable.to_string(),"immature":balance.immature.to_string(),"reserved":reserved.to_string(),"unconfirmed":null,"confirmed":confirmed.to_string()}}),
+            "balance":{"spendable":spendable.to_string(),"immature":balance.immature.to_string(),"reserved":reserved.to_string(),
+            "unconfirmed":self.incoming.map(|amount| amount.to_string()),"confirmed":confirmed.to_string()}}),
         )
     }
 
@@ -203,17 +378,27 @@ impl PublicWallet {
         };
         let height = self.headers.tip().height;
         let mut rows = Vec::with_capacity(PAGE);
-        if cursor.is_none()
-            && let Some(tx) = pending
-            && !history.iter().any(|row| row.id == tx.id())
-            && let Some(debit) = self.scan.pending_debit(tx, self.owner)?
-        {
-            rows.push(
-                json!({"txid":hex::encode(tx.id()),"net":(-debit).to_string(),
-                "time":null,"height":0,"confirmations":0,"coinbase":false,"status":"pending"}),
+        if cursor.is_none() {
+            let outbox = pending.filter(|tx| !history.iter().any(|row| row.id == tx.id()));
+            if let Some(tx) = outbox
+                && let Some(debit) = self.scan.pending_debit(tx, self.owner)?
+            {
+                let id = tx.id();
+                let status = if self.reported_pending(&id) {
+                    "pending"
+                } else {
+                    "unknown"
+                };
+                rows.push(pending_row(id, -debit, status));
+            }
+            rows.extend(
+                self.reported
+                    .iter()
+                    .filter(|(id, _)| outbox.is_none_or(|tx| tx.id() != **id))
+                    .map(|(id, delta)| pending_row(*id, i128::from(*delta), "pending")),
             );
         }
-        let count = (PAGE - rows.len()).min(from);
+        let count = PAGE.min(from);
         for row in history[..from].iter().rev().take(count) {
             let confirmations = height - row.height + 1;
             let status = if row.coinbase && confirmations < self.headers.tip().network.maturity() {
@@ -229,7 +414,13 @@ impl PublicWallet {
             format!("{}:{}", row.height, hex::encode(row.id))
         });
         Ok(
-            json!({"entries":rows,"tip":hex::encode(self.headers.tip().id()),"cursor":next,"pendingKnown":false}),
+            json!({"entries":rows,"tip":hex::encode(self.headers.tip().id()),"cursor":next,
+            "pendingSupported":self.incoming.is_some()}),
         )
     }
+}
+
+fn pending_row(id: Digest, delta: i128, status: &str) -> Value {
+    json!({"txid":hex::encode(id),"net":delta.to_string(),"time":null,"height":0,
+        "confirmations":0,"coinbase":false,"status":status})
 }

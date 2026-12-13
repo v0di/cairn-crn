@@ -3,7 +3,7 @@ use std::{
     io,
     net::{IpAddr, Shutdown, SocketAddr, TcpListener, TcpStream},
     sync::{
-        Arc, Mutex, MutexGuard, TryLockError,
+        Arc, Condvar, Mutex, MutexGuard, TryLockError,
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
     thread::{self, JoinHandle},
@@ -78,6 +78,9 @@ const COMPACT_FILTER: u8 = 18;
 const MINING_TEMPLATE: u8 = 19;
 const SERVICE_CATALOG: u8 = 20;
 const ADVERTISE_SERVICE: u8 = 21;
+const WALLET_CHANGE: u8 = 22;
+const WALLET_PENDING: u8 = 23;
+const WALLET_WAIT: Duration = Duration::from_millis(500);
 const HEADER_PAGE: u8 = 64;
 const RECENT_FILTERS: usize = 64;
 const ACTIVITY_PAGE: usize = 32;
@@ -195,6 +198,7 @@ struct State {
     pool: Pool,
     peers: BTreeMap<Digest, PeerRecord>,
     snapshot_epoch: [u8; 32],
+    wallet_changed: Arc<Condvar>,
     generic_template: Option<CachedTemplate>,
 }
 
@@ -368,6 +372,7 @@ impl Node {
                 pool: Pool::default(),
                 peers,
                 snapshot_epoch,
+                wallet_changed: Arc::new(Condvar::new()),
                 generic_template: None,
             }),
         })
@@ -1018,7 +1023,10 @@ impl Node {
             let shared = matches!(command, STATUS | HEADERS);
             let allowed = shared
                 || match service {
-                    Service::WalletSync => matches!(command, COMPACT_FILTER | BLOCK | SUBMIT_TX),
+                    Service::WalletSync => matches!(
+                        command,
+                        COMPACT_FILTER | BLOCK | SUBMIT_TX | WALLET_CHANGE | WALLET_PENDING
+                    ),
                     Service::Mining => matches!(command, MINING_TEMPLATE | SUBMIT_BLOCK),
                     _ => false,
                 };
@@ -1028,6 +1036,26 @@ impl Node {
             if command == COMPACT_FILTER {
                 let mut response = vec![OK];
                 response.extend_from_slice(&self.block_filter(&payload.try_into()?)?);
+                return Ok(response);
+            }
+            if command == WALLET_CHANGE {
+                let known: Option<Digest> = if payload.is_empty() {
+                    None
+                } else {
+                    Some(payload.try_into()?)
+                };
+                let mut state = try_lock(&self.state)?;
+                if known == Some(state.wallet_revision()) {
+                    let changed = Arc::clone(&state.wallet_changed);
+                    (state, _) = changed
+                        .wait_timeout_while(state, WALLET_WAIT, |state| {
+                            known == Some(state.wallet_revision())
+                        })
+                        .map_err(|_| "node-state-lock")?;
+                }
+                let mut response = vec![OK];
+                write_status(&mut response, state.status());
+                response.extend_from_slice(&state.wallet_revision());
                 return Ok(response);
             }
         }
@@ -1203,7 +1231,23 @@ impl State {
     }
 
     fn accept_tx(&mut self, raw: &[u8]) -> Result<Digest> {
-        self.pool.accept(self.store.chain(), raw)
+        let before = self.pool.revision;
+        let result = self.pool.accept(self.store.chain(), raw);
+        if self.pool.revision != before {
+            self.wallet_changed.notify_all();
+        }
+        result
+    }
+
+    fn wallet_revision(&self) -> Digest {
+        crypto::hash(
+            35,
+            &[
+                &self.snapshot_epoch,
+                &self.store.tip_id(),
+                &self.pool.revision.to_be_bytes(),
+            ],
+        )
     }
 
     fn record_peers(&mut self, peers: Vec<PeerRecord>, time: u64) -> Result<()> {
@@ -1247,6 +1291,7 @@ impl State {
         let old_tip = self.store.tip_id();
         let chosen = self.store.accept_proven(block, now()?, proof)?;
         if chosen {
+            self.wallet_changed.notify_all();
             self.pool.reconcile(self.store.chain())?;
             let mut budget = POOL_BYTES;
             for id in self.store.chain().detached_blocks(old_tip)? {
@@ -1309,6 +1354,31 @@ impl State {
                     .block_bytes(&payload.try_into()?)?
                     .ok_or("block-unavailable")?,
             ),
+            WALLET_PENDING if service == Service::WalletSync => {
+                use std::ops::Bound::{Excluded, Unbounded};
+                let mut input = Reader(payload);
+                let revision: Digest = input.fixed()?;
+                let cursor = match input.0.len() {
+                    0 => Unbounded,
+                    64 => Excluded(input.fixed::<64>()?),
+                    _ => return Err("wallet-pending-cursor".into()),
+                };
+                if revision != self.wallet_revision() {
+                    return Err("wallet-pending-changed".into());
+                }
+                out.extend_from_slice(&[0; 2]);
+                let mut count = 0u16;
+                for (_, pending) in self.pool.entries.range((cursor, Unbounded)) {
+                    let raw = &pending.raw;
+                    if out.len() + 4 + raw.len() > crate::transport::MAX_FRAME {
+                        break;
+                    }
+                    out.extend_from_slice(&(raw.len() as u32).to_be_bytes());
+                    out.extend_from_slice(raw);
+                    count += 1;
+                }
+                out[1..3].copy_from_slice(&count.to_be_bytes());
+            }
             MINING_TEMPLATE if service == Service::Mining && payload.is_empty() => {
                 out.extend_from_slice(self.generic_template()?);
             }
@@ -1800,6 +1870,56 @@ impl Client {
         let bytes = self.checked(COMPACT_FILTER, id)?;
         Filter::decode(&bytes)?;
         Ok(bytes)
+    }
+
+    pub(crate) fn wallet_change(&mut self, known: Option<Digest>) -> Result<(Status, Digest)> {
+        let raw = self.checked(WALLET_CHANGE, known.as_ref().map_or(&[], |id| &id[..]))?;
+        let mut input = Reader(&raw);
+        let status = read_status(&mut input)?;
+        let revision = input.fixed()?;
+        input.end()?;
+        Ok((status, revision))
+    }
+
+    pub(crate) fn wallet_pending(&mut self, revision: Digest) -> Result<Vec<Transaction>> {
+        let mut result = Vec::new();
+        let mut cursor: Option<Digest> = None;
+        let mut bytes = 0usize;
+        // A greedy page packs at least half a frame across every pair of nonempty pages.
+        for _ in 0..12 {
+            let mut request = revision.to_vec();
+            if let Some(id) = cursor {
+                request.extend_from_slice(&id);
+            }
+            let raw = self.checked(WALLET_PENDING, &request)?;
+            let mut input = Reader(&raw);
+            let count = usize::from(u16::from_be_bytes(input.fixed()?));
+            if count > POOL_COUNT - result.len() {
+                return Err("wallet-pending-count".into());
+            }
+            for _ in 0..count {
+                let size = u32::from_be_bytes(input.fixed()?) as usize;
+                if size > POOL_BYTES - bytes {
+                    return Err("wallet-pending-size".into());
+                }
+                bytes += size;
+                let tx = Transaction::decode(input.take(size)?)?;
+                let id = tx.id();
+                if tx.body().network != self.network
+                    || tx.body().inputs.is_empty()
+                    || cursor.is_some_and(|last| id <= last)
+                {
+                    return Err("wallet-pending-transaction".into());
+                }
+                cursor = Some(id);
+                result.push(tx);
+            }
+            input.end()?;
+            if count == 0 {
+                return Ok(result);
+            }
+        }
+        Err("wallet-pending-pages".into())
     }
 
     pub fn public_block(&mut self, id: &Digest) -> Result<Block> {

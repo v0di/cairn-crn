@@ -890,7 +890,10 @@ impl Workspace {
     fn refresh_public(&mut self, prefs: &Preferences, request: &Value) -> RunResult<Value> {
         let endpoint = self.peer(prefs)?.endpoint.to_string();
         let traffic = self.traffic.clone();
-        let (peer, status, _) = match self.public_context(prefs)?.sync(&traffic) {
+        let (peer, status) = match self
+            .public_context(prefs)?
+            .follow(&traffic, request["follow"] == true)
+        {
             Ok(status) => status,
             Err(error) => {
                 return Ok(json!({"node":{"state":"disconnected","endpoint":endpoint,
@@ -905,7 +908,7 @@ impl Workspace {
         node["walletSync"] = public.progress();
         node["mode"] = json!(self.mode(prefs));
         if public.ready().is_err() {
-            return Ok(json!({"node":node,"syncing":true}));
+            return Ok(json!({"node":node,"syncing":true,"catchingUp":public.catching_up()}));
         }
         let wallet = self.selected.as_ref().ok_or("wallet-locked")?;
         let mut pending = self.pending(prefs)?;
@@ -926,11 +929,7 @@ impl Workspace {
                 pending = None;
             }
         }
-        let revision = if let Some(tx) = &pending {
-            reference(&[public.headers.tip().id(), tx.id()].concat())
-        } else {
-            hex::encode(public.headers.tip().id())
-        };
+        let revision = public.revision(pending.as_ref());
         let unchanged = request["known"].as_str() == Some(&revision);
         let view = if unchanged {
             None
@@ -941,6 +940,21 @@ impl Workspace {
     }
 
     fn refresh(&mut self, prefs: &Preferences, request: &Value) -> RunResult<Value> {
+        if let Some(expected) = request["expectedWallet"].as_str()
+            && !self
+                .selected
+                .as_ref()
+                .is_some_and(|wallet| wallet.id == expected)
+        {
+            return Err("wallet-context-changed".into());
+        }
+        if let Some(expected) = request["expectedNode"].as_str()
+            && !self
+                .peer(prefs)
+                .is_ok_and(|peer| hex::encode(peer.id) == expected)
+        {
+            return Err("wallet-context-changed".into());
+        }
         if self.mode(prefs).enabled() && self.selected.is_some() && request["wallet"] == true {
             return self.refresh_public(prefs, request);
         }
@@ -1010,7 +1024,9 @@ impl Workspace {
             if self.pending(prefs)?.is_some() {
                 return Err("check-previous-payment".into());
             }
-            state.scan.spendable_coins(&state.headers)?
+            state
+                .scan
+                .spendable_coins_excluding(&state.headers, &state.reserved)?
         } else if valid.is_some() {
             self.client(prefs)?.coins(&owner)?.1
         } else {
@@ -1069,10 +1085,14 @@ impl Workspace {
                 .as_mut()
                 .ok_or("wallet-scan-incomplete")?;
             state.ready()?;
-            let draft =
-                state
-                    .scan
-                    .prepare_priced(&state.headers, sender, recipient, amount, price)?;
+            let draft = state.scan.prepare_priced_excluding(
+                &state.headers,
+                sender,
+                recipient,
+                amount,
+                price,
+                &state.reserved,
+            )?;
             let details = draft.review();
             state.draft = Some(draft);
             details
@@ -1119,6 +1139,9 @@ impl Workspace {
                 .ok_or("wallet-scan-incomplete")?;
             public.ready()?;
             let draft = public.draft.take().ok_or("payment-review-required")?;
+            if draft.conflicts_with(&public.reserved) {
+                return Err("wallet-payment-context-changed".into());
+            }
             let state = self.selected.as_ref().ok_or("wallet-locked")?;
             let tx = state
                 .wallet
@@ -1267,7 +1290,12 @@ impl Workspace {
                 &pending.ok_or("payment-unavailable")?,
             ));
         }
-        Ok(json!({"txid":hex::encode(id),"state":"unknown","height":null,"confirmations":0}))
+        let status = if state.reported_pending(&id) {
+            "mempool"
+        } else {
+            "unknown"
+        };
+        Ok(json!({"txid":hex::encode(id),"state":status,"height":null,"confirmations":0}))
     }
 
     fn cancel_review(&mut self) {

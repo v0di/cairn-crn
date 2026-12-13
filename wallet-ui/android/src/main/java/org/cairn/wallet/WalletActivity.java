@@ -162,9 +162,11 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
             cycle.postDelayed(this,active?7000:20000);
         }
     };
+    private final Runnable walletFollow=()->requestStatus(false);
 
     @Override protected void onStop(){
         super.onStop();foreground=false;cycle.removeCallbacks(refreshTimer);cycle.removeCallbacks(walletScanTimer);
+        cycle.removeCallbacks(walletFollow);
         cycle.removeCallbacks(activitySearchJob);cycle.removeCallbacks(feePreviewJob);
         clearFeedback();closeDialog();stopCamera();
         if(screen==LOCKED){screen=unlockBackground;render();}
@@ -362,10 +364,12 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
             return;
         }
         long scope=version;
-        boolean includeWallet=walletOpen()&&(screen==HOME||screen==ACTIVITY);
+        String mode=node.optString("mode",profile.optString("mode"));
+        boolean publicWallet=mode.equals("trusted")||mode.equals("public");
+        boolean includeWallet=walletOpen()&&(publicWallet||screen==HOME||screen==ACTIVITY);
         nextStatus=android.os.SystemClock.elapsedRealtime()+4000;
         requestingRefresh=true;
-        JSONObject request=command("refresh","wallet",includeWallet,
+        JSONObject request=command("refresh","wallet",includeWallet,"follow",includeWallet&&!reconnect,
             "known",includeWallet&&!reconnect&&walletRevision!=null?walletRevision:JSONObject.NULL);
         worker.execute(()->{
             try{
@@ -394,6 +398,13 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
                     }else if(includeWallet){
                         walletRevision=null;
                         if(reply.optBoolean("syncing")&&view.has("balance"))showingSnapshot=true;
+                    }
+                    cycle.removeCallbacks(walletFollow);
+                    if(includeWallet&&walletOpen()&&state.equals("connected")){
+                        var sync=status.optJSONObject("walletSync");
+                        if(reply.optBoolean("catchingUp"))cycle.postDelayed(walletFollow,40);
+                        else if(sync!=null&&sync.optBoolean("complete")&&sync.optBoolean("liveUpdates"))
+                            cycle.postDelayed(walletFollow,300);
                     }
                     refreshVisibleStatus(data!=null);
                 });

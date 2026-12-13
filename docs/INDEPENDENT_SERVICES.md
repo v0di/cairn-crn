@@ -73,6 +73,12 @@ The existing channel authenticates roles 3 and 4 in the same network-bound trans
 | 18, compact filter | Yes | | 64-byte block ID |
 | 19, generic template | | Yes | Empty |
 | 20, service catalog | Yes | Yes | Empty |
+| 22, wallet change | Yes | No | Empty or the last 64-byte change revision |
+| 23, pending snapshot page | Yes | No | 64-byte change revision and optional 64-byte transaction ID cursor |
+
+Starting with 0.9.1, wallet clients schedule the next bounded scan as soon as the previous catch-up batch returns. An unlocked wallet can stay current while other foreground screens are open. Android and iOS stop work when backgrounded and follow again on resume, subject to the wallet lock. A connected node can wake a waiting WalletSync session when its tip or mempool changes. If it only supports 0.9.0 requests, confirmed scanning is still available through status and compact filters. See [Cairn connection protocol](../CONNECTION.md#local-operation-and-discovery) for snapshot limits and trust rules.
+
+Incoming pending funds are shown separately from spendable funds. An observed outgoing transaction reserves any verified wallet inputs. Transfers recorded in the local signed outbox retain their reservations when the outcome is uncertain. A pending observation can be reversed by eviction, restart or a chain reorganization. Confirmation requires the normal verified block scan.
 
 Headers are returned after the first locator on the active branch, up to 64 records. The response body is a one-byte count followed by canonical 218-byte headers. Header clients independently validate network, parent, heights, difficulty, work, median time and future-time policy. A reported height does not affect chain selection.
 
