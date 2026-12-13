@@ -2,7 +2,7 @@
 
 ## Current engineering audit
 
-See the [engineering audit and release report](docs/ENGINEERING_AUDIT_AND_RELEASE_REPORT.md) for the current 0.9.0 build and platform results, and the [check matrix](docs/AUDIT_CHECK_MATRIX.md) for the remaining validation requirements. Earlier evidence below applies to its recorded builds.
+See the [local audit follow-up](docs/LOCAL_AUDIT_FOLLOWUP.md) for the latest core, network, archive, client and packaging evidence. The [engineering audit and release report](docs/ENGINEERING_AUDIT_AND_RELEASE_REPORT.md) identifies the previous 0.9.0 artifacts and their tested revision. The [check matrix](docs/AUDIT_CHECK_MATRIX.md) records remaining validation requirements. Earlier evidence below applies to its recorded builds.
 
 The [operator application validation](docs/OPERATOR_INSPECTORS_VALIDATION.md) records the current Node and Miner changes, Desktop distribution, verification evidence, and remaining scope.
 

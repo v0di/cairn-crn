@@ -1,5 +1,9 @@
 # Build Cairn
 
+## Current verification entry points
+
+Use the commands in this guide with the current `cairn` and standalone Node, Wallet, and Miner binaries. Older records still refer to pre-cutover profile and gateway commands. `test-37m-reset.ps1`, `test-address-listener.ps1`, `test-peer-churn.ps1`, `test-peer-stability.ps1`, `test-profile-migration.ps1`, and `measure-sync.ps1` are historical fixtures for those earlier binaries. For the current protocol, use the chain, network and transport test targets, `verify-networks.ps1`, and `repeat-network.ps1`.
+
 Install Rust with rustup. The repository pins Rust 1.100.0. Cargo uses the committed lockfiles.
 
 Use `RUST_TEST_THREADS=1` for the core suite so separate tests do not compete for the process-wide key derivation budget. Set it with `$env:RUST_TEST_THREADS = '1'` in PowerShell.

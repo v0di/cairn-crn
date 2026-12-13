@@ -32,15 +32,7 @@ if (!$proof.auditedAt -or $null -eq $proof.advisories -or $proof.advisoryDatabas
     $proof.target -cne $target -or $proof.lockSha256 -cne $lockHash) {
     throw 'A Linux advisory inventory matching the current lockfile is required'
 }
-$applicable = @($proof.advisories | Where-Object {
-    # The release flags below force the serial backend. RustSec lists that
-    # backend as unaffected for this exact dependency and advisory.
-    $_.id -cne 'RUSTSEC-2026-0620' -or $_.name -cne 'curve25519-dalek' -or $_.version -cne '4.1.3'
-})
-if ($applicable.Count) { throw 'The Linux inventory contains an applicable or unresolved advisory' }
-if ($proof.advisories.Count) {
-    Write-Host 'RUSTSEC-2026-0620 remains recorded. The Linux release explicitly selects the unaffected serial backend.'
-}
+if ($proof.advisories.Count) { throw 'The Linux inventory contains an unresolved advisory' }
 $metadata = (& $Cargo metadata --manifest-path (Join-Path $root 'Cargo.toml') --locked --offline --format-version 1 --filter-platform $target | Out-String)
 if ($LASTEXITCODE -ne 0) { throw 'Cannot resolve the Linux dependency graph' }
 $graph = ConvertFrom-Json -InputObject $metadata
@@ -68,7 +60,7 @@ function New-LinuxExecutable([string]$Folder) {
         Copy-Item -LiteralPath (Join-Path $sourceSnapshot $item) -Destination $checkout -Recurse
     }
     $flags = @('-C','strip=symbols','-C','target-feature=+crt-static','-C','link-self-contained=yes',
-               '-C','linker-flavor=ld.lld','-C',("linker=$lld"),'--cfg=curve25519_dalek_backend="serial"')
+               '-C','linker-flavor=ld.lld','-C',("linker=$lld"))
     foreach ($path in @($checkout) + $registryRoots) {
         $mapped = if ($path -ceq $checkout) { '/cairn' } else { '/registry' }
         foreach ($form in @($path,$path.Replace('\','/')) | Sort-Object -Unique) {
@@ -81,10 +73,10 @@ function New-LinuxExecutable([string]$Folder) {
     $env:SOURCE_DATE_EPOCH = '1794614400'
     Push-Location $checkout
     try {
-        & $Cargo build --release --locked --offline --target $target --bin cairn-rust | Out-Host
+        & $Cargo build --release --locked --offline --target $target --bin cairn | Out-Host
         if ($LASTEXITCODE -ne 0) { throw "Linux build $Folder failed" }
     } finally { Pop-Location }
-    Join-Path $env:CARGO_TARGET_DIR "$target/release/cairn-rust"
+    Join-Path $env:CARGO_TARGET_DIR "$target/release/cairn"
 }
 
 try {
@@ -107,11 +99,23 @@ if ($LASTEXITCODE -ne 0 -or $elf -notmatch 'ELF64' -or $elf -notmatch '(?i)x86-6
 $stage = Join-Path $scratch 'stage'
 $licenses = Join-Path $stage 'third-party'
 New-Item -ItemType Directory -Path $licenses -Force | Out-Null
-Copy-Item -LiteralPath $first,(Join-Path $root 'LICENSE'),(Join-Path $root 'LINUX.md') -Destination $stage
-$demo = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'demo-linux.sh')).Replace([string][char]13,'')
-[IO.File]::WriteAllText((Join-Path $stage 'demo.sh'),$demo)
+$bin = New-Item -ItemType Directory -Path (Join-Path $stage 'Linux')
+Copy-Item -LiteralPath $first -Destination $bin.FullName
+Copy-Item -LiteralPath (Join-Path $root 'LICENSE'),(Join-Path $root 'LINUX.md') -Destination $stage
+$demo = @'
+#!/bin/sh
+set -eu
+cd -- "$(dirname -- "$0")"
+work=$(mktemp -d)
+trap 'rm -f -- "$work/chain.redb" "$work/recovered.redb"; rmdir "$work"' EXIT
+./Linux/cairn --network regtest init "$work/chain.redb"
+./Linux/cairn --network regtest recover-db "$work/chain.redb" "$work/recovered.redb"
+test "$(./Linux/cairn --network regtest verify "$work/chain.redb")" = \
+    "$(./Linux/cairn --network regtest verify "$work/recovered.redb")"
+'@
+[IO.File]::WriteAllText((Join-Path $stage 'demo.sh'),$demo.Replace([string][char]13,'') + "`n")
 $installer = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'install-linux.sh')).Replace([string][char]13,'')
-[IO.File]::WriteAllText((Join-Path $stage 'install.sh'),$installer)
+[IO.File]::WriteAllText((Join-Path $stage 'install-linux.sh'),$installer)
 Copy-Item -LiteralPath $inventoryPath -Destination (Join-Path $stage 'CORE-SBOM.json')
 foreach ($dependency in $selected) {
     $notices = Join-Path $licenses ($dependency.name + '-' + $dependency.version)
@@ -143,9 +147,9 @@ try {
         try {
             foreach ($file in Get-ChildItem -LiteralPath $stage -Recurse -File | Sort-Object FullName) {
                 $name = [IO.Path]::GetRelativePath($stage,$file.FullName).Replace('\','/')
-                $entry = [System.Formats.Tar.UstarTarEntry]::new([System.Formats.Tar.TarEntryType]::RegularFile,"Cairn-Rust-0.3-linux-x64/$name")
+                $entry = [System.Formats.Tar.UstarTarEntry]::new([System.Formats.Tar.TarEntryType]::RegularFile,"Cairn-Linux-x64/$name")
                 $entry.ModificationTime = [DateTimeOffset]::FromUnixTimeSeconds(1794614400)
-                $entry.Mode = if ($name -cin @('cairn-rust','demo.sh','install.sh')) { [IO.UnixFileMode]493 } else { [IO.UnixFileMode]420 }
+                $entry.Mode = if ($name -cin @('Linux/cairn','demo.sh','install-linux.sh')) { [IO.UnixFileMode]493 } else { [IO.UnixFileMode]420 }
                 $payload = [IO.File]::OpenRead($file.FullName)
                 try { $entry.DataStream = $payload; $tar.WriteEntry($entry) } finally { $payload.Dispose() }
             }

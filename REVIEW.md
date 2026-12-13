@@ -1,6 +1,6 @@
 # Rust source review
 
-This review records the inspected code paths, findings and scope for the Rust implementation.
+This review preserves the findings and inspected code paths for earlier revisions. See the [local audit follow-up](docs/LOCAL_AUDIT_FOLLOWUP.md) for the current checks.
 
 ## Exact issuance change review
 
@@ -32,7 +32,7 @@ The core locks audited by OSV cover the Rust crypto and storage crates. Three de
 
 The node, miner and wallet CLI use `forbid(unsafe_code)`. First-party unsafe code in the mobile C adapter is limited to reading caller-supplied slices and reclaiming allocated output. The allocator and pointers must follow the bridge contract. Native dependency boundaries include ring C and assembly, filesystem locking, OS randomness, console input, windowing/OpenGL, camera frameworks and accessibility. The lock inventories and distribution notices record dependency versions.
 
-The Android Maven inventory recorded 49 OSV matches outside the application runtime, including Netty, Commons Compress and Bouncy Castle in the Android Gradle Plugin's build graph. The runtime and instrumentation scopes had zero matches. These build tools still execute on the host and remain a supply-chain concern. Use pinned dependency verification and an isolated build environment, and reassess the build graph before production signing. [Android build dependency evidence](evidence/m26-android-maven.json)
+The historical Android Maven inventory recorded 49 OSV matches outside the application runtime, including Netty, Commons Compress and Bouncy Castle in the Android Gradle Plugin's build graph. The runtime and instrumentation scopes had zero matches. These build tools still execute on the host and remain a supply-chain concern. Use pinned dependency verification and an isolated build environment, and reassess the build graph before production signing. [Historical Android build dependency evidence](evidence/m35-android-maven.json)
 
 The paired phone relies on the selected node for chain truth and availability. A valid invitation grants any holder one pairing before expiry. Revocation and restart invalidate bearer credentials, and a new pairing can be required after an interrupted credential write. Wallet keys stay separate and can be restored from an encrypted backup. Multiple installations using the same key cannot share reservation state. Physical-device behavior, sanitizer coverage and full-volume storage failures remain verification gaps.
 

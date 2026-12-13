@@ -6,6 +6,7 @@
 - Keep the cap and target pace. The deliberately incompatible cutover uses fresh chain identities and spending rules. Consensus labels and hash domains are fixed protocol bytes and changing them creates a different chain.
 - Use RustCrypto and Ring for published primitives. TLS 1.3 requires the standardized hybrid key exchange, and both endpoints prove their independent signing identity inside TLS. The temporary certificate alone grants no access.
 - Use a single network socket with service-specific admission. Bootstrap peers supply connection information and blocks. Every node computes its own chainwork and independently validates history.
+- Give block submissions up to 30 seconds for the response to begin, including validation and durable commit. Keep the eight-second transfer deadline and wire-byte budget once that response starts. A timeout leaves acceptance uncertain, so a reconnect must check the block's status before a retry.
 - Keep the atomic write boundary across archive, UTXOs, owner lookup, header and work index, active history, and undo. Reopen verifies database integrity and the committed head; full verification replays into a fresh archive.
 - Keep user-facing executable and package names simple. Separate wallet and node roots and keep compatibility decisions explicit.
 - Preserve the Android and iOS native shells and share wallet logic in Rust. Run desktop I/O on a dedicated worker that joins on shutdown. The legacy desktop entry point depended on the previous node and storage API.

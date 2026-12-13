@@ -20,9 +20,6 @@ $independent = if ($IndependentBinDirectory) { (Resolve-Path -LiteralPath $Indep
 if ($independent -and $TestExecutables) {
     throw 'The independent launch smoke and legacy archive suites use separate payloads.'
 }
-if ($TestStorageFaults -and !$independent) {
-    throw 'The storage fault suite requires the standalone node binary.'
-}
 $working = Join-Path $root ('var/vm-' + [Guid]::NewGuid().ToString('N').Substring(0,8))
 New-Item -ItemType Directory -Force -Path $working | Out-Null
 $expanded = Join-Path $working 'with-tests.initramfs'
@@ -84,6 +81,9 @@ fi
 ./demo.sh
 if [ -f /cairn-disk-full.sh ]; then
     sh /cairn-disk-full.sh "$PWD/Linux/cairn"
+fi
+if [ -f /cairn-storage-faults.sh ]; then
+    sh /cairn-storage-faults.sh "$PWD/Linux/cairn" recover-db
 fi
 export CAIRN_TEST_BIN="$PWD/Linux/cairn"
 for test in /cairn-test-*; do

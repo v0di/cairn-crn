@@ -2,7 +2,11 @@
 
 ## Current engineering audit
 
-The worktree audit starts at `3df7a35` with 36 existing changes. Local binary build revision `922951d2486b113e2e4f2d2d6c62af3a162e8dc1` passed 50 core tests, 34 desktop tests, four Rust bridge tests and 32 Android JVM tests. The follow-up core suite passed all 51 checks. The [current engineering audit](docs/ENGINEERING_AUDIT_AND_RELEASE_REPORT.md) records the archive recovery fix, current network verification tooling, expanded privacy checks, and the three `serde_json` lockfile updates. Windows, Linux and Android test artifacts and the iOS source ZIP are staged with checksums. Distribution signatures, mobile runtime evidence and publication are separate gates. See the [65-check matrix](docs/AUDIT_CHECK_MATRIX.md) for the current outcomes.
+The [local audit follow-up](docs/LOCAL_AUDIT_FOLLOWUP.md) records 55 passing core tests, five bridge tests, 34 desktop tests and a render fixture, 32 Android tests, Windows and Linux umbrella CLI rebuilds, and eight repeated network workloads. It covers the block-reply timing fix, interrupted-process recovery and Linux archive faults on the rebuilt package. The earlier installer and standalone packages correspond to the original binary build revision below. Per-file screening, completed checks, open scope and external requirements are tracked in the [audit matrix](docs/AUDIT_CHECK_MATRIX.md).
+
+The verified Android development app, 0.9.0 build 42, was installed and launched on the connected phone after the user authorized replacing the previous regular installation. The previous APK used a different signing certificate. The private GitHub update and Windows installer release asset remain deferred.
+
+The worktree audit starts at `3df7a35` with 36 existing changes. Earlier local binary build revision `922951d2486b113e2e4f2d2d6c62af3a162e8dc1` passed 50 core tests, 34 desktop tests, four Rust bridge tests and 32 Android JVM tests. A subsequent core run passed 51 checks. The [engineering audit](docs/ENGINEERING_AUDIT_AND_RELEASE_REPORT.md) records the earlier archive recovery fix, network verification tooling, expanded privacy checks and the three `serde_json` lockfile updates. The earlier Windows, Linux and Android test artifacts and iOS source ZIP are staged with checksums. See the [65-check matrix](docs/AUDIT_CHECK_MATRIX.md) for current outcomes and outstanding gates.
 
 ## Earlier validation
 
