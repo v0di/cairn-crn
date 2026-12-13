@@ -6,6 +6,7 @@
 - Reuse authenticated WalletSync connections and wake on node changes to the chain or mempool.
 - Show observed pending transfers separately from confirmed funds. One configured node supplies observations in Trusted node mode. Public mode waits for two distinct node identities to agree.
 - Keep confirmed wallet synchronization compatible with 0.9.0 nodes. Live pending activity requires updated nodes.
+- Choose which Windows apps and command-line tools to install, and which shortcuts to create. Interactive Setup can install the latest stable GitHub release automatically after verifying its download.
 
 ## Production engineering audit
 

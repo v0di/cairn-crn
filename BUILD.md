@@ -37,16 +37,37 @@ The check verifies all three genesis archives and their expected work, rejects f
 
 Build the seven Windows x64 executables from one source revision. Place the
 core CLI commands and three desktop programs in one verified binary directory.
-Use the NSIS 3.13 command-line compiler. The builder verifies executable
-architecture, scans the payload for private data and machine paths, and records
-both payload and installer checksums. [NSIS MakeNSIS documentation](https://nsis.sourceforge.io/Docs/Chapter3.html)
+Use the NSIS 3.13 command-line compiler and the Windows .NET Framework compiler.
+The builder tests the update helper, verifies executable architecture, scans the
+payload for private data and machine paths, and records both payload and installer
+checksums. [NSIS MakeNSIS documentation](https://nsis.sourceforge.io/Docs/Chapter3.html)
 
 ```powershell
 $Revision = git rev-parse HEAD
-pwsh ./tools/package-windows-installer.ps1 -MakeNsis $MakeNsis -BinDirectory $WindowsBinaries -SourceRevision $Revision -Destination ./dist/windows-setup-candidate
+pwsh ./tools/package-windows-installer.ps1 -MakeNsis $MakeNsis -BinDirectory $WindowsBinaries -SourceRevision $Revision -Destination ./dist/windows-setup
 ```
 
-The candidate is unsigned. Use approved platform signing and verify the exact signed executable before publishing a distribution. The installer uses a per-user, versioned program folder so previous installations and wallet profiles can be kept. In an isolated Windows test environment, `/NOINTEGRATION` skips Windows shortcuts and registration. [NSIS command-line options](https://nsis.sourceforge.io/Which_command_line_parameters_can_be_used_to_configure_installers)
+Setup offers separate Wallet, Node, Miner, and command-line tool choices. Start menu
+and desktop shortcuts are independent options for the chosen desktop apps. Setup
+installs into a per-user, versioned program folder by default. An explicitly chosen
+new folder is passed to the newer installer during an update. Previously installed
+app versions and wallet or node data stay in their own locations.
+
+Interactive Setup checks the latest stable GitHub release by default. If a newer
+version has the expected Windows attachment, Setup checks its size and GitHub’s
+SHA-256 digest over HTTPS before launching it with the selected components and
+shortcuts. Clear the update choice for offline setup. If GitHub cannot be reached
+or the repository needs sign-in, Setup reports that it could not check and
+continues with its included version. A detected update that fails verification or
+installation stops with an error. Automatic delivery trusts GitHub’s account,
+HTTPS certificate validation and release asset digest. The installer is unsigned.
+[GitHub release metadata](https://docs.github.com/en/rest/releases/releases#get-the-latest-release)
+
+Silent setup skips the network check. For controlled tests, use `/NOINTEGRATION`
+to skip shortcuts and Windows registration. `/COMPONENTS=` takes a mask with
+Wallet 1, Node 2, Miner 4 and CLI 8. Run `tools/test-windows-installer.ps1` with
+the exact installer and a disposable new directory to verify selective installation
+and removal. [NSIS command-line options](https://nsis.sourceforge.io/Which_command_line_parameters_can_be_used_to_configure_installers)
 
 ## Android
 

@@ -46,6 +46,16 @@ foreach ($name in $products) {
 foreach ($name in 'LICENSE','README.md') {
     Copy-Item -LiteralPath (Join-Path $repo $name) -Destination (Join-Path $payload $name)
 }
+$managedCompiler = Join-Path $env:SystemRoot 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
+if (!(Test-Path -LiteralPath $managedCompiler -PathType Leaf)) {
+    throw 'The Windows .NET Framework compiler is required for the setup updater'
+}
+$updater = Join-Path $payload 'CairnSetupUpdate.exe'
+$managedArgs = @('/nologo','/target:exe','/platform:x64','/optimize+','/warnaserror+',
+    "/out:$updater",'/reference:System.Web.Extensions.dll',(Join-Path $PSScriptRoot 'windows-setup-update.cs'))
+& $managedCompiler @managedArgs
+if ($LASTEXITCODE -or !(Test-Path -LiteralPath $updater -PathType Leaf)) { throw 'Setup updater compilation failed' }
+& (Join-Path $PSScriptRoot 'test-windows-setup-update.ps1') -Executable $updater
 $manifestPath = Join-Path $payload 'SHA256SUMS'
 Get-ChildItem -LiteralPath $payload -File | Sort-Object Name | ForEach-Object {
     "$((Get-FileHash -LiteralPath $_.FullName).Hash.ToLowerInvariant())  $($_.Name)"
@@ -72,4 +82,4 @@ Copy-Item -LiteralPath $manifestPath -Destination (Join-Path $output 'PAYLOAD-SH
 } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $output 'installer.json')
 & (Join-Path $PSScriptRoot 'privacy.ps1') -Path $output | Out-Host
 [IO.Directory]::Move($output, $target)
-"Installer candidate: $name"
+"Windows installer: $name"
