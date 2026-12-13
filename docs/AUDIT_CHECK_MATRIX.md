@@ -64,8 +64,8 @@ The Windows host ran Rust 1.100.0. Chain, wallet and peer fixtures used disposab
 | RELEASE-02 | PARTIAL | Windows setup candidate compiled and hash verified; exact Windows GUI and CLI smoke; Linux CLI extraction and user-level installation passed in QEMU | Isolated Windows setup install, upgrade and uninstall |
 | RELEASE-03 | PARTIAL | Linux CLI, Android APK/AAB and iOS source ZIP staged | Approved platform signing and mobile runtime |
 | RELEASE-04 | PARTIAL | SHA-256 manifests, provenance and isolated payload scans; Linux and Windows Cargo inventories and notices | Complete platform licence/SBOM and signed release manifest |
-| RELEASE-05 | BLOCKED | Private Git origin `main`, default HEAD and tagged release commit verified over Git | Hosted actions, metadata and release assets. User deferred the GitHub work |
-| RELEASE-06 | BLOCKED | Windows installer candidate and other assets staged separately | User deferred publication and the Windows installer release asset |
+| RELEASE-05 | PARTIAL | Private GitHub branch and tag updates verified in a fresh clone, with no occurrence of the flagged author email | Hosted Actions and release-page checks in a signed-in session |
+| RELEASE-06 | BLOCKED | Rebuilt Windows setup, Windows CLI recovery smoke, archive packages and checksums staged | Authenticated private GitHub release session for uploading assets |
 | RELEASE-07 | PARTIAL | Corrected network verification command and Windows build instructions | Remaining historical script inventory, GitHub release copy and links |
 | FINAL-01 | PARTIAL | 55 core tests, five bridge tests, 34 desktop tests plus render fixture, 32 Android tests and lint, three strict Rust lint checks, and CLI package verification passed in the follow-up | Remaining platform/runtime and specialized concurrency evidence |
 | FINAL-02 | PARTIAL | Clean Windows/Linux build, patched five-node integration, exact CLI genesis and recovery tests | Exact installer, full app flows and mobile runtime |
