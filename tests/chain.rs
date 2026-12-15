@@ -69,8 +69,19 @@ fn wallet_file_round_trip_has_no_overwrite_path() {
     );
     assert!(!backup.exists());
     wallet_file::copy_verified(Network::Regtest, &active, &backup, password).unwrap();
-    assert!(wallet_file::create(&active, &key, password).is_err());
-    assert!(wallet_file::copy_verified(Network::Regtest, &active, &backup, password).is_err());
+    assert_eq!(
+        wallet_file::create(&active, &key, password)
+            .unwrap_err()
+            .kind(),
+        std::io::ErrorKind::AlreadyExists
+    );
+    assert_eq!(
+        wallet_file::copy_verified(Network::Regtest, &active, &backup, password)
+            .unwrap_err()
+            .kind(),
+        std::io::ErrorKind::AlreadyExists
+    );
+    assert_eq!(std::fs::read_dir(&temp.0).unwrap().count(), 2);
     assert!(wallet_file::load(Network::Testnet, &active, password).is_err());
     assert_eq!(
         std::fs::read(&active).unwrap(),

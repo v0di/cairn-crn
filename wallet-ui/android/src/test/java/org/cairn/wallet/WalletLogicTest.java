@@ -4,6 +4,15 @@ import static org.junit.Assert.assertEquals;
 import org.junit.Test;
 
 public final class WalletLogicTest {
+    @Test public void walletCreationErrorsGiveStorageRecoverySteps() {
+        assertEquals("There’s no space to save the wallet. Free up some storage and try again.",
+                WalletActivity.message("wallet-storage-full"));
+        assertEquals("Cairn couldn’t save the wallet. Try the default wallet folder in Settings.",
+                WalletActivity.message("wallet-save-failed"));
+        assertEquals("Cairn kept the existing file. Tap Continue to try saving again.",
+                WalletActivity.message("wallet-save-conflict"));
+    }
+
     @Test public void repeatedConnectionFailuresHaveBoundedBackoff(){
         assertEquals(7000,WalletActivity.retryDelayMillis(0));
         assertEquals(14000,WalletActivity.retryDelayMillis(1));

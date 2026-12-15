@@ -16,7 +16,8 @@ final class RustBridge implements AutoCloseable {
     synchronized JSONObject request(JSONObject command, byte[] secret) throws Exception {
         byte[] request = command.toString().getBytes(StandardCharsets.UTF_8);
         try {
-            if (session == 0 || request.length > 8192 || secret.length > 1024) throw new IllegalArgumentException("workspace-command");
+            if (secret.length > 1024) throw new IllegalArgumentException("wallet-password-size");
+            if (session == 0 || request.length > 8192) throw new IllegalArgumentException("workspace-command");
             String response = nativeRequest(session, request, secret);
             if (response == null) throw new IllegalStateException("workspace-response");
             JSONObject object = new JSONObject(response);

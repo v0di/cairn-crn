@@ -31,3 +31,6 @@ sha2 = { version = "=0.10.9", default-features = false }
 sha3 = { version = "=0.10.9", default-features = false }
 slh-dsa = { version = "=0.2.0", default-features = false, features = ["zeroize"] }
 zeroize = "=1.8.2"
+
+[target.'cfg(target_os = "android")'.dependencies]
+rustix = { version = "=1.1.6", default-features = false, features = ["fs", "std"] }

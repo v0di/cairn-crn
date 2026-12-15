@@ -168,7 +168,9 @@ pub(crate) struct Temp(pub(crate) PathBuf);
 
 impl Drop for Temp {
     fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
+        if !self.0.as_os_str().is_empty() {
+            let _ = fs::remove_file(&self.0);
+        }
     }
 }
 
@@ -176,7 +178,21 @@ pub(crate) fn publish(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let parent = parent_dir(path)?;
     require_directory(parent)?;
     let temp = write_temporary(parent, bytes)?;
+
+    // Android blocks hard links in app storage. A no-replace rename publishes
+    // the same fully synced file without overwriting an existing destination.
+    #[cfg(target_os = "android")]
+    let temp = {
+        use rustix::fs::{CWD, RenameFlags, renameat_with};
+
+        let mut temp = temp;
+        renameat_with(CWD, &temp.0, CWD, path, RenameFlags::NOREPLACE)?;
+        temp.0.clear();
+        temp
+    };
+    #[cfg(not(target_os = "android"))]
     fs::hard_link(&temp.0, path)?;
+
     drop(temp);
     sync_directory(parent)
 }

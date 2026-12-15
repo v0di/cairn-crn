@@ -583,7 +583,14 @@ impl Workspace {
         }
         let id = format!("{}.wallet", random_id()?);
         let bytes = recovery.seal(password)?;
-        wallet_file::publish(&self.path(&prefs, &id)?, &bytes)?;
+        wallet_file::publish(&self.path(&prefs, &id)?, &bytes).map_err(|error| {
+            match error.kind() {
+                std::io::ErrorKind::AlreadyExists => "wallet-save-conflict",
+                std::io::ErrorKind::PermissionDenied => "wallet-directory-unwritable",
+                std::io::ErrorKind::StorageFull => "wallet-storage-full",
+                _ => "wallet-save-failed",
+            }
+        })?;
         self.edit(&prefs, |next| {
             next.wallet = Some(id.clone());
             next.names.insert(
