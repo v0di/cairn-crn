@@ -333,6 +333,19 @@ fn public_wallet_verifies_and_reserves_payments_without_an_authorized_identity()
     );
     assert!(one["view"].is_null());
 
+    first.mine(owner, 1, 64).unwrap();
+    wait_until(|| first.status().is_ok_and(|s| s.height >= 20));
+    first.stop_mining().unwrap();
+    let tip = first.status().unwrap();
+    let one = wallet.execute(refresh.clone(), &[]).unwrap();
+    assert_eq!(one["node"]["walletSync"]["verifiedHeight"], 16);
+    assert_eq!(one["node"]["walletSync"]["scannedHeight"], 0);
+    assert_eq!(
+        one["node"]["walletSync"]["problem"],
+        "wallet-filter-quorum-unavailable"
+    );
+    assert!(one["view"].is_null());
+
     let mut second = RunningNode::start_with_services(
         launch("second", vec![peer]),
         b"isolated second operator",
@@ -349,20 +362,12 @@ fn public_wallet_verifies_and_reserves_payments_without_an_authorized_identity()
         wallet.execute(json!({"op":"workspace"}), &[]).unwrap()["endpoint"],
         other.endpoint.to_string()
     );
-    first.mine(owner, 1, 64).unwrap();
-    wait_until(|| first.status().is_ok_and(|s| s.height >= 20));
-    first.stop_mining().unwrap();
-    let tip = first.status().unwrap();
     wait_until(|| second.status().is_ok_and(|s| s == tip));
 
     let mut view = wallet.execute(refresh.clone(), &[]).unwrap();
     assert_eq!(view["catchingUp"], true);
-    assert!(view["view"].is_null());
-    wait_until(|| {
-        view = wallet.execute(follow.clone(), &[]).unwrap();
-        view["node"]["walletSync"]["scannedHeight"] == 8
-    });
-    assert_eq!(view["catchingUp"], true);
+    assert_eq!(view["node"]["walletSync"]["scannedHeight"], 8);
+    assert_eq!(view["node"]["walletSync"]["complete"], false);
     assert!(view["view"].is_null());
     wait_until(|| {
         view = wallet.execute(refresh.clone(), &[]).unwrap();
@@ -397,6 +402,11 @@ fn public_wallet_verifies_and_reserves_payments_without_an_authorized_identity()
         .unwrap();
     let unlocked = receiver.execute(json!({"op":"unlock"}), password).unwrap();
     let destination = unlocked["address"].as_str().unwrap();
+    let partial = receiver.execute(follow.clone(), &[]).unwrap();
+    assert_eq!(partial["node"]["walletSync"]["verifiedHeight"], 16);
+    assert_eq!(partial["node"]["walletSync"]["scannedHeight"], 8);
+    assert_eq!(partial["node"]["walletSync"]["complete"], false);
+    assert!(partial["view"].is_null());
     wait_until(|| {
         receiver.execute(follow.clone(), &[]).unwrap()["view"]["balance"]["confirmed"] == "0"
     });
@@ -516,6 +526,7 @@ fn public_wallet_verifies_and_reserves_payments_without_an_authorized_identity()
     assert!(reopened.execute(json!({"op":"unlock"}), password).unwrap()["cachedView"].is_object());
     let cold = reopened.execute(refresh, &[]).unwrap();
     assert_eq!(cold["node"]["walletSync"]["verifiedHeight"], 16);
+    assert_eq!(cold["node"]["walletSync"]["scannedHeight"], 8);
     assert!(cold["view"].is_null());
     first.stop().unwrap();
 }

@@ -224,17 +224,22 @@ impl PublicWallet {
         };
         let headers_ready = completed && self.cursors.is_empty();
         if usable.len() < minimum {
+            self.scan.rewind(&self.headers);
             self.issue = Some("wallet-filter-quorum-unavailable");
-        } else if headers_ready && matches_winner.is_some() {
+        } else if headers_ready && matches_winner.is_none() {
+            self.scan.rewind(&self.headers);
+            self.issue = Some("wallet-verified-tip-unavailable");
+        } else {
+            // The active verified prefix is safe to scan while later headers are pending.
+            // Balances and payment operations still wait for the checked, fully scanned tip.
             match self
                 .scan
                 .scan_batch(&self.headers, &mut usable, policy, &stop, 8)
             {
-                Ok(()) => self.ready = self.scan.history(&self.headers).is_ok(),
-                Err(_) => self.issue = Some("wallet-filter-scan-unavailable"),
+                Ok(()) => self.ready = headers_ready && self.scan.history(&self.headers).is_ok(),
+                Err(_) if headers_ready => self.issue = Some("wallet-filter-scan-unavailable"),
+                Err(_) => (), // A source can still be catching up to the verified branch.
             }
-        } else if headers_ready {
-            self.issue = Some("wallet-verified-tip-unavailable");
         }
         if self.ready {
             self.update_pending(&reports, &mut usable, minimum);

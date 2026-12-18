@@ -727,6 +727,91 @@ mod tests {
     }
 
     #[test]
+    fn node_cards_fit_two_across_or_stack_without_losing_telemetry() {
+        let ctx = egui::Context::default();
+        style::fonts(&ctx);
+        for appearance in [egui::ThemePreference::Light, egui::ThemePreference::Dark] {
+            ctx.set_theme(appearance);
+            for width in [450., 980.] {
+                let mut app = fixture::example(Screen::Overview, appearance);
+                app.select(1);
+                app.nodes.0[0].config.directory =
+                    PathBuf::from("A long node profile name that must leave room for both actions");
+                let snapshot = Arc::make_mut(&mut app.nodes.0[0].snapshot);
+                let current = snapshot.connection.as_ref().unwrap();
+                snapshot.connection = Some(Arc::new(Connection {
+                    listener: current.listener,
+                    peer: Peer {
+                        endpoint: "[2001:db8:1234:5678:9abc:def0:1234:5678]:49371"
+                            .parse()
+                            .unwrap(),
+                        ..current.peer
+                    },
+                    started: current.started,
+                    bootstrap_count: current.bootstrap_count,
+                }));
+                let output = cairn_wallet_desktop::headless_frame(
+                    &ctx,
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(width, 690.),
+                        )),
+                        ..Default::default()
+                    },
+                    |ui| view::show(&mut app, ui),
+                );
+                let cards: Vec<_> = output
+                    .shapes
+                    .iter()
+                    .filter_map(|shape| match &shape.shape {
+                        egui::Shape::Rect(card)
+                            if card.corner_radius
+                                == egui::CornerRadius::same(style::CARD_RADIUS) =>
+                        {
+                            Some(card.rect)
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                let (first, second) = (cards[0], cards[1]);
+                assert!(first.right() <= width - 21. && second.right() <= width - 21.);
+                assert!(
+                    first.height() <= 124. && second.height() <= 104.,
+                    "cards too tall at {width}: {first:?}, {second:?}"
+                );
+                if width > 900. {
+                    assert!(
+                        (first.top() - second.top()).abs() <= 1.
+                            && second.left() >= first.right() + 6.
+                    );
+                } else {
+                    assert!(
+                        (first.left() - second.left()).abs() <= 1.
+                            && second.top() >= first.bottom() + 6.
+                    );
+                }
+                let labels: Vec<_> = output
+                    .shapes
+                    .iter()
+                    .filter_map(|shape| match &shape.shape {
+                        egui::Shape::Text(label) => Some(label.galley.job.text.as_str()),
+                        _ => None,
+                    })
+                    .collect();
+                let rate = format!("{}/s", cairn::traffic::format_bytes(184_200));
+                assert!(labels.contains(&rate.as_str()));
+                assert!(labels.contains(&"Advertised"));
+                assert!(
+                    labels
+                        .iter()
+                        .any(|label| label.contains("Height 184") && label.contains("Pending 7"))
+                );
+            }
+        }
+    }
+
+    #[test]
     fn setup_defaults_to_a_loopback_listener_with_public_roles_off() {
         let app = NodeApp {
             directory: "regtest".into(),

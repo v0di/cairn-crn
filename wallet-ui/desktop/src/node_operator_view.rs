@@ -397,86 +397,70 @@ fn overview(app: &mut NodeApp, ui: &mut Ui, theme: Theme) {
 }
 
 fn card_metrics(ui: &mut Ui, theme: Theme, snapshot: &Snapshot) {
-    let status = snapshot.status.as_deref();
+    let counts = snapshot.status.as_ref().map_or_else(
+        || "Height —  ·  Peers —  ·  Pending —".into(),
+        |status| {
+            format!(
+                "Height {}  ·  Peers {}  ·  Pending {}",
+                status.status.height, status.peer_sessions, status.pending
+            )
+        },
+    );
     let traffic = snapshot.traffic.aggregate;
-    let rate = |value| format!("{}/s", cairn::traffic::format_bytes(value));
-    let metrics = [
-        (
-            "Validated height",
-            status.map(|status| status.status.height.to_string()),
-            None,
-        ),
-        (
-            "Peer sessions",
-            status.map(|status| status.peer_sessions.to_string()),
-            None,
-        ),
-        (
-            "Pending tx",
-            status.map(|status| status.pending.to_string()),
-            None,
-        ),
-        (
-            "Download",
-            traffic.per_second.map(|value| rate(value.downloaded)),
-            Some((Icon::Download, traffic.total.downloaded)),
-        ),
-        (
-            "Upload",
-            traffic.per_second.map(|value| rate(value.uploaded)),
-            Some((Icon::Upload, traffic.total.uploaded)),
-        ),
-    ];
-    let width = ui.available_width();
-    let per_row = if width >= 600. {
-        5
-    } else if width >= 415. {
-        3
-    } else {
-        2
-    };
-    for group in metrics.chunks(per_row) {
-        ui.columns(per_row, |columns| {
-            for (column, (label, value, transfer)) in columns.iter_mut().zip(group) {
-                let caption = column.horizontal(|ui| {
-                    if let Some((glyph, _)) = transfer {
-                        let (slot, _) =
-                            ui.allocate_exact_size(vec2(14., 14.), egui::Sense::hover());
-                        style::icon(ui.painter(), slot.center(), 13., *glyph, theme.teal);
-                    }
-                    ui.label(RichText::new(*label).size(12.).color(theme.quiet));
-                });
-                let number = column.label(style::figure(
-                    value.as_deref().unwrap_or("—"),
-                    16.,
-                    theme.ink,
-                ));
-                if let Some((_, total)) = transfer {
-                    let text = format!(
-                        "{} this session · encrypted node transport",
-                        cairn::traffic::format_bytes(*total)
-                    );
-                    caption.response.on_hover_text(&text);
-                    number.on_hover_text(text);
-                }
+    ui.horizontal_wrapped(|ui| {
+        ui.add(egui::Label::new(RichText::new(counts).size(12.).color(theme.ink)).extend())
+            .on_hover_text("Validated block height, peer sessions, and pending transactions");
+        ui.horizontal(|ui| {
+            for (label, glyph, rate, total) in [
+                (
+                    "Download",
+                    Icon::Download,
+                    traffic.per_second.map(|value| value.downloaded),
+                    traffic.total.downloaded,
+                ),
+                (
+                    "Upload",
+                    Icon::Upload,
+                    traffic.per_second.map(|value| value.uploaded),
+                    traffic.total.uploaded,
+                ),
+            ] {
+                let value = rate.map_or_else(
+                    || "—".into(),
+                    |rate| format!("{}/s", cairn::traffic::format_bytes(rate)),
+                );
+                let description = format!(
+                    "{label} {value} · {} this session",
+                    cairn::traffic::format_bytes(total)
+                );
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 3.;
+                    let (slot, _) = ui.allocate_exact_size(vec2(13., 13.), egui::Sense::hover());
+                    style::icon(ui.painter(), slot.center(), 12., glyph, theme.teal);
+                    let response =
+                        ui.add(egui::Label::new(style::figure(value, 12., theme.ink)).extend());
+                    response.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::Role::Label, true, &description)
+                    });
+                })
+                .response
+                .on_hover_text(description);
             }
         });
-    }
+    });
 }
 
 fn card_endpoint(ui: &mut Ui, theme: Theme, label: &str, endpoint: std::net::SocketAddr) {
-    ui.horizontal(|ui| {
-        ui.label(RichText::new(label).size(12.).color(theme.quiet));
-        let address = endpoint.to_string();
-        ui.add(egui::Label::new(RichText::new(&address).monospace().size(12.)).truncate())
-            .on_hover_text(address);
-    });
+    let address = endpoint.to_string();
+    ui.label(RichText::new(label).size(12.).color(theme.quiet));
+    ui.add(egui::Label::new(RichText::new(&address).monospace().size(12.)).truncate())
+        .on_hover_text(format!("{label} {address}"));
 }
 
 fn node_cards(app: &mut NodeApp, ui: &mut Ui, theme: Theme) {
     style::control_row(ui, |ui| {
-        ui.label(style::heading("Local nodes", 21., theme.ink));
-        if style::action(ui, theme, "Add node", Some(Icon::Plus), true, vec2(0., 34.)).clicked() {
+        ui.label(style::heading("Local nodes", 19., theme.ink));
+        if style::action(ui, theme, "Add node", Some(Icon::Plus), true, vec2(0., 32.)).clicked() {
             app.screen = Screen::Setup;
         }
     });
@@ -485,7 +469,7 @@ fn node_cards(app: &mut NodeApp, ui: &mut Ui, theme: Theme) {
     }
     let mut select = None;
     let mut restart = None;
-    for (index, node) in app.nodes.0.iter().enumerate() {
+    let mut draw = |ui: &mut Ui, index, node: &super::NodeSession| {
         let selected = app.selected == Some(index);
         let fill = if selected {
             theme.selected
@@ -500,94 +484,121 @@ fn node_cards(app: &mut NodeApp, ui: &mut Ui, theme: Theme) {
             Phase::Stopping => ("Stopping", theme.amber),
         };
         ui.push_id(index, |ui| {
-            style::panel(ui, theme, fill, 10, |ui| {
-                let folder = &node.config.directory;
-                let name = folder
-                    .file_name()
-                    .map_or_else(|| folder.to_string_lossy(), |name| name.to_string_lossy());
-                ui.add(
-                    egui::Label::new(style::heading(name.into_owned(), 16., theme.ink)).truncate(),
-                )
-                .on_hover_text(folder.to_string_lossy());
-                style::control_row(ui, |ui| {
-                    ui.label(network_name(node.config.network));
-                    style::signal(ui, theme, state, hue, 13.);
-                    if node.snapshot.status_stale(std::time::Instant::now()) {
-                        ui.label(RichText::new("Last known chain status").color(theme.amber));
-                    }
-                });
-                let connection = node.snapshot.connection.as_deref();
-                let listener =
-                    connection.map_or(node.config.bind, |connection| connection.listener);
-                card_endpoint(
-                    ui,
-                    theme,
-                    if connection.is_some() {
-                        "Listening on"
-                    } else {
-                        "Configured listen"
-                    },
-                    listener,
-                );
-                let advertised = connection
-                    .map(|value| value.peer.endpoint)
-                    .or(node.config.advertise);
-                if let Some(address) = advertised.filter(|address| *address != listener) {
-                    card_endpoint(ui, theme, "Advertised as", address);
-                }
-                card_metrics(ui, theme, &node.snapshot);
-                if let Some(error) = &node.snapshot.save_error {
-                    style::signal(ui, theme, error.as_ref(), theme.amber, 13.);
-                }
-                if let Some(error) = &node.error {
-                    style::signal(ui, theme, error, theme.red, 13.);
-                }
-                style::control_row(ui, |ui| {
+            style::panel(ui, theme, fill, 8, |ui| {
+                ui.spacing_mut().item_spacing = vec2(7., 4.);
+                // Horizontal layouts otherwise reserve a full control-height row for text.
+                ui.spacing_mut().interact_size.y = 15.;
+                ui.horizontal(|ui| {
+                    let folder = &node.config.directory;
+                    let name = folder
+                        .file_name()
+                        .map_or_else(|| folder.to_string_lossy(), |name| name.to_string_lossy());
+                    let action_size = vec2(84., 32.);
+                    let title_width = (ui.available_width()
+                        - 2. * (action_size.x + ui.spacing().item_spacing.x))
+                        .max(0.);
+                    ui.allocate_ui_with_layout(
+                        vec2(title_width, action_size.y),
+                        egui::Layout::left_to_right(egui::Align::Center),
+                        |ui| {
+                            ui.set_width(title_width);
+                            ui.add(
+                                egui::Label::new(style::heading(name.into_owned(), 15., theme.ink))
+                                    .truncate(),
+                            )
+                            .on_hover_text(folder.to_string_lossy());
+                        },
+                    );
                     if style::action(
                         ui,
                         theme,
-                        if selected { "Selected" } else { "View details" },
+                        if selected { "Selected" } else { "Details" },
                         None,
                         selected,
-                        vec2(0., 32.),
+                        action_size,
                     )
                     .clicked()
                     {
                         select = Some(index);
                     }
-                    match phase {
-                        Phase::Stopped
-                            if style::action(
-                                ui,
-                                theme,
-                                "Set up restart",
-                                None,
-                                false,
-                                vec2(0., 32.),
-                            )
-                            .clicked() =>
-                        {
-                            restart = Some(index)
+                    let lifecycle = ui.add_enabled_ui(phase != Phase::Stopping, |ui| {
+                        style::action(
+                            ui,
+                            theme,
+                            if phase == Phase::Stopped {
+                                "Restart…"
+                            } else {
+                                "Stop"
+                            },
+                            None,
+                            false,
+                            action_size,
+                        )
+                    });
+                    if lifecycle.inner.clicked() {
+                        if phase == Phase::Stopped {
+                            restart = Some(index);
+                        } else {
+                            node.stop();
                         }
-                        Phase::Running | Phase::Starting
-                            if style::action(
-                                ui,
-                                theme,
-                                "Stop node",
-                                None,
-                                false,
-                                vec2(0., 32.),
-                            )
-                            .clicked() =>
-                        {
-                            node.stop()
-                        }
-                        _ => {}
                     }
                 });
+
+                let connection = node.snapshot.connection.as_deref();
+                let listener =
+                    connection.map_or(node.config.bind, |connection| connection.listener);
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(network_name(node.config.network))
+                            .size(12.)
+                            .color(theme.quiet),
+                    );
+                    style::signal(ui, theme, state, hue, 12.);
+                    if node.snapshot.status_stale(std::time::Instant::now()) {
+                        ui.label(RichText::new("Last known").size(12.).color(theme.amber));
+                    }
+                    card_endpoint(
+                        ui,
+                        theme,
+                        if connection.is_some() {
+                            "Listen"
+                        } else {
+                            "Bind"
+                        },
+                        listener,
+                    );
+                });
+                let advertised = connection
+                    .map(|value| value.peer.endpoint)
+                    .or(node.config.advertise);
+                if let Some(address) = advertised.filter(|address| *address != listener) {
+                    ui.horizontal(|ui| card_endpoint(ui, theme, "Advertised", address));
+                }
+                card_metrics(ui, theme, &node.snapshot);
+                if let Some(error) = &node.snapshot.save_error {
+                    style::signal(ui, theme, error.as_ref(), theme.amber, 12.);
+                }
+                if let Some(error) = &node.error {
+                    style::signal(ui, theme, error, theme.red, 12.);
+                }
             });
         });
+    };
+
+    if ui.available_width() >= 800. {
+        for (row, nodes) in app.nodes.0.chunks(2).enumerate() {
+            ui.columns(2, |columns| {
+                for (column, (offset, node)) in columns.iter_mut().zip(nodes.iter().enumerate()) {
+                    draw(column, row * 2 + offset, node);
+                }
+            });
+        }
+    } else {
+        for (index, node) in app.nodes.0.iter().enumerate() {
+            draw(ui, index, node);
+        }
     }
+
     if let Some(index) = select {
         app.select(index);
     }

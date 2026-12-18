@@ -357,7 +357,7 @@ impl WalletScan {
         })
     }
 
-    fn rewind(&mut self, headers: &HeaderChain) {
+    pub(crate) fn rewind(&mut self, headers: &HeaderChain) {
         while let Some((index, id)) = self.scanned.iter().enumerate().next_back() {
             if index == 0
                 || headers
