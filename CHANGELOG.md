@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.9.3
+
+- Show node details and live traffic in compact cards, with two columns when the window has room.
+- Begin scanning blocks from verified headers while later headers are still being checked. The live wallet view and payment preparation wait for the winning tip to be fully verified and scanned.
+
 ## 0.9.2
 
 - See each Node profile's listen and advertised endpoints, validated height, peer sessions, pending transactions, and directional network rates on its card.
