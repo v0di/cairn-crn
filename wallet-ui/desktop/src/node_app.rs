@@ -662,7 +662,7 @@ mod tests {
             assert_eq!(app.nodes.0[1].phase(), Phase::Running);
             app.nodes.0[1].stop();
             poll_until(&mut app, |nodes| nodes[1].phase() == Phase::Stopped);
-            let reopened = NodeApp::open(catalog);
+            let mut reopened = NodeApp::open(catalog.clone());
             assert_eq!(reopened.nodes.0.len(), 2);
             assert!(
                 reopened
@@ -671,13 +671,34 @@ mod tests {
                     .iter()
                     .all(|node| node.phase() == Phase::Stopped)
             );
-            assert_eq!(
-                reopened.nodes.0[0].config.directory,
-                dir.join("first").canonicalize()?
+            let first = dir.join("first").canonicalize()?;
+            let second = dir.join("second").canonicalize()?;
+            assert!(reopened.nodes.0.iter().any(|node| {
+                node.config.directory == first && node.config.network == Network::Regtest
+            }));
+            let second_index = reopened
+                .nodes
+                .0
+                .iter()
+                .position(|node| {
+                    node.config.directory == second && node.config.network == Network::Testnet
+                })
+                .expect("the Testnet profile and canonical path survived");
+            // The two start workers may complete in either order. Once written, the
+            // catalog must restore the same order on repeated reads.
+            assert!(
+                reopened
+                    .nodes
+                    .0
+                    .iter()
+                    .map(|node| &node.config.directory)
+                    .eq(NodeApp::open(catalog)
+                        .nodes
+                        .0
+                        .iter()
+                        .map(|node| &node.config.directory))
             );
-            assert_eq!(reopened.nodes.0[1].config.network, Network::Testnet);
-            let mut reopened = reopened;
-            reopened.prepare_restart(1);
+            reopened.prepare_restart(second_index);
             assert!(reopened.password.is_empty());
             assert_eq!(reopened.network, Network::Testnet);
             assert!(
