@@ -33,9 +33,9 @@ final class WalletPane {
     enum NoticeTone { SUCCESS, ERROR, PROGRESS }
     record Entry(String type,String date,String grains,String status,boolean received,boolean coinbase,String txid) {}
     record Account(String name,String network,String node,String chain,String contact,String connection,
-                   String available,String confirmed,String pending,String immature,String reserved,String freshness,
+                   String available,String confirmed,String pending,String immature,String reserved,String freshness,boolean cached,
                    List<Entry> history,String amount,String fee,String total,String recipient,String issue) {
-        Account withIssue(String message){return new Account(name,network,node,chain,contact,connection,available,confirmed,pending,immature,reserved,freshness,history,amount,fee,total,recipient,message);}
+        Account withIssue(String message){return new Account(name,network,node,chain,contact,connection,available,confirmed,pending,immature,reserved,freshness,cached,history,amount,fee,total,recipient,message);}
     }
     interface Input {
         void action(String operation);
@@ -81,7 +81,7 @@ final class WalletPane {
     private TextView connectionTransfers;
     private TextView downRate, upRate;
     private HeaderState headerState=HeaderState.NO_NODE;
-    private TextView availableValue, freshnessLabel, confirmedValue, pendingValue, immatureValue, reservedValue;
+    private TextView balanceTitle, availableValue, freshnessLabel, confirmedValue, pendingValue, immatureValue, reservedValue;
     private TextView connectionNode, connectionHeight, connectionContact, connectionProblem;
     private LinearLayout connectionPanel, connectionSignal, recentList;
     private boolean optionalConnection;
@@ -438,7 +438,8 @@ final class WalletPane {
         var balance=ui.card(14);
         balance.setBackground(ui.surface(ui.p.balanceFill(),Ink.CARD_RADIUS,0));
         var heading=ui.row();
-        ui.expand(heading,ui.label("Available balance",14,ui.p.balanceQuiet(),true));
+        balanceTitle=ui.label(a.cached?"Last known available":"Available balance",14,ui.p.balanceQuiet(),true);
+        ui.expand(heading,balanceTitle);
         var eye=ui.iconButton(hidden?CLOSED_EYE:EYE,hidden?"Show balances":"Hide balances",()->input.action("visibility"));
         heading.addView(eye,new LinearLayout.LayoutParams(ui.dp(44),ui.dp(44)));
         ui.add(balance,heading,0);
@@ -478,7 +479,8 @@ final class WalletPane {
         connection(true);
     }
 
-    void updateWallet(JSONObject balance,String freshness){
+    void updateWallet(JSONObject balance,String freshness,boolean cached){
+        setText(balanceTitle,cached?"Last known available":"Available balance");
         setText(freshnessLabel,freshness);
         if(availableValue==null)return;
         setText(availableValue,display(balance==null?"":balance.optString("spendable")));

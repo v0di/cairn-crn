@@ -21,6 +21,7 @@ use crate::{
     transaction::{MAX_BYTES, Transaction},
     transport::{Identity, Service},
     wallet::{Recovery, wallet_network},
+    wallet_cache::WalletCache,
     wallet_file,
     wallet_session::WalletSession,
 };
@@ -93,6 +94,7 @@ struct Selected {
     id: String,
     reference: String,
     wallet: WalletSession,
+    cache: WalletCache,
 }
 
 pub struct Workspace {
@@ -363,7 +365,7 @@ impl Workspace {
                 self.cancel_review();
                 self.public_wallet = None;
                 self.last_contact = Some(now());
-                self.profile(&self.preferences()?)
+                self.profile_with_cached_balance(&self.preferences()?)
             }
             "use-node" | "test-node" | "rename-node" | "remove-node" => {
                 self.node_action(&prefs, &request, op)
@@ -613,6 +615,7 @@ impl Workspace {
         let reference = reference(&bytes);
         let recovery = Recovery::open(self.network, &bytes, password)?;
         let wallet = WalletSession::from_recovery(self.network, &recovery, 0)?;
+        let cache = WalletCache::new(&self.root, &id, self.network, &recovery)?;
         let address = wallet.address();
         if let Some(row) = prefs.names.get(&id)
             && !row.address.is_empty()
@@ -640,8 +643,9 @@ impl Workspace {
             id,
             reference,
             wallet,
+            cache,
         });
-        self.profile(&self.preferences()?)
+        self.profile_with_cached_balance(&self.preferences()?)
     }
 
     fn remove_wallet(
@@ -697,6 +701,7 @@ impl Workspace {
         }
         fs::remove_dir(&quarantine)?;
         wallet_file::sync_directory(&parent)?;
+        WalletCache::remove(&self.root, id);
         self.profile(&self.preferences()?)
     }
 
@@ -805,7 +810,12 @@ impl Workspace {
         }
         self.cancel_review();
         self.public_wallet = None;
-        self.profile(&self.preferences()?)
+        let prefs = self.preferences()?;
+        if op == "rename-node" {
+            self.profile(&prefs)
+        } else {
+            self.profile_with_cached_balance(&prefs)
+        }
     }
 
     fn node_status(&mut self, prefs: &Preferences) -> RunResult<Value> {
@@ -864,12 +874,8 @@ impl Workspace {
     fn public_context(&mut self, prefs: &Preferences) -> RunResult<&mut PublicWallet> {
         let mode = self.mode(prefs);
         let primary = self.peer(prefs)?;
-        let owner = self
-            .selected
-            .as_ref()
-            .ok_or("wallet-locked")?
-            .wallet
-            .owner();
+        let wallet = self.selected.as_ref().ok_or("wallet-locked")?;
+        let owner = wallet.wallet.owner();
         let mut peers = vec![primary];
         if mode == Mode::Public {
             for row in prefs.nodes.values().filter(|row| row.mode == Mode::Public) {
@@ -887,7 +893,13 @@ impl Workspace {
             .as_ref()
             .is_none_or(|session| !session.matches(mode, &peers, owner))
         {
-            self.public_wallet = Some(PublicWallet::new(self.network, mode, peers, owner)?);
+            self.public_wallet = Some(PublicWallet::new(
+                self.network,
+                mode,
+                peers,
+                owner,
+                &wallet.cache,
+            )?);
         }
         self.public_wallet
             .as_mut()
@@ -908,6 +920,9 @@ impl Workspace {
             }
         };
         let mut node = self.connected_status(peer, status);
+        if let (Some(public), Some(wallet)) = (&mut self.public_wallet, &self.selected) {
+            public.remember_checkpoint(&wallet.cache, status);
+        }
         let public = self
             .public_wallet
             .as_ref()
@@ -943,6 +958,7 @@ impl Workspace {
         } else {
             Some(public.view(&wallet.wallet.address(), pending.as_ref())?)
         };
+        self.remember_balance(view.as_ref());
         Ok(json!({"node":node,"view":view,"revision":revision,"unchanged":unchanged}))
     }
 
@@ -982,6 +998,7 @@ impl Workspace {
                     wallet_view_data(&selected.wallet.address(), self.network, balance, &page)
                 });
                 let node = self.connected_status(peer, snapshot.status);
+                self.remember_balance(view.as_ref());
                 Ok(json!({"node":node,"view":view,"revision":revision,"unchanged":view.is_none()}))
             }
             Err(error) => Ok(
@@ -1004,12 +1021,27 @@ impl Workspace {
         let snapshot = client.wallet_snapshot(&selected.wallet.owner(), None)?;
         let (balance, page) = snapshot.changed.ok_or("wallet-snapshot-revision")?;
         self.last_contact = Some(now());
-        Ok(wallet_view_data(
-            &selected.wallet.address(),
-            self.network,
-            balance,
-            &page,
-        ))
+        let view = wallet_view_data(&selected.wallet.address(), self.network, balance, &page);
+        self.remember_balance(Some(&view));
+        Ok(view)
+    }
+
+    fn remember_balance(&mut self, view: Option<&Value>) {
+        if let (Some(wallet), Some(view)) = (&mut self.selected, view) {
+            wallet.cache.remember_balance(view);
+        }
+    }
+
+    fn profile_with_cached_balance(&self, prefs: &Preferences) -> RunResult<Value> {
+        let mut profile = self.profile(prefs)?;
+        if let Some(balance) = self
+            .selected
+            .as_ref()
+            .and_then(|wallet| wallet.cache.balance())
+        {
+            profile["cachedView"] = balance.clone();
+        }
+        Ok(profile)
     }
 
     fn preview_fees(&self, prefs: &Preferences, request: &Value) -> RunResult<Value> {

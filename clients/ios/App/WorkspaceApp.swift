@@ -140,6 +140,12 @@ private final class WalletWorkspace: ObservableObject {
         deferred = nil
         motion = nil
         clearPrivate()
+        if let cached = wallet.removeValue(forKey: "cachedView") as? [String: Any], opened {
+            snapshot = cached
+            if let seconds = cached["cachedAt"] as? TimeInterval {
+                current = Date(timeIntervalSince1970: seconds)
+            }
+        }
     }
 
     func clearPrivate() {
@@ -753,7 +759,10 @@ private struct WorkspaceScreen: View {
 
     private var accountPage: some View {
         VStack(alignment: .leading, spacing: 12) {
-            card("Available to spend") {
+            let sync = model.node["walletSync"] as? [String: Any]
+            let cached = !balance.isEmpty && (model.snapshot["cachedAt"] != nil ||
+                sync?["complete"] as? Bool == false || model.node["state"] as? String != "connected")
+            card(cached ? "Last known available" : "Available to spend") {
                 HStack(alignment: .center) {
                     number(balance, "spendable", large: true)
                     Spacer(minLength: 4)
@@ -761,11 +770,9 @@ private struct WorkspaceScreen: View {
                         Image(systemName: hidden ? "eye.slash" : "eye").frame(width: 44,height:44)
                     }.buttonStyle(.plain).accessibilityLabel(hidden ? "Show balances" : "Hide balances")
                 }
-                let sync = model.node["walletSync"] as? [String: Any]
-                let waiting = sync?["complete"] as? Bool == false ||
-                    model.node["state"] as? String == "disconnected"
                 Text(model.current.map {
-                    let prefix = waiting ? "Cached balance" : "Updated"
+                    let height = cached ? (model.snapshot["height"] as? Int).map { " · Height \($0)" } ?? "" : ""
+                    let prefix = cached ? "Cached balance\(height)" : "Updated"
                     return "\(prefix) · \($0.formatted(date: .omitted, time: .shortened))"
                 } ?? "Balance unavailable")
                     .font(.footnote).foregroundStyle(colors.quiet)
@@ -929,6 +936,11 @@ private struct WorkspaceScreen: View {
                     .foregroundStyle(state == "connected" ? colors.accent : colors.warning)
                 if let height = (model.node["chain"] as? [String: Any])?["height"] as? Int {
                     Text("Node chain height \(height)").font(.footnote).foregroundStyle(colors.quiet)
+                }
+                if let sync = model.node["walletSync"] as? [String: Any],
+                   let verified = sync["verifiedHeight"] as? Int, let scanned = sync["scannedHeight"] as? Int {
+                    Text("Wallet verified height \(verified) · Scanned \(scanned)")
+                        .font(.footnote).foregroundStyle(colors.quiet)
                 }
                 if let unix = model.node["lastContact"] as? TimeInterval {
                     Text("Last contact \(Date(timeIntervalSince1970: unix).formatted(date: .abbreviated, time: .shortened))").font(.footnote)

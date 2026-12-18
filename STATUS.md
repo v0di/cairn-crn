@@ -1,5 +1,7 @@
 # Cairn release status
 
+The wallet now shows an encrypted cached balance after unlock and reuses locally verified headers across restarts. The [wallet synchronization validation](docs/LIVE_WALLET_VALIDATION.md#cached-balances-and-verified-headers) records the offline, restart, and corruption checks.
+
 ## Current engineering audit
 
 The [local audit follow-up](docs/LOCAL_AUDIT_FOLLOWUP.md) records 55 passing core tests, five bridge tests, 34 desktop tests and a render fixture, 32 Android tests, Windows and Linux umbrella CLI rebuilds, and eight repeated network workloads. It covers the block-reply timing fix, interrupted-process recovery and Linux archive faults on the rebuilt package. The earlier installer and standalone packages correspond to the original binary build revision below. Per-file screening, completed checks, open scope and external requirements are tracked in the [audit matrix](docs/AUDIT_CHECK_MATRIX.md).

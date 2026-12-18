@@ -27,6 +27,7 @@ pub mod traffic;
 pub mod transaction;
 pub mod transport;
 pub mod wallet;
+mod wallet_cache;
 pub mod wallet_client;
 pub mod wallet_file;
 pub mod wallet_session;

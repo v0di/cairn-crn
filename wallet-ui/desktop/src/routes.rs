@@ -232,9 +232,7 @@ impl Wallet {
                     if self.profile["endpoint"] != value["endpoint"] {
                         self.forms.clear_private();
                         self.reviewed = Value::Null;
-                        self.balance = Value::Null;
-                        self.reset_activity(Value::Null);
-                        self.contact = None;
+                        self.invalidate_node_balance(&value);
                         self.node = Value::Null;
                     }
                     self.saved_nodes = value["savedCatalog"].clone();
@@ -315,17 +313,18 @@ impl Wallet {
                     .into_iter()
                     .flatten()
                     .find(|row| row["active"] == true);
-                if switched
+                let node_changed = switched
                     || self.active_node().and_then(|row| row["id"].as_str())
-                        != next.and_then(|row| row["id"].as_str())
-                {
+                        != next.and_then(|row| row["id"].as_str());
+                if node_changed {
                     self.cancel_mining();
                     self.forms.clear_private();
                     self.reviewed = Value::Null;
-                    self.balance = Value::Null;
-                    self.reset_activity(Value::Null);
-                    self.contact = None;
+                    self.invalidate_node_balance(&value);
+                    self.apply_cached_balance(&mut value);
                     self.node = Value::Null;
+                } else if let Some(profile) = value.as_object_mut() {
+                    profile.remove("cachedView");
                 }
                 if let Some(catalog) = value.get("savedCatalog") {
                     self.saved_nodes = catalog.clone();

@@ -23,3 +23,27 @@ The subsequent serial `cargo test --release --locked --offline --all-targets --a
 The Windows update helper passed 12 deterministic checks covering version ordering, release metadata, download origin, attachment size and checksum handling. With the official GitHub release still at 0.9.0, the helper declined it when run with a simulated current version of 0.9.1. It then downloaded that real release, positively verified the exact SHA-256 advertised by GitHub, and installed the package into an isolated test directory with Windows integration disabled when run with a simulated current version of 0.8.99. The launch check used the already released installer. Selective components and uninstall are tested separately against the new installer.
 
 Windows packaging also requires the native tests and release build in `wallet-ui/desktop/Cargo.toml`. Android uses `tools/build-android.ps1` with the pinned Android NDK. Confirmed synchronization with older WalletSync servers uses the existing status and compact filter commands. Pending data is unavailable unless the endpoint supports the new commands and the configured trust policy is satisfied.
+
+## Cached balances and verified headers
+
+The wallet saves its last successfully synchronized balance with the chain height and time. It can show that balance after password verification while offline or catching up. The display labels the balance and leaves the pending amount unavailable until a live update. Reviewing and signing a payment still use the existing live wallet checks.
+
+The balance and header files use authenticated encryption with a dedicated key derived from the wallet. The file authentication covers the network genesis, the wallet identifier, the cache format, and the record type. A corrupt or missing file falls back to ordinary synchronization. The wallet keeps a bounded checkpoint of up to 64 MiB of active headers. Loading the checkpoint checks ancestry and difficulty and reconstructs chain work. The wallet verifies the proof of work on every new header. Compact-filter scans still catch up to the verified chain after restart. A large header response now stays in memory across verification rounds, so each peer can serve a page once.
+
+In the isolated Regtest fixture, the wallet returned the last saved balance when it unlocked with the node stopped. A wrong password and a truncated balance file yielded no cached view. The restarted wallet reached the connected node's verified height in the first refresh with an authenticated checkpoint. Damaging its authentication tag restarted verification, which reached height 16 in the first refresh. A partial scan yielded no live wallet view in either case.
+
+Run `RUST_TEST_THREADS=1 cargo test --release --locked --test clients` to repeat the checks. The initial public-wallet fixture timed out while other builds were active. The focused retry with the wait location reported passed.
+
+### Final wallet-cache build
+
+| Command or check | Result |
+| --- | --- |
+| `cargo fmt --all --check` and `cargo fmt --manifest-path wallet-ui/desktop/Cargo.toml --all --check` | Both passed. |
+| `cargo test --release --locked --offline --all-targets --all-features` with `RUST_TEST_THREADS=1` | 55 passed, including the trusted one-node and independent two-node wallet fixtures and five-node reorganization test. |
+| `cargo clippy --release --locked --offline --all-targets --all-features -- -D warnings` | Passed. |
+| `cargo test --manifest-path wallet-ui/desktop/Cargo.toml --release --locked --offline --bin cairn-wallet-desktop` | 22 passed. The optional Activity render measurement was ignored by its existing annotation. |
+| `cargo build --manifest-path wallet-ui/desktop/Cargo.toml --release --locked --offline --bin cairn-wallet-desktop` | Passed. The exact portable executable rendered the wallet and exited cleanly in the synthetic Regtest profile in a 4.4-second smoke check. |
+| `tools/build-android.ps1 -Ndk <ndk> -Offline -Destination <artifacts>` and `tools/verify-android.ps1 -Ndk <ndk> -Directory <artifacts> -BundleTool <bundletool.jar>` | 17 live and 17 preview JVM tests passed. Release lint, both architectures, APK signature, 16 KiB alignment, and bundle validation passed. |
+| `tools/privacy.ps1 -Path <artifact>` and SHA-256 verification | No privacy findings in the Windows executable, Android APK, or unsigned Android app bundle. All hashes matched their manifests. |
+
+The Windows and Android artifacts have separate `SHA256SUMS` files. The Android APK uses the development signing identity, and the app bundle is unsigned. No physical Android device was detected over USB. The disposable Android 36 software emulator did not finish booting after the host reported a missing hardware acceleration driver, so the APK could not run on it. The iOS client changes were source-only on this Windows host.

@@ -2,7 +2,7 @@
 //!
 //! Headers commit to a block body. They do not prove that body obeys the UTXO rules.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use num_bigint::BigUint;
@@ -11,11 +11,13 @@ use crate::{
     Digest, Network, Result,
     ledger::{self, Block},
     node::Client,
-    pow::{self, Header, Verifier},
+    pow::{self, HEADER_BYTES, Header, Verifier},
     require,
+    wallet_cache::{HEADER_CACHE_LIMIT, WalletCache},
 };
 
 const SIDE_HEADER_LIMIT: usize = 4096;
+pub(crate) const CHECKPOINT_HEIGHT_LIMIT: u32 = (HEADER_CACHE_LIMIT / HEADER_BYTES) as u32;
 
 struct Entry {
     header: Header,
@@ -61,6 +63,12 @@ impl HeaderChain {
 
     pub fn contains(&self, id: &Digest) -> bool {
         self.entries.contains_key(id)
+    }
+
+    pub(crate) fn contains_at(&self, id: &Digest, height: u32) -> bool {
+        self.entries
+            .get(id)
+            .is_some_and(|entry| entry.header.height == height)
     }
 
     pub fn locators(&self, from: Option<Digest>) -> Result<Vec<Digest>> {
@@ -117,6 +125,10 @@ impl HeaderChain {
     }
 
     pub fn accept(&mut self, header: Header, clock: u64) -> Result<bool> {
+        self.accept_header(header, clock, true)
+    }
+
+    fn accept_header(&mut self, header: Header, clock: u64, verify_proof: bool) -> Result<bool> {
         let id = header.id();
         if self.entries.contains_key(&id) {
             return Ok(false);
@@ -130,13 +142,15 @@ impl HeaderChain {
             )?;
         }
         let work = &self.entries[&header.parent].work + pow::work(&header.target)?;
-        if self.verifier.is_none() {
-            self.verifier = Some(Verifier::new()?);
+        if verify_proof {
+            if self.verifier.is_none() {
+                self.verifier = Some(Verifier::new()?);
+            }
+            self.verifier
+                .as_mut()
+                .ok_or("verifier-unavailable")?
+                .verify(&header)?;
         }
-        self.verifier
-            .as_mut()
-            .ok_or("verifier-unavailable")?
-            .verify(&header)?;
         let better = work > self.entries[&tip_id].work;
         self.entries.insert(
             id,
@@ -163,6 +177,34 @@ impl HeaderChain {
         Ok(better)
     }
 
+    pub(crate) fn restore_wallet_checkpoint(
+        network: Network,
+        cache: &WalletCache,
+    ) -> crate::RunResult<Self> {
+        // Only locally authenticated bytes can reuse previous proof checks.
+        let bytes = cache.headers()?;
+        let (headers, trailing) = bytes.as_chunks::<HEADER_BYTES>();
+        require(trailing.is_empty(), "header-cache-size")?;
+        let mut chain = Self::new(network)?;
+        let clock = crate::now();
+        for encoded in headers {
+            let header = Header::decode(encoded)?;
+            require(header.parent == chain.tip.id(), "header-cache-ancestry")?;
+            chain.accept_header(header, clock, false)?;
+        }
+        Ok(chain)
+    }
+
+    pub(crate) fn save_wallet_checkpoint(&self, cache: &WalletCache) -> crate::RunResult<()> {
+        let height = self.tip.height.min(CHECKPOINT_HEIGHT_LIMIT);
+        let mut bytes = Vec::new();
+        bytes.try_reserve_exact(height as usize * HEADER_BYTES)?;
+        for id in self.active.iter().skip(1).take(height as usize) {
+            bytes.extend_from_slice(&self.entries[id].header.encode());
+        }
+        cache.save_headers(bytes)
+    }
+
     pub fn verify_body(&self, block: &Block) -> Result<()> {
         require(
             self.head(block.header.height) == Some(&block.header),
@@ -175,8 +217,9 @@ impl HeaderChain {
     /// consistency check for an empty page, and never affects chain selection.
     pub fn synchronize(&mut self, client: &mut Client, stop: &AtomicBool) -> crate::RunResult<()> {
         let mut cursor = None;
+        let mut pending = VecDeque::new();
         loop {
-            cursor = self.synchronize_page(client, cursor, stop, usize::MAX)?;
+            cursor = self.synchronize_page(client, cursor, stop, &mut pending, usize::MAX)?;
             if cursor.is_none() {
                 return Ok(());
             }
@@ -188,23 +231,45 @@ impl HeaderChain {
         client: &mut Client,
         cursor: Option<Digest>,
         stop: &AtomicBool,
+        pending: &mut VecDeque<Header>,
         limit: usize,
     ) -> crate::RunResult<Option<Digest>> {
         if stop.load(Ordering::Relaxed) {
             return Err("header-sync-cancelled".into());
         }
+        if pending.is_empty() {
+            *pending = self.request_page(client, cursor)?.into();
+        }
+        let Some(last) = pending.get(pending.len().min(limit).saturating_sub(1)) else {
+            return Ok(None);
+        };
+        let last = last.id();
+        if cursor == Some(last) {
+            return Err("headers-page-repeated".into());
+        }
+        let clock = crate::now();
+        for header in pending.drain(..pending.len().min(limit)) {
+            if stop.load(Ordering::Relaxed) {
+                return Err("header-sync-cancelled".into());
+            }
+            self.accept(header, clock)?;
+        }
+        Ok(Some(last))
+    }
+
+    fn request_page(
+        &self,
+        client: &mut Client,
+        cursor: Option<Digest>,
+    ) -> crate::RunResult<Vec<Header>> {
         let locators = self.locators(cursor)?;
-        let mut headers = client.headers(&locators)?;
+        let headers = client.headers(&locators)?;
         let Some(first) = headers.first() else {
             let remote = client.status()?;
-            if self
-                .entries
-                .get(&remote.tip)
-                .is_none_or(|entry| entry.header.height != remote.height)
-            {
+            if !self.contains_at(&remote.tip, remote.height) {
                 return Err("headers-incomplete".into());
             }
-            return Ok(None);
+            return Ok(headers);
         };
         if !locators.contains(&first.parent)
             || headers
@@ -213,18 +278,6 @@ impl HeaderChain {
         {
             return Err("headers-page-continuity".into());
         }
-        headers.truncate(limit);
-        let last = headers.last().ok_or("headers-empty")?.id();
-        if cursor == Some(last) {
-            return Err("headers-page-repeated".into());
-        }
-        let clock = crate::now();
-        for header in headers {
-            if stop.load(Ordering::Relaxed) {
-                return Err("header-sync-cancelled".into());
-            }
-            self.accept(header, clock)?;
-        }
-        Ok(Some(last))
+        Ok(headers)
     }
 }

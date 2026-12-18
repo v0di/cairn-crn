@@ -54,6 +54,10 @@ impl Recovery {
         Ok(SpendingKey::from_seed(&self.derive_seed(b"spend", index)?))
     }
 
+    pub(crate) fn cache_key(&self) -> Result<Zeroizing<Seed>> {
+        self.derive_seed(b"cache", 0)
+    }
+
     pub(crate) fn identity_key(&self) -> Result<Identity> {
         Ok(Identity::from_seed(
             self.network,

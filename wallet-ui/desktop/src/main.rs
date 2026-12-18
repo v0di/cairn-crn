@@ -140,6 +140,7 @@ struct Wallet {
     profile: Value,
     balance: Value,
     showing_snapshot: bool,
+    balance_height: Option<u64>,
     activity: Value,
     activity_filter: Option<ActivityFilter>,
     history_paged: bool,
@@ -236,6 +237,7 @@ impl Wallet {
             profile: Value::Null,
             balance: Value::Null,
             showing_snapshot: false,
+            balance_height: None,
             activity: Value::Null,
             activity_filter: None,
             history_paged: false,
@@ -319,6 +321,7 @@ impl Wallet {
         self.focus_password = false;
         self.balance = Value::Null;
         self.showing_snapshot = false;
+        self.balance_height = None;
         self.reset_activity(Value::Null);
         self.reviewed = Value::Null;
         self.contact = None;
@@ -433,14 +436,7 @@ impl Wallet {
                     }
                     "unlock" => {
                         let mut value = value;
-                        if let Some(snapshot) =
-                            value.as_object_mut().and_then(|p| p.remove("cachedView"))
-                        {
-                            self.balance = snapshot["balance"].clone();
-                            self.reset_activity(snapshot["history"].clone());
-                            self.contact = snapshot["cachedAt"].as_u64();
-                            self.showing_snapshot = true;
-                        }
+                        self.apply_cached_balance(&mut value);
                         self.profile = value;
                         self.auth = None;
                         self.last_input = Instant::now();
@@ -470,6 +466,7 @@ impl Wallet {
                         self.refresh_activity(value["history"].take());
                         self.showing_snapshot = false;
                         self.balance = value["balance"].take();
+                        self.balance_height = value["height"].as_u64();
                         self.contact = Some(cairn::now());
                     }
                     _ => self.apply_route_reply(reply.kind, value),
@@ -637,6 +634,10 @@ impl Wallet {
                         if value["view"].is_object() {
                             self.refresh_activity(value["view"]["history"].clone());
                             self.balance = value["view"]["balance"].clone();
+                            self.balance_height = value["view"]["height"].as_u64();
+                            self.showing_snapshot = false;
+                            self.contact = Some(cairn::now());
+                        } else if value["unchanged"] == true {
                             self.showing_snapshot = false;
                             self.contact = Some(cairn::now());
                         } else if value["syncing"] == true {
@@ -1274,6 +1275,35 @@ impl Wallet {
             self.activity_filter = None;
         }
         self.activity["pendingSupported"] = latest["pendingSupported"].clone();
+    }
+
+    fn apply_cached_balance(&mut self, profile: &mut Value) {
+        let cached = profile.as_object_mut().and_then(|p| p.remove("cachedView"));
+        if profile["locked"] == false
+            && let Some(snapshot) = cached
+        {
+            self.balance = snapshot["balance"].clone();
+            self.balance_height = snapshot["height"].as_u64();
+            self.contact = snapshot["cachedAt"].as_u64();
+            self.showing_snapshot = true;
+        }
+    }
+
+    fn invalidate_node_balance(&mut self, profile: &Value) {
+        self.reset_activity(Value::Null);
+        let same_wallet = profile["locked"] == false
+            && self.profile["locked"] == false
+            && self.profile["walletId"].is_string()
+            && self.profile["walletId"] == profile["walletId"]
+            && self.profile["network"] == profile["network"];
+        if same_wallet {
+            self.showing_snapshot = self.balance.is_object();
+        } else {
+            self.balance = Value::Null;
+            self.balance_height = None;
+            self.showing_snapshot = false;
+            self.contact = None;
+        }
     }
 
     fn append_activity(&mut self, mut next: Value) {
@@ -2745,8 +2775,12 @@ mod interface_tests {
     fn overview_displays_the_full_balance_breakdown_without_disclosure() {
         let ctx = egui::Context::default();
         let mut app = Wallet::new(&ctx, PathBuf::new());
-        app.profile = json!({"hasWallet":true,"locked":false});
-        app.balance = json!({"spendable":"100","confirmed":"300","unconfirmed":"400","immature":"500","reserved":"200"});
+        let mut profile = json!({"hasWallet":true,"locked":false,"cachedView":{
+            "height":42,"cachedAt":cairn::now(),"balance":{"spendable":"100","confirmed":"300",
+            "unconfirmed":null,"immature":"500","reserved":"200"}}});
+        app.apply_cached_balance(&mut profile);
+        assert!(profile.get("cachedView").is_none());
+        app.profile = profile;
         let rendered = crate::headless_frame(
             &ctx,
             egui::RawInput {
@@ -2768,6 +2802,7 @@ mod interface_tests {
             })
             .collect();
         for label in [
+            "Last known available",
             "Balance breakdown",
             "Confirmed",
             "Pending",
@@ -2776,6 +2811,13 @@ mod interface_tests {
         ] {
             assert!(labels.contains(&label), "Missing {label}");
         }
+        assert!(
+            labels
+                .iter()
+                .any(|label| label.starts_with("Cached balance · Height 42"))
+        );
+        app.clear_private();
+        assert!(app.balance.is_null());
     }
 
     #[test]

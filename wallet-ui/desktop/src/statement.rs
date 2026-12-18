@@ -23,7 +23,14 @@ impl Wallet {
 
     fn account_card(&self, ui: &mut Ui, theme: Theme) {
         style::panel(ui, theme, theme.balance_fill, 19, |ui| {
-            ui.label(heading("Available balance", 14., theme.balance_quiet));
+            let cached = self.balance.is_object()
+                && (self.showing_snapshot || self.node["state"] != "connected");
+            let title = if cached {
+                "Last known available"
+            } else {
+                "Available balance"
+            };
+            ui.label(heading(title, 14., theme.balance_quiet));
             if let Some(name) = self.profile["name"]
                 .as_str()
                 .filter(|name| !name.is_empty())
@@ -39,8 +46,12 @@ impl Wallet {
                 } else {
                     "Balance unavailable".into()
                 }
-            } else if self.showing_snapshot || self.node["state"] != "connected" {
-                format!("Cached balance · {}", model::last_contact(self.contact))
+            } else if cached {
+                let age = model::last_contact(self.contact);
+                self.balance_height.map_or_else(
+                    || format!("Cached balance · {age}"),
+                    |height| format!("Cached balance · Height {height} · {age}"),
+                )
             } else if let Some(phase) =
                 node_view::sync_label(&self.node).filter(|phase| *phase != "Peers checked")
             {

@@ -257,6 +257,33 @@ fn shared_client_connects_mines_and_sends_with_an_independent_identity() {
             .unwrap()["view"]
             .is_null()
     );
+    drop(wallet);
+    let mut reopened = Workspace::open(&profile.0, network.name()).unwrap();
+    assert!(reopened.execute(json!({"op":"workspace"}), &[]).unwrap()["cachedView"].is_null());
+    assert!(
+        reopened
+            .execute(json!({"op":"unlock"}), b"wrong fixture password")
+            .is_err()
+    );
+    let unlocked = reopened.execute(json!({"op":"unlock"}), password).unwrap();
+    let saved = &unlocked["cachedView"];
+    assert_eq!(saved["height"], snapshot["height"]);
+    assert_eq!(
+        saved["balance"]["confirmed"],
+        snapshot["balance"]["confirmed"]
+    );
+    assert_eq!(saved["balance"]["reserved"], "5000000000");
+    assert!(saved["balance"]["unconfirmed"].is_null());
+    assert!(saved["cachedAt"].is_u64());
+    assert!(reopened.execute(json!({"op":"wallet-view"}), &[]).is_err());
+    let cache = profile.0.join("wallet-workspace-v1/regtest").join(format!(
+        "{}.balance.cache",
+        unlocked["walletId"].as_str().unwrap()
+    ));
+    std::fs::write(cache, b"truncated cache").unwrap();
+    drop(reopened);
+    let mut reopened = Workspace::open(&profile.0, network.name()).unwrap();
+    assert!(reopened.execute(json!({"op":"unlock"}), password).unwrap()["cachedView"].is_null());
 }
 
 #[test]
@@ -323,7 +350,7 @@ fn public_wallet_verifies_and_reserves_payments_without_an_authorized_identity()
         other.endpoint.to_string()
     );
     first.mine(owner, 1, 64).unwrap();
-    wait_until(|| first.status().is_ok_and(|s| s.height >= 10));
+    wait_until(|| first.status().is_ok_and(|s| s.height >= 20));
     first.stop_mining().unwrap();
     let tip = first.status().unwrap();
     wait_until(|| second.status().is_ok_and(|s| s == tip));
@@ -455,11 +482,45 @@ fn public_wallet_verifies_and_reserves_payments_without_an_authorized_identity()
         view = wallet.execute(refresh.clone(), &[]).unwrap();
         view["node"]["walletSync"]["complete"] == true
     });
-    wallet.execute(json!({"op":"lock"}), &[]).unwrap();
-    assert!(wallet.execute(refresh, &[]).unwrap()["view"].is_null());
+    let mut reopened = Workspace::open(&profile.0, network.name()).unwrap();
+    let resumed = reopened.execute(json!({"op":"unlock"}), password).unwrap();
+    let header_cache = profile.0.join("wallet-workspace-v1/regtest").join(format!(
+        "{}.headers.cache",
+        resumed["walletId"].as_str().unwrap()
+    ));
+    assert_eq!(
+        resumed["cachedView"]["balance"]["confirmed"],
+        view["view"]["balance"]["confirmed"]
+    );
+    let resumed = reopened.execute(refresh.clone(), &[]).unwrap();
+    assert_eq!(resumed["node"]["walletSync"]["verifiedHeight"], tip.height);
+    assert!(
+        resumed["node"]["walletSync"]["scannedHeight"]
+            .as_u64()
+            .unwrap()
+            <= 8
+    );
+    assert!(resumed["view"].is_null());
+    wait_until(|| {
+        reopened.execute(refresh.clone(), &[]).unwrap()["view"]["balance"]["confirmed"]
+            == view["view"]["balance"]["confirmed"]
+    });
+    reopened.execute(json!({"op":"lock"}), &[]).unwrap();
+    assert!(reopened.execute(refresh.clone(), &[]).unwrap()["view"].is_null());
+    drop(reopened);
+    let mut ciphertext = std::fs::read(&header_cache).unwrap();
+    assert!(ciphertext.len() >= 20 * cairn::pow::HEADER_BYTES);
+    ciphertext[12] ^= 1;
+    std::fs::write(&header_cache, ciphertext).unwrap();
+    let mut reopened = Workspace::open(&profile.0, network.name()).unwrap();
+    assert!(reopened.execute(json!({"op":"unlock"}), password).unwrap()["cachedView"].is_object());
+    let cold = reopened.execute(refresh, &[]).unwrap();
+    assert_eq!(cold["node"]["walletSync"]["verifiedHeight"], 16);
+    assert!(cold["view"].is_null());
     first.stop().unwrap();
 }
 
+#[track_caller]
 fn wait_until(mut done: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(30);
     while !done() {

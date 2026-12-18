@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     sync::atomic::AtomicBool,
     time::{Duration, Instant},
 };
@@ -9,13 +9,15 @@ use serde_json::{Value, json};
 
 use crate::{
     Digest, Network, RunResult, crypto,
-    header_chain::HeaderChain,
+    header_chain::{CHECKPOINT_HEIGHT_LIMIT, HeaderChain},
     light_wallet::{FilterPolicy, LocalDraft, WalletScan},
     node::{Client, Peer, Status},
+    pow::Header,
     service_discovery,
     traffic::Traffic,
     transaction::{self, Outpoint, Transaction},
     transport::Service,
+    wallet_cache::WalletCache,
 };
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -57,6 +59,9 @@ pub(super) struct PublicWallet {
     pub(super) headers: HeaderChain,
     pub(super) scan: WalletScan,
     cursors: BTreeMap<Digest, Digest>,
+    pages: BTreeMap<Digest, VecDeque<Header>>,
+    checkpoint_height: u32,
+    checkpoint_after: Option<Instant>,
     pub(super) draft: Option<LocalDraft>,
     ready: bool,
     issue: Option<&'static str>,
@@ -75,14 +80,21 @@ impl PublicWallet {
         mode: Mode,
         peers: Vec<Peer>,
         owner: Digest,
+        cache: &WalletCache,
     ) -> RunResult<Self> {
+        let headers = HeaderChain::restore_wallet_checkpoint(network, cache)
+            .or_else(|_| HeaderChain::new(network))?;
+        let checkpoint_height = headers.tip().height;
         Ok(Self {
             mode,
             peers,
             owner,
-            headers: HeaderChain::new(network)?,
+            headers,
             scan: WalletScan::new(network, [owner]),
             cursors: BTreeMap::new(),
+            pages: BTreeMap::new(),
+            checkpoint_height,
+            checkpoint_after: None,
             draft: None,
             ready: false,
             issue: None,
@@ -152,6 +164,8 @@ impl PublicWallet {
         // Only the primary session waits. Other sources are checked in the same round.
         self.cursors
             .retain(|id, _| sessions.iter().any(|(peer, _)| peer.id == *id));
+        self.pages
+            .retain(|id, _| sessions.iter().any(|(peer, _)| peer.id == *id));
         for (index, (peer, mut client)) in sessions.into_iter().enumerate() {
             let known = if wait && index == 0 {
                 self.feeds.get(&peer.id).map(|feed| feed.revision)
@@ -167,13 +181,12 @@ impl PublicWallet {
             };
             reachable.get_or_insert((peer, remote));
             let cursor = self.cursors.get(&peer.id).copied();
-            let page = if remote.tip == self.headers.tip().id()
-                && remote.height == self.headers.tip().height
-            {
+            let page = if self.headers.contains_at(&remote.tip, remote.height) {
                 Ok(None)
             } else {
+                let pending = self.pages.entry(peer.id).or_default();
                 self.headers
-                    .synchronize_page(&mut client, cursor, &stop, 16)
+                    .synchronize_page(&mut client, cursor, &stop, pending, 16)
             };
             match page {
                 Ok(Some(last)) => {
@@ -181,10 +194,12 @@ impl PublicWallet {
                 }
                 Ok(None) => {
                     self.cursors.remove(&peer.id);
+                    self.pages.remove(&peer.id);
                     completed = true;
                 }
                 Err(_) => {
                     self.cursors.remove(&peer.id);
+                    self.pages.remove(&peer.id);
                     continue;
                 }
             }
@@ -324,6 +339,30 @@ impl PublicWallet {
 
     pub(super) fn catching_up(&self) -> bool {
         !self.ready && self.issue.is_none()
+    }
+
+    pub(super) fn remember_checkpoint(&mut self, cache: &WalletCache, remote: Status) {
+        let tip = self.headers.tip();
+        let height = tip.height.min(CHECKPOINT_HEIGHT_LIMIT);
+        if height <= self.checkpoint_height
+            || self
+                .checkpoint_after
+                .is_some_and(|after| Instant::now() < after)
+        {
+            return;
+        }
+        let gain = height - self.checkpoint_height;
+        let at_peer_tip = remote.tip == tip.id();
+        // Space out large writes during catch-up and ordinary refreshes.
+        if gain < (self.checkpoint_height / 4).max(128)
+            && !(at_peer_tip && (self.checkpoint_height == 0 || gain >= 64))
+        {
+            return;
+        }
+        self.checkpoint_after = Some(Instant::now() + Duration::from_secs(60));
+        if self.headers.save_wallet_checkpoint(cache).is_ok() {
+            self.checkpoint_height = height;
+        }
     }
 
     pub(super) fn ready(&self) -> RunResult<()> {
