@@ -116,7 +116,7 @@ pub(super) fn example(screen: Screen, appearance: egui::ThemePreference) -> Node
                 started: Instant::now() - Duration::from_secs(384),
                 bootstrap_count: 2,
             })),
-            status: Some(LocalStatus {
+            status: Some(Arc::new(LocalStatus {
                 status: Status {
                     height: 184,
                     tip: [0x9b; 64],
@@ -127,9 +127,22 @@ pub(super) fn example(screen: Screen, appearance: egui::ThemePreference) -> Node
                 peer_sessions: 3,
                 last_peer_check: None,
                 peer_issue: None,
-            }),
+            })),
             bytes: Some(18_874_368),
-            traffic: Default::default(),
+            traffic: cairn::traffic::Report {
+                aggregate: cairn::traffic::Reading {
+                    total: cairn::traffic::Bytes {
+                        downloaded: 7_623_010,
+                        uploaded: 143_000,
+                    },
+                    per_second: Some(cairn::traffic::Bytes {
+                        downloaded: 184_200,
+                        uploaded: 4_512,
+                    }),
+                },
+                ..Default::default()
+            },
+            ..Snapshot::default()
         });
         let config = Launch {
             network: app.network,

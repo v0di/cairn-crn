@@ -1,4 +1,8 @@
 //! Life-cycle management for a node running in the desktop application.
+#[path = "operator_profiles.rs"]
+mod profiles;
+pub use profiles::{LocalProfile, ProfileCatalog};
+
 use std::{
     collections::BTreeSet,
     fs,

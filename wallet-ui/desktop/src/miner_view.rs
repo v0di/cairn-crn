@@ -50,7 +50,7 @@ pub(super) fn show(app: &mut MinerApp, ui: &mut Ui) {
 fn header(app: &mut MinerApp, ui: &mut Ui, theme: Theme, snapshot: &Snapshot) {
     ui.horizontal_wrapped(|ui| {
         ui.heading(style::heading("CAIRN Miner", 28., theme.ink));
-        let (label, hue) = match (app.job.as_ref(), snapshot.stage) {
+        let (label, hue) = match (app.job.as_ref(), snapshot.displayed_stage()) {
             (None, _) => ("Stopped", theme.quiet),
             (Some(job), _) if job.stop.load(std::sync::atomic::Ordering::Relaxed) => {
                 ("Stopping", theme.amber)
@@ -59,8 +59,6 @@ fn header(app: &mut MinerApp, ui: &mut Ui, theme: Theme, snapshot: &Snapshot) {
             (Some(_), Stage::Waiting) => ("Waiting for a node", theme.amber),
             _ => ("Checking chain", theme.amber),
         };
-        style::signal(ui, theme, label, hue, 13.);
-        ui.label(RichText::new(network_name(app.network)).color(theme.quiet));
         if let Some(job) = &app.job {
             let stopping = job.stop.load(std::sync::atomic::Ordering::Relaxed);
             ui.add_enabled_ui(!stopping, |ui| {
@@ -69,6 +67,8 @@ fn header(app: &mut MinerApp, ui: &mut Ui, theme: Theme, snapshot: &Snapshot) {
                 }
             });
         }
+        ui.label(RichText::new(network_name(app.network)).color(theme.quiet));
+        style::signal(ui, theme, label, hue, 13.);
     });
 }
 
@@ -101,16 +101,8 @@ fn overview(app: &mut MinerApp, ui: &mut Ui, theme: Theme, snapshot: &Snapshot) 
         0.64,
         |_, ui| {
             style::panel(ui, theme, theme.balance_fill, 16, |ui| {
-                let show_last_batch = !active && !snapshot.samples.is_empty();
-                let title = if show_last_batch {
-                    "Last batch rate"
-                } else {
-                    "Hash rate"
-                };
-                ui.label(style::heading(title, 17., theme.ink));
-                let current = (show_last_batch || (active && snapshot.stage == Stage::Hashing))
-                    .then(|| snapshot.samples.back().copied())
-                    .flatten();
+                ui.label(style::heading("Latest batch rate", 17., theme.ink));
+                let current = snapshot.samples.back().copied();
                 ui.label(style::figure(format_rate(current), 34., theme.balance_ink));
                 ui.label(
                     RichText::new(format!(
@@ -129,7 +121,7 @@ fn overview(app: &mut MinerApp, ui: &mut Ui, theme: Theme, snapshot: &Snapshot) 
                 row(
                     ui,
                     theme,
-                    "Candidate height",
+                    "Latest candidate height",
                     &snapshot
                         .height
                         .map_or_else(|| "—".into(), |height| height.to_string()),
@@ -139,8 +131,14 @@ fn overview(app: &mut MinerApp, ui: &mut Ui, theme: Theme, snapshot: &Snapshot) 
                 ui.add_space(3.0);
                 if !active {
                     start_or_configure(app, ui, theme);
-                } else if !snapshot.note.is_empty() {
-                    style::signal(ui, theme, &snapshot.note, theme.amber, 13.);
+                } else {
+                    let (message, tone) = if snapshot.note.is_empty() {
+                        ("Watching for new work", theme.quiet)
+                    } else {
+                        (snapshot.note.as_str(), theme.amber)
+                    };
+                    ui.add(egui::Label::new(RichText::new(message).color(tone)).truncate())
+                        .on_hover_text(message);
                 }
             });
         },
@@ -220,11 +218,11 @@ fn start_or_configure(app: &mut MinerApp, ui: &mut Ui, theme: Theme) {
     )
     .clicked()
     {
-        let ctx = ui.ctx().clone();
         app.error = app
-            .start(&ctx)
+            .start()
             .err()
             .map_or_else(String::new, |error| error.to_string());
+        ui.ctx().request_repaint();
     }
 }
 
@@ -352,7 +350,7 @@ fn mining(app: &mut MinerApp, ui: &mut Ui, theme: Theme, snapshot: &Snapshot) {
 
 fn inspection(ui: &mut Ui, theme: Theme, snapshot: &Snapshot) {
     style::card(ui, theme, 16, |ui| {
-        egui::CollapsingHeader::new("Mining template")
+        egui::CollapsingHeader::new("Latest verified mining template")
             .default_open(true)
             .show(ui, |ui| {
                 let Some(template) = &snapshot.template else {

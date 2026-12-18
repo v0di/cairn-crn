@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.9.2
+
+- See each Node profile's listen and advertised endpoints, validated height, peer sessions, pending transactions, and directional network rates on its card.
+- Reopen the Node app with previously started profiles available as stopped entries. Restart still requires the node identity password.
+- Retain the last successful Node and Miner readings through routine chain updates. Show longer interruptions without clearing the measurements or shifting controls.
+- Show the encrypted last-known wallet balance after unlock and resume verification from locally authenticated headers where available.
+
 ## 0.9.1
 
 - Continue verifying wallet history in bounded background batches during catch-up.

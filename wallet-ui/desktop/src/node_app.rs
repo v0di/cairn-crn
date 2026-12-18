@@ -16,7 +16,7 @@ use std::{
 use cairn::{
     Network, RunResult,
     node::{BlockInspection, BlockQuery, LocalStatus, Peer, PublicServices},
-    operator::{Launch, RunningNode},
+    operator::{Launch, LocalProfile, ProfileCatalog, RunningNode},
     traffic::{Report as TrafficReport, Sampler},
 };
 use cairn_wallet_desktop::{bootstrap, operator_shell, style};
@@ -61,6 +61,7 @@ struct NodeApp {
     reveal_password: bool,
     services: PublicServices,
     open_peers: bool,
+    catalog: Option<ProfileCatalog>,
     nodes: Sessions,
     selected: Option<usize>,
     close_when_stopped: bool,
@@ -85,6 +86,7 @@ impl Default for NodeApp {
             reveal_password: false,
             services: PublicServices::default(),
             open_peers: false,
+            catalog: None,
             nodes: Sessions::default(),
             selected: None,
             close_when_stopped: false,
@@ -103,12 +105,28 @@ struct Connection {
     bootstrap_count: usize,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Snapshot {
     connection: Option<Arc<Connection>>,
-    status: Option<LocalStatus>,
+    status: Option<Arc<LocalStatus>>,
+    status_at: Option<Instant>,
     bytes: Option<u64>,
     traffic: TrafficReport,
+    save_error: Option<Arc<str>>,
+}
+
+impl Snapshot {
+    fn apply_status(&mut self, status: Option<LocalStatus>, observed_at: Instant) {
+        if let Some(status) = status {
+            self.status = Some(Arc::new(status));
+            self.status_at = Some(observed_at);
+        }
+    }
+
+    fn status_stale(&self, now: Instant) -> bool {
+        self.status_at
+            .is_some_and(|at| now.saturating_duration_since(at) >= Duration::from_secs(3))
+    }
 }
 
 #[derive(Default)]
@@ -151,11 +169,15 @@ impl NodeSession {
             return false;
         };
         if job.thread.as_ref().is_some_and(JoinHandle::is_finished) {
+            if let Ok(view) = job.view.lock() {
+                self.snapshot = Arc::clone(&view);
+            }
             if let Some(thread) = job.thread.take() {
                 self.error = thread
                     .join()
                     .unwrap_or_else(|_| Err("Node worker stopped unexpectedly.".into()))
-                    .err();
+                    .err()
+                    .or_else(|| self.snapshot.save_error.as_deref().map(str::to_owned));
             }
             self.job = None;
             self.snapshot = Arc::default();
@@ -218,6 +240,30 @@ impl Drop for Job {
 }
 
 impl NodeApp {
+    fn open(catalog: ProfileCatalog) -> Self {
+        let mut app = Self::default();
+        match catalog.load() {
+            Ok(profiles) => {
+                app.nodes.0 = profiles
+                    .into_iter()
+                    .map(|profile| NodeSession {
+                        config: profile.launch,
+                        services: profile.services,
+                        job: None,
+                        snapshot: Arc::default(),
+                        error: None,
+                    })
+                    .collect();
+                if !app.nodes.0.is_empty() {
+                    app.select(0);
+                }
+            }
+            Err(error) => app.error = format!("Could not read saved node profiles: {error}"),
+        }
+        app.catalog = Some(catalog);
+        app
+    }
+
     fn launch_config(&self) -> RunResult<Launch> {
         if self.directory.trim().is_empty() {
             return Err("Choose a node profile folder.".into());
@@ -292,6 +338,11 @@ impl NodeApp {
         let password = std::mem::take(&mut self.password);
         self.reveal_password = false;
         let services = self.services;
+        let catalog = self.catalog.clone();
+        let profile = LocalProfile {
+            launch: config.clone(),
+            services,
+        };
         let stop = Arc::new(AtomicBool::new(false));
         let view = Arc::new(Mutex::new(Arc::default()));
         let signal = Arc::clone(&stop);
@@ -316,15 +367,25 @@ impl NodeApp {
                         bootstrap_count,
                     });
                     let mut traffic = Sampler::default();
-                    while !signal.load(Ordering::Relaxed) && node.running() {
-                        let snapshot = Arc::new(Snapshot {
-                            connection: Some(Arc::clone(&connection)),
-                            status: node.local_status().ok(),
-                            bytes: std::fs::metadata(&archive).ok().map(|info| info.len()),
-                            traffic: traffic.sample(node.traffic()).clone(),
-                        });
+                    let save_error = catalog
+                        .and_then(|catalog| catalog.remember(profile).err())
+                        .map(|error| Arc::from(format!("Could not save node profile: {error}")));
+                    let mut snapshot = Snapshot {
+                        connection: Some(connection),
+                        save_error,
+                        ..Snapshot::default()
+                    };
+                    loop {
+                        snapshot.apply_status(node.local_status().ok(), Instant::now());
+                        if let Ok(info) = std::fs::metadata(&archive) {
+                            snapshot.bytes = Some(info.len());
+                        }
+                        snapshot.traffic.clone_from(traffic.sample(node.traffic()));
                         if let Ok(mut view) = state.lock() {
-                            *view = snapshot;
+                            *view = Arc::new(snapshot.clone());
+                        }
+                        if signal.load(Ordering::Relaxed) || !node.running() {
+                            break;
                         }
                         for _ in 0..5 {
                             if signal.load(Ordering::Relaxed) {
@@ -493,9 +554,28 @@ fn main() -> eframe::Result<()> {
         options(),
         Box::new(|cc| {
             style::fonts(&cc.egui_ctx);
-            Ok(Box::new(NodeApp::default()))
+            let app = profile_catalog().map_or_else(
+                || NodeApp {
+                    error: "The local application data folder is unavailable. Node profiles cannot be saved.".into(),
+                    ..NodeApp::default()
+                },
+                NodeApp::open,
+            );
+            Ok(Box::new(app))
         }),
     )
+}
+
+fn profile_catalog() -> Option<ProfileCatalog> {
+    #[cfg(windows)]
+    let root = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+    #[cfg(not(windows))]
+    let root = std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share")));
+    root.filter(|path| path.is_absolute())
+        .map(|path| ProfileCatalog::new(path.join("Cairn/node-profiles-v1.json")))
 }
 
 #[cfg(test)]
@@ -533,7 +613,8 @@ mod tests {
             std::env::temp_dir().join(format!("cairn-node-ui-{}-{nonce}", std::process::id()));
         std::fs::create_dir(&dir)?;
         let result = (|| -> RunResult<()> {
-            let mut app = NodeApp::default();
+            let catalog = ProfileCatalog::new(dir.join("profiles.json"));
+            let mut app = NodeApp::open(catalog.clone());
             for (name, network) in [("first", Network::Regtest), ("second", Network::Testnet)] {
                 app.directory = dir
                     .join(name)
@@ -581,10 +662,47 @@ mod tests {
             assert_eq!(app.nodes.0[1].phase(), Phase::Running);
             app.nodes.0[1].stop();
             poll_until(&mut app, |nodes| nodes[1].phase() == Phase::Stopped);
+            let reopened = NodeApp::open(catalog);
+            assert_eq!(reopened.nodes.0.len(), 2);
+            assert!(
+                reopened
+                    .nodes
+                    .0
+                    .iter()
+                    .all(|node| node.phase() == Phase::Stopped)
+            );
+            assert_eq!(
+                reopened.nodes.0[0].config.directory,
+                dir.join("first").canonicalize()?
+            );
+            assert_eq!(reopened.nodes.0[1].config.network, Network::Testnet);
+            let mut reopened = reopened;
+            reopened.prepare_restart(1);
+            assert!(reopened.password.is_empty());
+            assert_eq!(reopened.network, Network::Testnet);
+            assert!(
+                !std::fs::read_to_string(dir.join("profiles.json"))?
+                    .contains("isolated test password")
+            );
             Ok(())
         })();
         std::fs::remove_dir_all(dir)?;
         result
+    }
+
+    #[test]
+    fn a_busy_chain_preserves_the_last_successful_status_and_its_age() {
+        let now = Instant::now();
+        let mut fixture = fixture::example(Screen::Overview, egui::ThemePreference::Light);
+        let snapshot = Arc::make_mut(&mut fixture.nodes.0[0].snapshot);
+        let read = snapshot.status.as_deref().cloned();
+        snapshot.apply_status(read, now);
+        let old = snapshot.status.clone().unwrap();
+        snapshot.apply_status(None, now + Duration::from_secs(1));
+        assert!(Arc::ptr_eq(snapshot.status.as_ref().unwrap(), &old));
+        assert_eq!(snapshot.status_at, Some(now));
+        assert!(!snapshot.status_stale(now + Duration::from_secs(1)));
+        assert!(snapshot.status_stale(now + Duration::from_secs(3)));
     }
 
     #[test]

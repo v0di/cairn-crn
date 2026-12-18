@@ -315,129 +315,162 @@ fn identifier(ui: &mut Ui, theme: Theme, label: &str, value: &str) {
 
 fn overview(app: &mut NodeApp, ui: &mut Ui, theme: Theme) {
     node_cards(app, ui, theme);
-    let Some(node) = app.selected_node() else {
+    let Some((index, node)) = app.selected.zip(app.selected_node()) else {
         return;
     };
-    ui.add_space(10.);
-    let network = node.config.network;
     let directory = node.config.directory.to_string_lossy().into_owned();
     let snapshot = Arc::clone(&node.snapshot);
-    let phase = app.phase();
-    style::split(
-        ui,
-        app,
-        700.,
-        0.56,
-        |app, ui| {
-            style::panel(ui, theme, theme.balance_fill, 17, |ui| {
-                ui.label(style::heading("Block height", 17., theme.ink));
-                ui.label(style::figure(
-                    snapshot
-                        .status
-                        .as_ref()
-                        .map_or_else(|| "—".into(), |status| status.status.height.to_string()),
-                    36.,
-                    theme.balance_ink,
-                ));
-                let (label, hue) = match phase {
-                    Phase::Stopped => ("Start a local node to view its chain.", theme.quiet),
-                    Phase::Starting => ("Opening the node profile", theme.amber),
-                    Phase::Stopping => ("Closing active sessions and storage", theme.amber),
-                    Phase::Running if snapshot.status.is_none() => {
-                        ("Chain status unavailable", theme.amber)
-                    }
-                    Phase::Running => ("Height validated by this node", theme.green),
-                };
-                style::signal(ui, theme, label, hue, 13.);
-                if let Some(status) = &snapshot.status
-                    && style::action(ui, theme, "Inspect tip", None, false, vec2(0., 34.)).clicked()
-                {
-                    app.screen = Screen::Blockchain;
-                    app.inspection.input = status.status.height.to_string();
-                    app.inspect(BlockQuery::Id(status.status.tip));
-                }
-                if phase == Phase::Stopped
-                    && style::action(
-                        ui,
-                        theme,
-                        "Set up node",
-                        Some(Icon::Folder),
-                        true,
-                        vec2(0., 34.),
-                    )
-                    .clicked()
-                {
-                    app.screen = Screen::Setup;
-                }
-            });
-        },
-        |_, ui| {
-            style::card(ui, theme, 17, |ui| {
-                ui.label(style::heading("Node session", 17., theme.ink));
-                row(ui, theme, "Network", network_name(network));
-                row(
+    let phase = node.phase();
+    let status = snapshot.status.as_deref();
+    ui.add_space(8.);
+    style::card(ui, theme, 12, |ui| {
+        style::control_row(ui, |ui| {
+            ui.label(style::heading("Selected node details", 17., theme.ink));
+            if phase == Phase::Stopped {
+                if style::action(
                     ui,
                     theme,
-                    "Uptime",
-                    &snapshot
-                        .connection
-                        .as_ref()
-                        .map_or_else(|| "—".into(), |value| elapsed(value.started.elapsed())),
-                );
-                row(
-                    ui,
-                    theme,
-                    "Chain database",
-                    &snapshot.bytes.map_or_else(|| "—".into(), bytes),
-                );
-                field_label(ui, theme, "Profile folder");
-                ui.add(egui::Label::new(RichText::new(&directory).color(theme.ink)).truncate())
-                    .on_hover_text(&directory);
-            });
-        },
-    );
-    ui.add_space(5.);
-    ui.columns(2, |columns| {
-        for (ui, (name, icon, value)) in columns.iter_mut().zip([
-            (
-                "Peer sessions",
-                Icon::Network,
-                snapshot.status.as_ref().map(|status| status.peer_sessions),
-            ),
-            (
-                "Pending transactions",
-                Icon::Activity,
-                snapshot.status.as_ref().map(|status| status.pending),
-            ),
-        ]) {
-            style::card(ui, theme, 14, |ui| {
-                icon_label(ui, theme, icon, name);
-                ui.label(style::figure(
-                    value.map_or_else(|| "—".into(), |count| count.to_string()),
-                    25.,
-                    theme.ink,
-                ));
-            });
-        }
-    });
-    if let Some(status) = &snapshot.status {
-        ui.add_space(5.);
-        style::card(ui, theme, 16, |ui| {
-            ui.label(style::heading("Chain details", 17., theme.ink));
-            row(ui, theme, "Cumulative work", &status.chain_work);
-            row(ui, theme, "Next block work", &status.next_block_work);
-            field_label(ui, theme, "Tip block ID");
-            if style::copy_value(
+                    "Set up restart",
+                    Some(Icon::Folder),
+                    false,
+                    vec2(0., 32.),
+                )
+                .clicked()
+                {
+                    app.prepare_restart(index);
+                }
+            } else if let Some(status) = status
+                && style::action(ui, theme, "Inspect tip", None, false, vec2(0., 32.)).clicked()
+            {
+                app.screen = Screen::Blockchain;
+                app.inspection.input = status.status.height.to_string();
+                app.inspect(BlockQuery::Id(status.status.tip));
+            }
+        });
+        row(
+            ui,
+            theme,
+            "Uptime",
+            &snapshot
+                .connection
+                .as_ref()
+                .map_or_else(|| "—".into(), |value| elapsed(value.started.elapsed())),
+        );
+        row(
+            ui,
+            theme,
+            "Chain database",
+            &snapshot.bytes.map_or_else(|| "—".into(), bytes),
+        );
+        if phase != Phase::Stopped {
+            row(
                 ui,
                 theme,
-                &hex::encode(status.status.tip),
-                "Copy tip block ID",
-            ) {
-                record_copy(app, ui);
+                "Cumulative work",
+                status.map_or("—", |status| &status.chain_work),
+            );
+            row(
+                ui,
+                theme,
+                "Next block work",
+                status.map_or("—", |status| &status.next_block_work),
+            );
+            field_label(ui, theme, "Tip block ID");
+            if let Some(status) = status {
+                if style::copy_value(
+                    ui,
+                    theme,
+                    &hex::encode(status.status.tip),
+                    "Copy tip block ID",
+                ) {
+                    record_copy(app, ui);
+                }
+                copy_feedback(app, ui, theme);
+            } else {
+                ui.label("—");
             }
-            copy_feedback(app, ui, theme);
+        }
+        field_label(ui, theme, "Profile folder");
+        ui.add(egui::Label::new(RichText::new(&directory).color(theme.ink)).truncate())
+            .on_hover_text(&directory);
+    });
+}
+
+fn card_metrics(ui: &mut Ui, theme: Theme, snapshot: &Snapshot) {
+    let status = snapshot.status.as_deref();
+    let traffic = snapshot.traffic.aggregate;
+    let rate = |value| format!("{}/s", cairn::traffic::format_bytes(value));
+    let metrics = [
+        (
+            "Validated height",
+            status.map(|status| status.status.height.to_string()),
+            None,
+        ),
+        (
+            "Peer sessions",
+            status.map(|status| status.peer_sessions.to_string()),
+            None,
+        ),
+        (
+            "Pending tx",
+            status.map(|status| status.pending.to_string()),
+            None,
+        ),
+        (
+            "Download",
+            traffic.per_second.map(|value| rate(value.downloaded)),
+            Some((Icon::Download, traffic.total.downloaded)),
+        ),
+        (
+            "Upload",
+            traffic.per_second.map(|value| rate(value.uploaded)),
+            Some((Icon::Upload, traffic.total.uploaded)),
+        ),
+    ];
+    let width = ui.available_width();
+    let per_row = if width >= 600. {
+        5
+    } else if width >= 415. {
+        3
+    } else {
+        2
+    };
+    for group in metrics.chunks(per_row) {
+        ui.columns(per_row, |columns| {
+            for (column, (label, value, transfer)) in columns.iter_mut().zip(group) {
+                let caption = column.horizontal(|ui| {
+                    if let Some((glyph, _)) = transfer {
+                        let (slot, _) =
+                            ui.allocate_exact_size(vec2(14., 14.), egui::Sense::hover());
+                        style::icon(ui.painter(), slot.center(), 13., *glyph, theme.teal);
+                    }
+                    ui.label(RichText::new(*label).size(12.).color(theme.quiet));
+                });
+                let number = column.label(style::figure(
+                    value.as_deref().unwrap_or("—"),
+                    16.,
+                    theme.ink,
+                ));
+                if let Some((_, total)) = transfer {
+                    let text = format!(
+                        "{} this session · encrypted node transport",
+                        cairn::traffic::format_bytes(*total)
+                    );
+                    caption.response.on_hover_text(&text);
+                    number.on_hover_text(text);
+                }
+            }
         });
     }
+}
+
+fn card_endpoint(ui: &mut Ui, theme: Theme, label: &str, endpoint: std::net::SocketAddr) {
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(label).size(12.).color(theme.quiet));
+        let address = endpoint.to_string();
+        ui.add(egui::Label::new(RichText::new(&address).monospace().size(12.)).truncate())
+            .on_hover_text(address);
+    });
 }
 
 fn node_cards(app: &mut NodeApp, ui: &mut Ui, theme: Theme) {
@@ -479,13 +512,33 @@ fn node_cards(app: &mut NodeApp, ui: &mut Ui, theme: Theme) {
                 style::control_row(ui, |ui| {
                     ui.label(network_name(node.config.network));
                     style::signal(ui, theme, state, hue, 13.);
-                    if let Some(status) = &node.snapshot.status {
-                        ui.label(format!(
-                            "Height {} · {} peers",
-                            status.status.height, status.peer_sessions
-                        ));
+                    if node.snapshot.status_stale(std::time::Instant::now()) {
+                        ui.label(RichText::new("Last known chain status").color(theme.amber));
                     }
                 });
+                let connection = node.snapshot.connection.as_deref();
+                let listener =
+                    connection.map_or(node.config.bind, |connection| connection.listener);
+                card_endpoint(
+                    ui,
+                    theme,
+                    if connection.is_some() {
+                        "Listening on"
+                    } else {
+                        "Configured listen"
+                    },
+                    listener,
+                );
+                let advertised = connection
+                    .map(|value| value.peer.endpoint)
+                    .or(node.config.advertise);
+                if let Some(address) = advertised.filter(|address| *address != listener) {
+                    card_endpoint(ui, theme, "Advertised as", address);
+                }
+                card_metrics(ui, theme, &node.snapshot);
+                if let Some(error) = &node.snapshot.save_error {
+                    style::signal(ui, theme, error.as_ref(), theme.amber, 13.);
+                }
                 if let Some(error) = &node.error {
                     style::signal(ui, theme, error, theme.red, 13.);
                 }
@@ -566,6 +619,7 @@ fn setup(app: &mut NodeApp, ui: &mut Ui, theme: Theme) {
                         .start(create)
                         .err()
                         .map_or_else(String::new, |error| error.to_string());
+                    ui.ctx().request_repaint();
                 }
             }
         });
@@ -652,15 +706,6 @@ fn listener_card(app: &mut NodeApp, ui: &mut Ui, theme: Theme) {
 
 fn network(app: &mut NodeApp, ui: &mut Ui, theme: Theme, snapshot: &Snapshot) {
     let phase = app.phase();
-    if let Some(issue) = snapshot
-        .status
-        .as_ref()
-        .and_then(|status| status.peer_issue.as_deref())
-    {
-        style::card(ui, theme, 12, |ui| {
-            style::signal(ui, theme, issue, theme.amber, 13.)
-        });
-    }
     let (network, public_peers, services) = app
         .selected_node()
         .map_or((app.network, app.open_peers, app.services), |node| {
@@ -770,6 +815,23 @@ fn network(app: &mut NodeApp, ui: &mut Ui, theme: Theme, snapshot: &Snapshot) {
                         "Configured bootstrap nodes",
                         &connection.bootstrap_count.to_string(),
                     );
+                    let status = snapshot.status.as_deref();
+                    let message = status.and_then(|status| status.peer_issue.as_deref());
+                    let (label, tone) = if let Some(issue) = message {
+                        (issue.to_owned(), theme.amber)
+                    } else if let Some(at) = status.and_then(|status| status.last_peer_check) {
+                        (
+                            format!(
+                                "Outbound peer checked {} ago",
+                                elapsed(Duration::from_secs(cairn::now().saturating_sub(at)))
+                            ),
+                            theme.quiet,
+                        )
+                    } else {
+                        ("No successful outbound check yet".into(), theme.quiet)
+                    };
+                    ui.add(egui::Label::new(RichText::new(&label).color(tone)).truncate())
+                        .on_hover_text(label);
                 }
             });
         },

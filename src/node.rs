@@ -92,6 +92,7 @@ pub struct Status {
 }
 
 /// Local operator information, separate from the network status response.
+#[derive(Clone)]
 pub struct LocalStatus {
     pub status: Status,
     pub pending: usize,

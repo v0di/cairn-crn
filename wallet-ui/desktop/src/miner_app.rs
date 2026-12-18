@@ -115,6 +115,7 @@ struct Activity {
 #[derive(Clone, Default)]
 struct Snapshot {
     stage: Stage,
+    checking_since: Option<Duration>,
     accepted: u64,
     hashes: u64,
     hashing_time: Duration,
@@ -134,16 +135,15 @@ impl Snapshot {
         self.elapsed = elapsed;
         match event {
             Event::Connecting => {
-                self.stage = Stage::Checking;
-                self.height = None;
-                self.peers = 0;
-                self.note.clear();
-                self.template = None;
-                self.workers = Arc::default();
+                self.checking_since = Some(elapsed);
+                if self.stage == Stage::Idle {
+                    self.stage = Stage::Checking;
+                }
             }
             Event::Template(details) => self.template = Some(Arc::from(details)),
             Event::Hashing { height, peers } => {
                 self.stage = Stage::Hashing;
+                self.checking_since = None;
                 self.height = Some(height);
                 self.peers = peers;
                 self.note.clear();
@@ -170,6 +170,7 @@ impl Snapshot {
             }
             Event::Waiting(error) => {
                 self.stage = Stage::Waiting;
+                self.checking_since = None;
                 self.peers = 0;
                 if !matches!(
                     self.activity.front().map(|item| &item.kind),
@@ -179,6 +180,18 @@ impl Snapshot {
                 }
                 self.note = error;
             }
+        }
+    }
+
+    fn displayed_stage(&self) -> Stage {
+        if self.stage == Stage::Hashing
+            && self
+                .checking_since
+                .is_some_and(|since| self.elapsed.saturating_sub(since) >= Duration::from_secs(1))
+        {
+            Stage::Checking
+        } else {
+            self.stage
         }
     }
 
@@ -328,7 +341,7 @@ impl MinerApp {
         Ok(())
     }
 
-    fn start(&mut self, ctx: &egui::Context) -> RunResult<()> {
+    fn start(&mut self) -> RunResult<()> {
         let network = self.network;
         let reward = crypto::decode_address(network, self.reward.trim())
             .map_err(|_| "Enter a valid CAIRN reward address for the selected network.")?;
@@ -362,7 +375,6 @@ impl MinerApp {
         }));
         let signal = Arc::clone(&stop);
         let worker_state = Arc::clone(&snapshot);
-        let ctx = ctx.clone();
         let thread = thread::Builder::new()
             .name("cairn-miner-desktop".into())
             .spawn(move || {
@@ -382,7 +394,6 @@ impl MinerApp {
                         } else {
                             signal.store(true, Ordering::Relaxed);
                         }
-                        ctx.request_repaint();
                         !signal.load(Ordering::Relaxed)
                     },
                     &meter,
@@ -573,8 +584,22 @@ mod tests {
     }
 
     #[test]
-    fn new_round_discards_worker_snapshot_and_preserves_last_submission_evidence() {
+    fn repeated_rounds_keep_measured_workers_hash_rate_and_submission_visible() {
         let mut snapshot = Snapshot::default();
+        snapshot.record(
+            Event::Hashing {
+                height: 3,
+                peers: 2,
+            },
+            Duration::ZERO,
+        );
+        snapshot.record(
+            Event::Batch {
+                attempts: 2,
+                elapsed: Duration::from_millis(31),
+            },
+            Duration::ZERO,
+        );
         snapshot.record(
             Event::Workers(vec![pow::WorkerBatch {
                 first: 9,
@@ -608,8 +633,32 @@ mod tests {
             Duration::ZERO,
         );
         snapshot.record(Event::Connecting, Duration::ZERO);
-        assert!(snapshot.workers.is_empty());
+        assert_eq!(snapshot.displayed_stage(), Stage::Hashing);
+        assert_eq!(snapshot.height, Some(3));
+        assert_eq!(snapshot.peers, 2);
+        assert_eq!(snapshot.workers[0].attempts, 1);
+        assert_eq!(snapshot.samples.len(), 1);
         assert_eq!(snapshot.submission, Some(([2; 64], 9, true)));
+        snapshot.elapsed = Duration::from_secs(1);
+        assert_eq!(snapshot.displayed_stage(), Stage::Checking);
+        snapshot.record(
+            Event::Waiting("test provider unavailable".into()),
+            Duration::from_secs(2),
+        );
+        snapshot.record(Event::Connecting, Duration::from_secs(3));
+        assert_eq!(snapshot.displayed_stage(), Stage::Waiting);
+        assert_eq!(snapshot.note, "test provider unavailable");
+        assert_eq!(snapshot.workers[0].attempts, 1);
+        snapshot.record(
+            Event::Hashing {
+                height: 4,
+                peers: 1,
+            },
+            Duration::from_secs(4),
+        );
+        assert_eq!(snapshot.displayed_stage(), Stage::Hashing);
+        assert_eq!(snapshot.height, Some(4));
+        assert!(snapshot.note.is_empty());
     }
 
     #[test]
