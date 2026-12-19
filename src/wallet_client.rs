@@ -363,7 +363,7 @@ impl Workspace {
                 })?;
                 self.local_peer = None;
                 self.cancel_review();
-                self.public_wallet = None;
+                self.close_public_scan();
                 self.last_contact = Some(now());
                 self.profile_with_cached_balance(&self.preferences()?)
             }
@@ -638,7 +638,7 @@ impl Workspace {
             );
             Ok(())
         })?;
-        self.cancel_review();
+        self.lock();
         self.selected = Some(Selected {
             id,
             reference,
@@ -809,7 +809,7 @@ impl Workspace {
             self.local_peer = None;
         }
         self.cancel_review();
-        self.public_wallet = None;
+        self.close_public_scan();
         let prefs = self.preferences()?;
         if op == "rename-node" {
             self.profile(&prefs)
@@ -893,6 +893,9 @@ impl Workspace {
             .as_ref()
             .is_none_or(|session| !session.matches(mode, &peers, owner))
         {
+            if let Some(public) = &mut self.public_wallet {
+                public.remember_scan(&wallet.cache, true);
+            }
             self.public_wallet = Some(PublicWallet::new(
                 self.network,
                 mode,
@@ -922,6 +925,7 @@ impl Workspace {
         let mut node = self.connected_status(peer, status);
         if let (Some(public), Some(wallet)) = (&mut self.public_wallet, &self.selected) {
             public.remember_checkpoint(&wallet.cache, status);
+            public.remember_scan(&wallet.cache, false);
         }
         let public = self
             .public_wallet
@@ -1355,8 +1359,20 @@ impl Workspace {
 
     fn lock(&mut self) {
         self.review = None;
+        self.close_public_scan();
         self.selected = None;
-        self.public_wallet = None;
+    }
+
+    fn close_public_scan(&mut self) {
+        if let (Some(mut public), Some(wallet)) = (self.public_wallet.take(), &self.selected) {
+            public.remember_scan(&wallet.cache, true);
+        }
+    }
+}
+
+impl Drop for Workspace {
+    fn drop(&mut self) {
+        self.close_public_scan();
     }
 }
 

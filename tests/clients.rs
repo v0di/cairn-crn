@@ -1,12 +1,17 @@
 use cairn::{
-    Network, crypto, node,
+    Network, crypto,
+    ledger::Block,
+    node,
     operator::{Launch, RunningNode},
+    pow::{self, MEMORY_KIB},
+    store::Store,
     wallet::Recovery,
     wallet_client::Workspace,
 };
 use serde_json::{Value, json};
 use std::{
     path::PathBuf,
+    sync::atomic::AtomicBool,
     thread,
     time::{Duration, Instant},
 };
@@ -392,6 +397,15 @@ fn public_wallet_verifies_and_reserves_payments_without_an_authorized_identity()
         );
     }
     assert_eq!(view["view"]["balance"]["unconfirmed"], "0");
+    drop(wallet);
+    let mut wallet = Workspace::open(&profile.0, network.name()).unwrap();
+    wallet.execute(json!({"op":"unlock"}), password).unwrap();
+    let public_restart = wallet.execute(refresh.clone(), &[]).unwrap();
+    assert_eq!(
+        public_restart["node"]["walletSync"]["scannedHeight"],
+        tip.height
+    );
+    assert_eq!(public_restart["view"]["balance"], view["view"]["balance"]);
     let mut receiver = Workspace::open(&profile.0.join("receiver"), network.name()).unwrap();
     receiver.execute(connect(other, "trusted"), &[]).unwrap();
     receiver
@@ -486,48 +500,143 @@ fn public_wallet_verifies_and_reserves_payments_without_an_authorized_identity()
         .execute(json!({"op":"payment-status","txid":receipt["txid"]}), &[])
         .unwrap();
     assert_eq!(payment["state"], "confirmed");
+    let fork_height = payment["height"].as_u64().unwrap() as u32 - 1;
+    drop(receiver);
     second.stop().unwrap();
     wallet.execute(connect(peer, "trusted"), &[]).unwrap();
+    let changed_policy = wallet.execute(refresh.clone(), &[]).unwrap();
+    assert_eq!(changed_policy["node"]["walletSync"]["scannedHeight"], 8);
+    assert!(changed_policy["view"].is_null());
+    drop(wallet);
+    let mut wallet = Workspace::open(&profile.0, network.name()).unwrap();
+    wallet.execute(json!({"op":"unlock"}), password).unwrap();
+    let resumed_partial = wallet.execute(refresh.clone(), &[]).unwrap();
+    assert_eq!(resumed_partial["node"]["walletSync"]["scannedHeight"], 16);
+    assert!(resumed_partial["view"].is_null());
     wait_until(|| {
         view = wallet.execute(refresh.clone(), &[]).unwrap();
         view["node"]["walletSync"]["complete"] == true
     });
+    drop(wallet);
     let mut reopened = Workspace::open(&profile.0, network.name()).unwrap();
     let resumed = reopened.execute(json!({"op":"unlock"}), password).unwrap();
-    let header_cache = profile.0.join("wallet-workspace-v1/regtest").join(format!(
-        "{}.headers.cache",
-        resumed["walletId"].as_str().unwrap()
-    ));
+    let id = resumed["walletId"].as_str().unwrap();
+    let cache_root = profile.0.join("wallet-workspace-v1/regtest");
+    let header_cache = cache_root.join(format!("{id}.headers.cache"));
+    let scan_cache = cache_root.join(format!("{id}.scan.cache"));
     assert_eq!(
         resumed["cachedView"]["balance"]["confirmed"],
         view["view"]["balance"]["confirmed"]
     );
     let resumed = reopened.execute(refresh.clone(), &[]).unwrap();
     assert_eq!(resumed["node"]["walletSync"]["verifiedHeight"], tip.height);
-    assert!(
-        resumed["node"]["walletSync"]["scannedHeight"]
-            .as_u64()
-            .unwrap()
-            <= 8
-    );
-    assert!(resumed["view"].is_null());
-    wait_until(|| {
-        reopened.execute(refresh.clone(), &[]).unwrap()["view"]["balance"]["confirmed"]
-            == view["view"]["balance"]["confirmed"]
-    });
+    assert_eq!(resumed["node"]["walletSync"]["scannedHeight"], tip.height);
+    assert_eq!(resumed["view"]["balance"], view["view"]["balance"]);
+    assert_eq!(resumed["view"]["history"], view["view"]["history"]);
     reopened.execute(json!({"op":"lock"}), &[]).unwrap();
     assert!(reopened.execute(refresh.clone(), &[]).unwrap()["view"].is_null());
+    reopened.execute(json!({"op":"unlock"}), password).unwrap();
+    assert_eq!(
+        reopened.execute(refresh.clone(), &[]).unwrap()["node"]["walletSync"]["scannedHeight"],
+        tip.height
+    );
     drop(reopened);
+
+    let mut ciphertext = std::fs::read(&scan_cache).unwrap();
+    ciphertext[12] ^= 1;
+    std::fs::write(&scan_cache, ciphertext).unwrap();
+    let mut reopened = Workspace::open(&profile.0, network.name()).unwrap();
+    reopened.execute(json!({"op":"unlock"}), password).unwrap();
+    let cold = reopened.execute(refresh.clone(), &[]).unwrap();
+    assert_eq!(cold["node"]["walletSync"]["verifiedHeight"], tip.height);
+    assert_eq!(cold["node"]["walletSync"]["scannedHeight"], 8);
+    assert!(cold["view"].is_null());
+    wait_until(|| {
+        reopened.execute(refresh.clone(), &[]).unwrap()["view"]["balance"]
+            == view["view"]["balance"]
+    });
+    drop(reopened);
+
     let mut ciphertext = std::fs::read(&header_cache).unwrap();
     assert!(ciphertext.len() >= 20 * cairn::pow::HEADER_BYTES);
     ciphertext[12] ^= 1;
     std::fs::write(&header_cache, ciphertext).unwrap();
     let mut reopened = Workspace::open(&profile.0, network.name()).unwrap();
     assert!(reopened.execute(json!({"op":"unlock"}), password).unwrap()["cachedView"].is_object());
-    let cold = reopened.execute(refresh, &[]).unwrap();
+    let cold = reopened.execute(refresh.clone(), &[]).unwrap();
     assert_eq!(cold["node"]["walletSync"]["verifiedHeight"], 16);
-    assert_eq!(cold["node"]["walletSync"]["scannedHeight"], 8);
+    assert_eq!(cold["node"]["walletSync"]["scannedHeight"], 0);
     assert!(cold["view"].is_null());
+    wait_until(|| {
+        reopened.execute(refresh.clone(), &[]).unwrap()["view"]["balance"]
+            == view["view"]["balance"]
+    });
+    drop(reopened);
+
+    // Keep the advertised identity and replace the confirmed payment while the wallet is closed.
+    first.stop().unwrap();
+    let mut config = launch("first", vec![]);
+    config.bind = peer.endpoint;
+    let archive = config.directory.join("chain.redb");
+    let mut store = Store::open(network, &archive, cairn::now()).unwrap();
+    let original_times: Vec<_> = (fork_height + 1..=tip.height)
+        .map(|height| {
+            let id = store.chain().active_id(height).unwrap().unwrap();
+            Block::decode(&store.block_bytes(&id).unwrap().unwrap())
+                .unwrap()
+                .header
+                .time
+        })
+        .collect();
+    let extra_time = original_times.last().unwrap() + 1;
+    let mut parent = store.chain().active_id(fork_height).unwrap().unwrap();
+    for (index, time) in original_times.into_iter().chain([extra_time]).enumerate() {
+        let mut block = store
+            .chain()
+            .template(&parent, time, index as u64, [37; 64], vec![])
+            .unwrap();
+        block.header = pow::mine(&block.header, 2048, 1, MEMORY_KIB, &AtomicBool::new(false))
+            .unwrap()
+            .expect("bounded test mining");
+        parent = block.header.id();
+        store.accept(block, cairn::now()).unwrap();
+    }
+    assert_eq!(store.tip_id(), parent);
+    let (spendable, immature) = store.chain().balance(&owner).unwrap();
+    assert_eq!(spendable + immature, u64::from(fork_height) * 5_000_000_000);
+    drop(store);
+    let mut first =
+        RunningNode::start_with_services(config, b"isolated operator fixture", false, service)
+            .unwrap();
+    let mut reopened = Workspace::open(&profile.0, network.name()).unwrap();
+    reopened.execute(json!({"op":"unlock"}), password).unwrap();
+    let mut next = reopened.execute(refresh.clone(), &[]).unwrap();
+    assert_eq!(next["node"]["walletSync"]["scannedHeight"], tip.height + 1);
+    wait_until(|| {
+        next = reopened.execute(refresh.clone(), &[]).unwrap();
+        next["node"]["walletSync"]["complete"] == true
+    });
+    assert_eq!(
+        next["view"]["balance"]["confirmed"],
+        (spendable + immature).to_string()
+    );
+    assert_eq!(next["view"]["balance"]["spendable"], spendable.to_string());
+    assert!(
+        next["view"]["history"]["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|entry| entry["txid"] != receipt["txid"])
+    );
+    drop(reopened);
+    let mut reopened = Workspace::open(&profile.0, network.name()).unwrap();
+    reopened.execute(json!({"op":"unlock"}), password).unwrap();
+    let resumed = reopened.execute(refresh.clone(), &[]).unwrap();
+    assert_eq!(
+        resumed["node"]["walletSync"]["scannedHeight"],
+        tip.height + 1
+    );
+    wait_until(|| reopened.execute(refresh.clone(), &[]).unwrap()["view"] == next["view"]);
     first.stop().unwrap();
 }
 

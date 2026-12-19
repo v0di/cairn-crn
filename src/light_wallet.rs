@@ -1,5 +1,7 @@
 //! Local wallet accounting over checked headers and compact block filters.
 
+mod checkpoint;
+
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::Path,
@@ -277,6 +279,10 @@ impl WalletScan {
 
     pub(crate) fn scanned_height(&self) -> u32 {
         self.scanned.len().saturating_sub(1) as u32
+    }
+
+    pub(crate) fn scanned_tip(&self) -> Digest {
+        self.scanned[self.scanned.len() - 1]
     }
 
     pub(crate) fn reserved_by(

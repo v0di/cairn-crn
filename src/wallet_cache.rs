@@ -12,6 +12,7 @@ use zeroize::Zeroizing;
 use crate::{Network, RunResult, ledger::Block, now, wallet::Recovery, wallet_file};
 
 pub(crate) const HEADER_CACHE_LIMIT: usize = 64 * 1024 * 1024;
+pub(crate) const SCAN_CACHE_LIMIT: usize = 64 * 1024 * 1024;
 const BALANCE_CACHE_LIMIT: usize = 2048;
 const NONCE_BYTES: usize = 12;
 const TAG_BYTES: usize = 16;
@@ -82,8 +83,16 @@ impl WalletCache {
         self.write("headers", Zeroizing::new(bytes), HEADER_CACHE_LIMIT)
     }
 
+    pub(crate) fn scan(&self) -> RunResult<Zeroizing<Vec<u8>>> {
+        self.read("scan", SCAN_CACHE_LIMIT)
+    }
+
+    pub(crate) fn save_scan(&self, bytes: Vec<u8>) -> RunResult<()> {
+        self.write("scan", Zeroizing::new(bytes), SCAN_CACHE_LIMIT)
+    }
+
     pub(crate) fn remove(root: &Path, wallet_id: &str) {
-        for kind in ["balance", "headers"] {
+        for kind in ["balance", "headers", "scan"] {
             let _ = fs::remove_file(root.join(format!("{wallet_id}.{kind}.cache")));
         }
     }

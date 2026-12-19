@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.4
+
+- Resume wallet scans from an encrypted local checkpoint when reopening. Rewind confirmed history and balances to the common block after a reorganization. Rebuild the scan when its checkpoint cannot be used.
+
 ## 0.9.3
 
 - Show node details and live traffic in compact cards, with two columns when the window has room.

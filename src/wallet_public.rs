@@ -58,6 +58,10 @@ pub(super) struct PublicWallet {
     owner: Digest,
     pub(super) headers: HeaderChain,
     pub(super) scan: WalletScan,
+    restored_scan: Option<WalletScan>,
+    saved_scan: Option<Digest>,
+    complete_scan_attempted: bool,
+    scan_checkpoint_after: Option<Instant>,
     cursors: BTreeMap<Digest, Digest>,
     pages: BTreeMap<Digest, VecDeque<Header>>,
     checkpoint_height: u32,
@@ -85,12 +89,22 @@ impl PublicWallet {
         let headers = HeaderChain::restore_wallet_checkpoint(network, cache)
             .or_else(|_| HeaderChain::new(network))?;
         let checkpoint_height = headers.tip().height;
+        let trusted = (mode == Mode::Trusted).then(|| peers[0].id);
+        let restored_scan = cache
+            .scan()
+            .ok()
+            .and_then(|bytes| WalletScan::decode_checkpoint(network, owner, trusted, &bytes).ok());
+        let saved_scan = restored_scan.as_ref().map(WalletScan::scanned_tip);
         Ok(Self {
             mode,
             peers,
             owner,
             headers,
             scan: WalletScan::new(network, [owner]),
+            restored_scan,
+            saved_scan,
+            complete_scan_attempted: false,
+            scan_checkpoint_after: None,
             cursors: BTreeMap::new(),
             pages: BTreeMap::new(),
             checkpoint_height,
@@ -223,13 +237,22 @@ impl PublicWallet {
             _ => FilterPolicy::RequireTwoNodes,
         };
         let headers_ready = completed && self.cursors.is_empty();
+        if self
+            .restored_scan
+            .as_ref()
+            .is_some_and(|scan| headers_ready || self.headers.tip().height >= scan.scanned_height())
+            && let Some(mut scan) = self.restored_scan.take()
+        {
+            scan.rewind(&self.headers);
+            self.scan = scan;
+        }
         if usable.len() < minimum {
             self.scan.rewind(&self.headers);
             self.issue = Some("wallet-filter-quorum-unavailable");
         } else if headers_ready && matches_winner.is_none() {
             self.scan.rewind(&self.headers);
             self.issue = Some("wallet-verified-tip-unavailable");
-        } else {
+        } else if self.restored_scan.is_none() {
             // The active verified prefix is safe to scan while later headers are pending.
             // Balances and payment operations still wait for the checked, fully scanned tip.
             match self
@@ -367,6 +390,30 @@ impl PublicWallet {
         self.checkpoint_after = Some(Instant::now() + Duration::from_secs(60));
         if self.headers.save_wallet_checkpoint(cache).is_ok() {
             self.checkpoint_height = height;
+        }
+    }
+
+    pub(super) fn remember_scan(&mut self, cache: &WalletCache, flush: bool) {
+        let tip = self.scan.scanned_tip();
+        if self.restored_scan.is_some()
+            || self.saved_scan == Some(tip)
+            || (self.saved_scan.is_none() && self.scan.scanned_height() == 0)
+        {
+            return;
+        }
+        let first_complete = self.ready && !self.complete_scan_attempted;
+        let now = Instant::now();
+        if !flush && !first_complete && self.scan_checkpoint_after.is_some_and(|after| now < after)
+        {
+            return;
+        }
+        self.complete_scan_attempted |= self.ready;
+        self.scan_checkpoint_after = Some(now + Duration::from_secs(15));
+        let trusted = (self.mode == Mode::Trusted).then(|| self.peers[0].id);
+        if let Ok(bytes) = self.scan.encode_checkpoint(trusted)
+            && cache.save_scan(bytes).is_ok()
+        {
+            self.saved_scan = Some(tip);
         }
     }
 

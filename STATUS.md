@@ -1,6 +1,8 @@
 # Cairn release status
 
-The 0.9.3 update gives Node a denser two-column overview at wide widths and starts wallet scans while header verification is still in progress. See the [operator layout](docs/OPERATOR_DASHBOARD_VALIDATION.md) and [wallet catch-up](docs/LIVE_WALLET_VALIDATION.md#cached-balances-and-verified-headers) records.
+The 0.9.4 wallet resumes a saved scan after reopening and rolls back displaced history after a chain reorganization. See the [wallet catch-up](docs/LIVE_WALLET_VALIDATION.md#cached-balances-and-verified-headers) record.
+
+The 0.9.3 update gives Node a denser two-column overview at wide widths and starts wallet scans while header verification is still in progress. See the [operator layout](docs/OPERATOR_DASHBOARD_VALIDATION.md) record.
 
 The 0.9.2 update adds saved local Node profiles, per-node traffic on the overview, and stable live measurements in Node and Miner. The [operator update record](docs/OPERATOR_DASHBOARD_VALIDATION.md) describes storage and validation.
 
