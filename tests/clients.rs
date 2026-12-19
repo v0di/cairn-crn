@@ -35,6 +35,71 @@ impl Drop for Profile {
 }
 
 #[test]
+fn miner_reports_verified_height_and_template_before_hashing() {
+    use cairn::miner::{self, Event};
+    let profile = Profile::new();
+    let network = Network::Regtest;
+    let config = Launch {
+        network,
+        directory: profile.0.join("miner-node"),
+        bind: "127.0.0.1:0".parse().unwrap(),
+        advertise: None,
+        bootstrap: Vec::new(),
+        wallet_ids: Default::default(),
+        open_peers: true,
+    };
+    let mut server = RunningNode::start_with_services(
+        config,
+        b"isolated miner fixture",
+        true,
+        node::PublicServices {
+            wallet_sync: false,
+            mining: true,
+        },
+    )
+    .unwrap();
+    let mut stages = Vec::new();
+    let stop = AtomicBool::new(false);
+    miner::mine(
+        miner::Config {
+            network,
+            endpoints: &[server.advertised_peer()],
+            discover: false,
+            reward: [8; 64],
+            workers: 1,
+            memory_kib: MEMORY_KIB,
+        },
+        &stop,
+        |event| {
+            match event {
+                Event::Connecting => stages.push("connect"),
+                Event::Checking {
+                    verified_height: 0,
+                    reported_height: Some(0),
+                    node: 1,
+                    nodes: 1,
+                } => stages.push("check"),
+                Event::RequestingTemplate { verified_height: 0 } => stages.push("request"),
+                Event::Template(_) => stages.push("template"),
+                Event::Hashing {
+                    height: 1,
+                    peers: 1,
+                } => {
+                    stages.push("hash");
+                    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+                    return false;
+                }
+                unexpected => panic!("unexpected mining event: {unexpected:?}"),
+            }
+            true
+        },
+    )
+    .unwrap();
+    assert_eq!(stages, ["connect", "check", "request", "template", "hash"]);
+    server.stop().unwrap();
+}
+
+#[test]
 fn address_only_wallet_trust_is_explicit_persistent_and_bound_to_the_review() {
     let profile = Profile::new();
     let network = Network::Regtest;

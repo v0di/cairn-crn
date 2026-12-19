@@ -20,10 +20,11 @@ try {
     $stderr = $process.StandardError.ReadToEndAsync()
     $exited = $process.WaitForExit($TimeoutSeconds * 1000)
     $marker = Join-Path $directory 'startup-verified'
-    $rendered = (Test-Path -LiteralPath $marker) -and (Get-Content -LiteralPath $marker) -ceq 'regtest locked'
+    $rendered = (Test-Path -LiteralPath $marker) -and (Get-Content -LiteralPath $marker) -ceq 'regtest locked; 12 dialog cycles'
     $clean = $exited -and $process.ExitCode -eq 0
     [ordered]@{
         workspaceRendered = $rendered
+        authDialogCycles = if ($rendered) { 12 } else { 0 }
         cleanExit = $clean
         seconds = [Math]::Round($clock.Elapsed.TotalSeconds, 2)
         sha256 = (Get-FileHash -LiteralPath $binary).Hash.ToLowerInvariant()

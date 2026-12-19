@@ -351,6 +351,8 @@ final class WalletPane {
 
     enum HeaderState {
         CONNECTED("Connected"), SYNCING("Syncing"), WAITING("Waiting for peers"),
+        WALLET_SYNCING("Wallet syncing"), WALLET_WAITING("Waiting for nodes"),
+        WALLET_PAUSED("Scan paused"),
         STALLED("Sync stalled"), CHECKING_CHAIN("Checking chain"), CHAIN_OFFLINE("Chain offline"),
         OFFLINE("Offline"), RETRYING("Reconnecting"), BEHIND("Node behind"),
         CHECKING("Checking"), NO_NODE("No node");
@@ -360,10 +362,10 @@ final class WalletPane {
 
         int dotColor(Ink.Palette palette){
             return switch(this){
-                case CONNECTED,SYNCING,WAITING,STALLED,CHECKING_CHAIN,CHAIN_OFFLINE,BEHIND->palette.green();
+                case CONNECTED,SYNCING,WAITING,STALLED,CHECKING_CHAIN,CHAIN_OFFLINE,BEHIND,WALLET_SYNCING->palette.green();
                 case OFFLINE->palette.red();
                 case NO_NODE->palette.quiet();
-                case CHECKING,RETRYING->palette.amber();
+                case CHECKING,RETRYING,WALLET_WAITING,WALLET_PAUSED->palette.amber();
             };
         }
     }
@@ -385,9 +387,24 @@ final class WalletPane {
         };
     }
 
-    void updateNetworkHeader(JSONObject status){
+    static HeaderState walletHeaderState(String connection,String phase,boolean hasEndpoint,
+                                         boolean scanPending,String scanProblem){
+        if(connection.equals("connected")&&scanPending){
+            return switch(scanProblem){
+                case ""->HeaderState.WALLET_SYNCING;
+                case "wallet-filter-quorum-unavailable"->HeaderState.WALLET_WAITING;
+                default->HeaderState.WALLET_PAUSED;
+            };
+        }
+        return networkHeaderState(connection,phase,hasEndpoint);
+    }
+
+    void updateNetworkHeader(JSONObject status,boolean walletOpen){
         if(headerNetwork==null)return;
-        HeaderState state=networkHeaderState(status.optString("state"),syncPhase(status),hasHeaderEndpoint());
+        JSONObject scan=status.optJSONObject("walletSync");
+        boolean pending=walletOpen&&scan!=null&&Boolean.FALSE.equals(scan.opt("complete"));
+        String problem=scan==null||scan.isNull("problem")?"":scan.optString("problem","");
+        HeaderState state=walletHeaderState(status.optString("state"),syncPhase(status),hasHeaderEndpoint(),pending,problem);
         if(state==headerState)return;
         headerState=state;
         headerDot.setBackground(ui.surface(state.dotColor(ui.p),10,0));

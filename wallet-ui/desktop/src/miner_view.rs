@@ -4,7 +4,7 @@ use cairn::{Network, crypto, node::Peer, pow, service_discovery::MAX_CONNECTIONS
 use cairn_wallet_desktop::style::{self, Icon, Theme};
 use eframe::egui::{self, RichText, Ui, vec2};
 
-use super::{ActivityKind, MinerApp, Screen, Snapshot, Stage};
+use super::{ActivityKind, ChainCheck, MinerApp, Screen, Snapshot, Stage};
 
 const NAVIGATION: [(Screen, &str, Icon); 5] = [
     (Screen::Overview, "Overview", Icon::Dashboard),
@@ -69,6 +69,25 @@ fn header(app: &mut MinerApp, ui: &mut Ui, theme: Theme, snapshot: &Snapshot) {
         }
         ui.label(RichText::new(network_name(app.network)).color(theme.quiet));
         style::signal(ui, theme, label, hue, 13.);
+        if label == "Checking chain" {
+            let detail = match snapshot.check {
+                Some(ChainCheck::Headers {
+                    verified,
+                    reported,
+                    node,
+                    nodes,
+                }) => {
+                    let target =
+                        reported.map_or(String::new(), |height| format!(" · Node height {height}"));
+                    format!("Verified height {verified}{target} · Node {node}/{nodes}")
+                }
+                Some(ChainCheck::Template { verified }) => {
+                    format!("Verified height {verified} · Requesting work")
+                }
+                None => "Connecting to mining nodes".into(),
+            };
+            ui.add(egui::Label::new(RichText::new(detail).color(theme.quiet)).wrap());
+        }
     });
 }
 

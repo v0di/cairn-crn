@@ -116,6 +116,7 @@ struct Activity {
 struct Snapshot {
     stage: Stage,
     checking_since: Option<Duration>,
+    check: Option<ChainCheck>,
     accepted: u64,
     hashes: u64,
     hashing_time: Duration,
@@ -130,13 +131,51 @@ struct Snapshot {
     activity: VecDeque<Activity>,
 }
 
+#[derive(Clone, Copy)]
+enum ChainCheck {
+    Headers {
+        verified: u32,
+        reported: Option<u32>,
+        node: usize,
+        nodes: usize,
+    },
+    Template {
+        verified: u32,
+    },
+}
+
 impl Snapshot {
     fn record(&mut self, event: Event, elapsed: Duration) {
         self.elapsed = elapsed;
         match event {
             Event::Connecting => {
                 self.checking_since = Some(elapsed);
-                if self.stage == Stage::Idle {
+                self.check = None;
+                if self.stage != Stage::Hashing {
+                    self.stage = Stage::Checking;
+                }
+            }
+            Event::Checking {
+                verified_height,
+                reported_height,
+                node,
+                nodes,
+            } => {
+                self.check = Some(ChainCheck::Headers {
+                    verified: verified_height,
+                    reported: reported_height,
+                    node,
+                    nodes,
+                });
+                if self.stage != Stage::Hashing {
+                    self.stage = Stage::Checking;
+                }
+            }
+            Event::RequestingTemplate { verified_height } => {
+                self.check = Some(ChainCheck::Template {
+                    verified: verified_height,
+                });
+                if self.stage != Stage::Hashing {
                     self.stage = Stage::Checking;
                 }
             }
@@ -144,6 +183,7 @@ impl Snapshot {
             Event::Hashing { height, peers } => {
                 self.stage = Stage::Hashing;
                 self.checking_since = None;
+                self.check = None;
                 self.height = Some(height);
                 self.peers = peers;
                 self.note.clear();
@@ -171,6 +211,7 @@ impl Snapshot {
             Event::Waiting(error) => {
                 self.stage = Stage::Waiting;
                 self.checking_since = None;
+                self.check = None;
                 self.peers = 0;
                 if !matches!(
                     self.activity.front().map(|item| &item.kind),
@@ -581,6 +622,50 @@ mod tests {
         app.node_input = cairn::node::invitation(node);
         assert!(app.add_node(node).is_err());
         assert_eq!(app.endpoints, [node]);
+    }
+
+    #[test]
+    fn checked_height_and_template_progress_are_kept_until_hashing_starts() {
+        let mut snapshot = Snapshot::default();
+        snapshot.record(Event::Connecting, Duration::ZERO);
+        snapshot.record(
+            Event::Checking {
+                verified_height: 16,
+                reported_height: Some(72),
+                node: 1,
+                nodes: 2,
+            },
+            Duration::from_secs(1),
+        );
+        assert!(matches!(snapshot.displayed_stage(), Stage::Checking));
+        assert!(matches!(
+            snapshot.check,
+            Some(ChainCheck::Headers {
+                verified: 16,
+                reported: Some(72),
+                node: 1,
+                nodes: 2,
+            })
+        ));
+        snapshot.record(
+            Event::RequestingTemplate {
+                verified_height: 72,
+            },
+            Duration::from_secs(2),
+        );
+        assert!(matches!(
+            snapshot.check,
+            Some(ChainCheck::Template { verified: 72 })
+        ));
+        snapshot.record(
+            Event::Hashing {
+                height: 73,
+                peers: 2,
+            },
+            Duration::from_secs(3),
+        );
+        assert!(matches!(snapshot.displayed_stage(), Stage::Hashing));
+        assert!(snapshot.check.is_none());
     }
 
     #[test]

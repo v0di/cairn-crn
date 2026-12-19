@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.9.5
+
+- Show the miner's verified height and the node's reported height during chain checks. The header also shows when the miner requests a work template.
+- Show wallet filter synchronization in the Windows and Android headers. Wallet sync details retain the scanned and verified heights.
+- Use the standard dimmed unlock backdrop on desktop. The custom OpenGL framebuffer callback has been removed.
+
 ## 0.9.4
 
 - Resume wallet scans from an encrypted local checkpoint when reopening. Rewind confirmed history and balances to the common block after a reorganization. Rebuild the scan when its checkpoint cannot be used.

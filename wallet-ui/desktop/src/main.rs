@@ -1,8 +1,6 @@
-#![deny(unsafe_code)]
+#![forbid(unsafe_code)]
 #![cfg_attr(all(target_os = "windows", not(test)), windows_subsystem = "windows")]
 
-#[allow(unsafe_code)]
-mod backdrop;
 mod dialogs;
 mod local_profiles;
 mod model;
@@ -105,7 +103,7 @@ struct Wallet {
     refresh_pending: bool,
     lock_pending: bool,
     identity_ready: bool,
-    smoke_test: bool,
+    smoke_frames: u8,
     watch_scope: Option<WatchScope>,
     watch_pending: bool,
     watch_after: Instant,
@@ -202,7 +200,7 @@ impl Wallet {
             refresh_pending: false,
             lock_pending: false,
             identity_ready: false,
-            smoke_test: false,
+            smoke_frames: 0,
             watch_scope: None,
             watch_pending: false,
             watch_after: Instant::now(),
@@ -267,7 +265,7 @@ impl Wallet {
     fn live(ctx: &egui::Context, root: PathBuf, network: cairn::Network, smoke_test: bool) -> Self {
         let mut app = Self::new(ctx, root);
         app.network = network.name().into();
-        app.smoke_test = smoke_test;
+        app.smoke_frames = if smoke_test { 24 } else { 0 };
         app.appearance = preferences::appearance(&app.root).into();
         app.idle_minutes = preferences::Preferences::load(&app.root).idle_minutes;
         app.service = Some(Service::start(app.root.clone(), ctx.clone()));
@@ -839,6 +837,18 @@ impl Wallet {
                         });
                     }
                     let (status, color) = match self.node["state"].as_str() {
+                        Some("connected") if wallet_syncing(&self.node, self.locked()) => (
+                            match self.node["walletSync"]["problem"].as_str() {
+                                Some("wallet-filter-quorum-unavailable") => "Waiting for nodes",
+                                Some(_) => "Scan paused",
+                                None => "Wallet syncing",
+                            },
+                            if self.node["walletSync"]["problem"].is_null() {
+                                theme.green
+                            } else {
+                                theme.amber
+                            },
+                        ),
                         Some("connected") => (
                             node_view::sync_label(&self.node)
                                 .filter(|label| *label != "Peers checked")
@@ -890,10 +900,8 @@ impl Wallet {
                             theme.hover_fill(theme.fill),
                         );
                     }
-                    if info
-                        .on_hover_text("Chain synchronization details")
-                        .clicked()
-                    {
+                    let details = wallet_sync_details(&self.node, self.locked());
+                    if info.on_hover_text(details).clicked() {
                         self.sync_open = true;
                     }
                     let left = bounds.left() + 4.;
@@ -1838,13 +1846,37 @@ impl eframe::App for Wallet {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.process(&ctx);
-        if self.smoke_test && self.profile["network"] == "regtest" && self.profile["locked"] == true
+        if self.smoke_frames > 0
+            && self.profile["network"] == "regtest"
+            && self.profile["locked"] == true
         {
-            if model::write_new(&self.root.join("startup-verified"), b"regtest locked").is_err() {
-                self.fail("smoke-marker");
+            if self.smoke_frames.is_multiple_of(2) {
+                self.open_auth(AuthDialog::Unlock);
+            } else {
+                self.dismiss_auth();
             }
-            self.smoke_test = false;
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            if self.smoke_frames.is_multiple_of(6) {
+                let narrow = self.smoke_frames.is_multiple_of(12);
+                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(if narrow {
+                    vec2(440., 610.)
+                } else {
+                    vec2(1280., 800.)
+                }));
+            }
+            self.smoke_frames -= 1;
+            if self.smoke_frames == 0 {
+                if model::write_new(
+                    &self.root.join("startup-verified"),
+                    b"regtest locked; 12 dialog cycles",
+                )
+                .is_err()
+                {
+                    self.fail("smoke-marker");
+                }
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            } else {
+                ctx.request_repaint_after(Duration::from_millis(45));
+            }
         }
         if ctx.input(|i| i.viewport().close_requested()) && self.mining_active() {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
@@ -1924,17 +1956,32 @@ impl eframe::App for Wallet {
                     });
                 });
         });
-        let locked_backdrop = self.auth == Some(AuthDialog::Unlock);
-        if locked_backdrop {
-            backdrop::blur(ui.painter(), ctx.content_rect());
-        }
         self.dialogs(&ctx, theme);
-        if !locked_backdrop {
+        if self.auth != Some(AuthDialog::Unlock) {
             self.toast(&ctx, theme);
         }
         #[cfg(feature = "visual-fixtures")]
         self.capture(&ctx);
     }
+}
+
+fn wallet_syncing(node: &Value, locked: bool) -> bool {
+    !locked && node["walletSync"]["complete"] == false
+}
+
+fn wallet_sync_details(node: &Value, locked: bool) -> String {
+    if node["state"] == "connected"
+        && wallet_syncing(node, locked)
+        && let (Some(scanned), Some(verified)) = (
+            node["walletSync"]["scannedHeight"].as_u64(),
+            node["walletSync"]["verifiedHeight"].as_u64(),
+        )
+    {
+        return format!(
+            "Wallet sync · Scanned {scanned} / {verified} verified\nOpen synchronization details"
+        );
+    }
+    "Chain synchronization details".into()
 }
 
 fn activity_status(row: &Value) -> &'static str {
@@ -2653,6 +2700,27 @@ mod interface_tests {
             {"id":"external","active":true,"local":false}
         ]);
         assert_eq!(app.active_node().unwrap()["id"], "external");
+    }
+
+    #[test]
+    fn wallet_sync_tooltip_uses_verified_and_scanned_heights_only_when_active() {
+        let mut node = json!({"state":"connected","walletSync":{
+            "complete":false,"scannedHeight":42,"verifiedHeight":61
+        }});
+        assert!(wallet_syncing(&node, false));
+        assert!(wallet_sync_details(&node, false).contains("Scanned 42 / 61 verified"));
+        assert!(!wallet_syncing(&node, true));
+        assert_eq!(
+            wallet_sync_details(&node, true),
+            "Chain synchronization details"
+        );
+        node["state"] = json!("disconnected");
+        assert_eq!(
+            wallet_sync_details(&node, false),
+            "Chain synchronization details"
+        );
+        node["walletSync"]["complete"] = json!(true);
+        assert!(!wallet_syncing(&node, false));
     }
 
     #[test]

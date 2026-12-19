@@ -23,12 +23,33 @@ pub struct Config<'a> {
 #[derive(Debug)]
 pub enum Event {
     Connecting,
+    Checking {
+        verified_height: u32,
+        reported_height: Option<u32>,
+        node: usize,
+        nodes: usize,
+    },
+    RequestingTemplate {
+        verified_height: u32,
+    },
     Template(Box<TemplateDetails>),
-    Hashing { height: u32, peers: usize },
-    Batch { attempts: u64, elapsed: Duration },
+    Hashing {
+        height: u32,
+        peers: usize,
+    },
+    Batch {
+        attempts: u64,
+        elapsed: Duration,
+    },
     Workers(Vec<pow::WorkerBatch>),
-    Submitting { id: Digest, nonce: u64 },
-    Accepted { height: u32, id: Digest },
+    Submitting {
+        id: Digest,
+        nonce: u64,
+    },
+    Accepted {
+        height: u32,
+        id: Digest,
+    },
     Waiting(String),
 }
 
@@ -123,10 +144,37 @@ fn round(
         traffic,
     )?;
     let mut synced = Vec::new();
-    for (peer, mut client) in sessions.drain(..) {
-        if headers.synchronize(&mut client, stop).is_ok() {
-            synced.push((peer, client));
+    let nodes = sessions.len();
+    for (index, (peer, mut client)) in sessions.drain(..).enumerate() {
+        let reported_height = client.status().ok().map(|status| status.height);
+        let mut cursor = None;
+        let mut pending = std::collections::VecDeque::new();
+        loop {
+            if !report(Event::Checking {
+                verified_height: headers.tip().height,
+                reported_height,
+                node: index + 1,
+                nodes,
+            }) {
+                return Ok(None);
+            }
+            match headers.synchronize_page(&mut client, cursor, stop, &mut pending, 32) {
+                Ok(Some(last)) => cursor = Some(last),
+                Ok(None) => {
+                    synced.push((peer, client));
+                    break;
+                }
+                Err(_) => break,
+            }
         }
+    }
+    if synced.is_empty() {
+        return Err("no-template-for-verified-tip".into());
+    }
+    if !report(Event::RequestingTemplate {
+        verified_height: headers.tip().height,
+    }) {
+        return Ok(None);
     }
     let tip = headers.tip().id();
     let template = synced
