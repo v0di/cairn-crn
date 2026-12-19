@@ -503,6 +503,7 @@ fn public_wallet_verifies_and_reserves_payments_without_an_authorized_identity()
     let fork_height = payment["height"].as_u64().unwrap() as u32 - 1;
     drop(receiver);
     second.stop().unwrap();
+    drop(second);
     wallet.execute(connect(peer, "trusted"), &[]).unwrap();
     let changed_policy = wallet.execute(refresh.clone(), &[]).unwrap();
     assert_eq!(changed_policy["node"]["walletSync"]["scannedHeight"], 8);
@@ -583,6 +584,7 @@ fn public_wallet_verifies_and_reserves_payments_without_an_authorized_identity()
 
     // Keep the advertised identity and replace the confirmed payment while the wallet is closed.
     first.stop().unwrap();
+    drop(first);
     let mut config = launch("first", vec![]);
     config.bind = peer.endpoint;
     let archive = config.directory.join("chain.redb");
