@@ -151,7 +151,7 @@ impl Snapshot {
             Event::Connecting => {
                 self.checking_since = Some(elapsed);
                 self.check = None;
-                if self.stage != Stage::Hashing {
+                if self.stage == Stage::Idle {
                     self.stage = Stage::Checking;
                 }
             }
