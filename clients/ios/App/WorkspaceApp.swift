@@ -578,14 +578,31 @@ private struct WorkspaceScreen: View {
                 }.frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
             }.buttonStyle(.plain).accessibilityLabel("Choose wallet")
             Button { networkPicker = true } label: {
-                Text(network.capitalized).font(.footnote.weight(.semibold)).lineLimit(1)
-                    .padding(.horizontal, 8).frame(minHeight: 44)
+                VStack(alignment: .trailing, spacing: 2) {
+                    Text(network.capitalized).font(.footnote.weight(.semibold)).lineLimit(1)
+                    if let status = walletSyncStatus {
+                        Text(status).font(.caption).foregroundStyle(colors.quiet).lineLimit(1)
+                    }
+                }.padding(.horizontal, 8).frame(minHeight: 44)
                     .background(colors.selected, in: RoundedRectangle(cornerRadius: 8))
-            }.buttonStyle(.plain).accessibilityLabel("Network \(network.capitalized)")
+            }.buttonStyle(.plain).accessibilityLabel(
+                [network.capitalized, walletSyncStatus].compactMap { $0 }.joined(separator: ", ")
+            )
         }
         .padding(.horizontal, 16).padding(.vertical, 6).frame(maxWidth: 760)
         .frame(maxWidth: .infinity).background(colors.raised)
         .overlay(alignment: .bottom) { Rectangle().fill(colors.line).frame(height: 1) }
+    }
+
+    private var walletSyncStatus: String? {
+        guard model.opened, model.node["state"] as? String == "connected",
+              let sync = model.node["walletSync"] as? [String: Any],
+              sync["complete"] as? Bool == false else { return nil }
+        switch sync["problem"] as? String {
+        case "wallet-filter-quorum-unavailable": return "Waiting for nodes"
+        case .some: return "Scan paused"
+        case nil: return "Wallet syncing"
+        }
     }
 
     private var bottomBar: some View {
