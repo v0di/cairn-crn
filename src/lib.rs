@@ -11,6 +11,8 @@ mod hybrid_tls;
 pub mod ledger;
 pub mod light_wallet;
 pub mod miner;
+mod miner_cache;
+pub mod miner_profiles;
 mod network;
 pub mod node;
 #[doc(hidden)]

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.9.6
+
+- Resume desktop and command-line mining from the latest locally saved verified headers. Recheck the connected node's active chain before requesting a template.
+- Keep desktop Miner connections and the selected network across app restarts. Remember the exact node identity accepted when adding each connection.
+- Rebuild a damaged mining checkpoint from genesis and save the winning branch after a reorganization.
+
 ## 0.9.5
 
 - Show the miner's verified height and the node's reported height during chain checks. The header also shows when the miner requests a work template.

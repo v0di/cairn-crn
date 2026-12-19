@@ -3,6 +3,7 @@
 
 use std::{
     collections::VecDeque,
+    path::PathBuf,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -15,6 +16,7 @@ use std::{
 use cairn::{
     Digest, Network, RunResult, address_connection, crypto,
     miner::{self, Event},
+    miner_profiles::{self, Profiles},
     node::{Client, Peer},
     pow,
     service_discovery::MAX_CONNECTIONS,
@@ -44,6 +46,7 @@ enum Screen {
 }
 
 struct MinerApp {
+    state_root: Option<PathBuf>,
     screen: Screen,
     network: Network,
     endpoints: Vec<Peer>,
@@ -67,6 +70,7 @@ struct MinerApp {
 impl Default for MinerApp {
     fn default() -> Self {
         Self {
+            state_root: None,
             screen: Screen::Overview,
             network: Network::Regtest,
             endpoints: Vec::new(),
@@ -128,6 +132,7 @@ struct Snapshot {
     submission: Option<(Digest, u64, bool)>,
     elapsed: Duration,
     note: String,
+    checkpoint_warning: Option<&'static str>,
     activity: VecDeque<Activity>,
 }
 
@@ -179,6 +184,8 @@ impl Snapshot {
                     self.stage = Stage::Checking;
                 }
             }
+            Event::CheckpointWarning(message) => self.checkpoint_warning = Some(message),
+            Event::CheckpointRecovered => self.checkpoint_warning = None,
             Event::Template(details) => self.template = Some(Arc::from(details)),
             Event::Hashing { height, peers } => {
                 self.stage = Stage::Hashing;
@@ -274,21 +281,55 @@ struct Job {
 }
 
 impl MinerApp {
+    fn open(state_root: RunResult<PathBuf>) -> Self {
+        let mut app = Self::default();
+        match state_root {
+            Ok(root) => {
+                match Profiles::new(&root).load() {
+                    Ok((network, endpoints)) => {
+                        app.network = network;
+                        app.endpoints = endpoints;
+                    }
+                    Err(_) => app.error = "Could not read saved mining connections.".into(),
+                }
+                app.state_root = Some(root);
+            }
+            Err(_) => app.error = "Mining settings storage is unavailable.".into(),
+        }
+        app
+    }
+
+    fn select_network(&mut self, network: Network) -> RunResult<()> {
+        if let Some(root) = &self.state_root {
+            self.endpoints = Profiles::new(root).select_network(network)?;
+        }
+        self.network = network;
+        self.last_session = Snapshot::default();
+        self.node_input.clear();
+        self.node_trust = None;
+        Ok(())
+    }
+
+    fn remove_node(&mut self, peer: Peer) -> RunResult<()> {
+        if let Some(root) = &self.state_root {
+            self.endpoints = Profiles::new(root).remove(peer)?;
+        } else {
+            self.endpoints.retain(|item| *item != peer);
+        }
+        self.node_results.retain(|(item, _)| *item != peer);
+        Ok(())
+    }
+
     fn add_node(&mut self, peer: Peer) -> RunResult<()> {
         if peer.network != self.network {
             return Err("Choose a node on the current network.".into());
         }
-        if self
-            .endpoints
-            .iter()
-            .any(|item| item.id == peer.id || item.endpoint == peer.endpoint)
-        {
-            return Err("This node is already in the list.".into());
+        if let Some(root) = &self.state_root {
+            self.endpoints = Profiles::new(root).add(peer)?;
+        } else {
+            miner_profiles::validate_add(&self.endpoints, peer)?;
+            self.endpoints.push(peer);
         }
-        if self.endpoints.len() >= MAX_CONNECTIONS {
-            return Err("Keep up to four configured nodes.".into());
-        }
-        self.endpoints.push(peer);
         self.node_input.clear();
         Ok(())
     }
@@ -298,11 +339,16 @@ impl MinerApp {
             return Ok(());
         }
         let requested = address_connection::target(self.network, &self.node_input)?;
-        if self.endpoints.len() >= MAX_CONNECTIONS
+        if self
+            .endpoints
+            .iter()
+            .filter(|p| p.network == self.network)
+            .count()
+            >= MAX_CONNECTIONS
             || self
                 .endpoints
                 .iter()
-                .any(|p| p.endpoint == requested.endpoint)
+                .any(|p| p.network == requested.network && p.endpoint == requested.endpoint)
         {
             return Err("Remove the existing entry before adding this address again.".into());
         }
@@ -416,29 +462,30 @@ impl MinerApp {
         }));
         let signal = Arc::clone(&stop);
         let worker_state = Arc::clone(&snapshot);
+        let root = self.state_root.clone();
         let thread = thread::Builder::new()
             .name("cairn-miner-desktop".into())
             .spawn(move || {
-                miner::mine_metered(
-                    miner::Config {
-                        network,
-                        endpoints: &endpoints,
-                        discover,
-                        reward,
-                        workers,
-                        memory_kib,
-                    },
-                    &signal,
-                    |event| {
-                        if let Ok(mut state) = worker_state.lock() {
-                            state.record(event, started.elapsed());
-                        } else {
-                            signal.store(true, Ordering::Relaxed);
-                        }
-                        !signal.load(Ordering::Relaxed)
-                    },
-                    &meter,
-                )
+                let config = miner::Config {
+                    network,
+                    endpoints: &endpoints,
+                    discover,
+                    reward,
+                    workers,
+                    memory_kib,
+                };
+                let report = |event| {
+                    if let Ok(mut state) = worker_state.lock() {
+                        state.record(event, started.elapsed());
+                    } else {
+                        signal.store(true, Ordering::Relaxed);
+                    }
+                    !signal.load(Ordering::Relaxed)
+                };
+                match root {
+                    Some(root) => miner::mine_cached(config, &signal, report, &root, Some(&meter)),
+                    None => miner::mine_metered(config, &signal, report, &meter),
+                }
                 .map_err(|error| error.to_string())
             })?;
         self.last_session = Snapshot::default();
@@ -569,7 +616,7 @@ fn main() -> eframe::Result<()> {
         options,
         Box::new(|cc| {
             style::fonts(&cc.egui_ctx);
-            Ok(Box::new(MinerApp::default()))
+            Ok(Box::new(MinerApp::open(miner::user_state_root())))
         }),
     )
 }
@@ -577,6 +624,38 @@ fn main() -> eframe::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reopening_miner_restores_the_network_and_saved_nodes_without_dialing() -> RunResult<()> {
+        let directory = std::env::temp_dir().join(format!(
+            "cairn-miner-desktop-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)?
+                .as_nanos()
+        ));
+        let checked = (|| -> RunResult<()> {
+            let peer = Peer {
+                network: Network::Testnet,
+                endpoint: "127.0.0.1:59701".parse()?,
+                id: [7; 64],
+            };
+            let mut app = MinerApp::open(Ok(directory.clone()));
+            app.select_network(peer.network)?;
+            app.add_node(peer)?;
+            drop(app);
+            let mut reopened = MinerApp::open(Ok(directory.clone()));
+            assert_eq!(reopened.network, peer.network);
+            assert_eq!(reopened.endpoints, [peer]);
+            assert!(reopened.job.is_none() && reopened.node_connect.is_none());
+            reopened.remove_node(peer)?;
+            drop(reopened);
+            assert!(MinerApp::open(Ok(directory.clone())).endpoints.is_empty());
+            Ok(())
+        })();
+        std::fs::remove_dir_all(directory)?;
+        checked
+    }
 
     #[test]
     fn telemetry_uses_observed_hashes_and_bounds_memory() {

@@ -100,6 +100,211 @@ fn miner_reports_verified_height_and_template_before_hashing() {
 }
 
 #[test]
+fn miner_restarts_at_the_verified_tip_and_recovers_from_reorg_and_cache_damage() {
+    use cairn::miner::{self, Event};
+
+    let profile = Profile::new();
+    let root = profile.0.join("miner");
+    let network = Network::Regtest;
+    let mut launch = Launch {
+        network,
+        directory: profile.0.join("node"),
+        bind: "127.0.0.1:0".parse().unwrap(),
+        advertise: None,
+        bootstrap: Vec::new(),
+        wallet_ids: Default::default(),
+        open_peers: true,
+    };
+    let services = node::PublicServices {
+        wallet_sync: false,
+        mining: true,
+    };
+    let password = b"disposable miner restart node";
+    let mut server =
+        RunningNode::start_with_services(launch.clone(), password, true, services).unwrap();
+    launch.bind = server.advertised_peer().endpoint;
+    let pinned = server.advertised_peer();
+    server.stop().unwrap();
+    drop(server);
+
+    let database = launch.directory.join("chain.redb");
+    let genesis = Block::genesis(network).header;
+    let append = |store: &mut Store,
+                  mut parent: [u8; 64],
+                  heights: std::ops::RangeInclusive<u32>,
+                  reward| {
+        for height in heights {
+            let mut block = store
+                .chain()
+                .template(
+                    &parent,
+                    genesis.time + u64::from(height),
+                    u64::from(height),
+                    reward,
+                    Vec::new(),
+                )
+                .unwrap();
+            block.header = pow::mine(&block.header, 2048, 1, MEMORY_KIB, &AtomicBool::new(false))
+                .unwrap()
+                .expect("bounded fixture mining");
+            parent = block.header.id();
+            store.accept(block, cairn::now()).unwrap();
+        }
+        parent
+    };
+
+    let stable;
+    let original;
+    {
+        let mut store = Store::open(network, &database, cairn::now()).unwrap();
+        stable = append(&mut store, genesis.id(), 1..=1, [1; 64]);
+        original = append(&mut store, stable, 2..=4, [1; 64]);
+        assert_eq!(store.tip_id(), original);
+    }
+    let run = |initial, height, parent, expect_warning| {
+        let mut first = None;
+        let mut template = None;
+        let mut warning = false;
+        let stop = AtomicBool::new(false);
+        miner::mine_cached(
+            miner::Config {
+                network,
+                endpoints: &[pinned],
+                discover: false,
+                reward: [4; 64],
+                workers: 1,
+                memory_kib: MEMORY_KIB,
+            },
+            &stop,
+            |event| {
+                match event {
+                    Event::Checking {
+                        verified_height, ..
+                    } => {
+                        first.get_or_insert(verified_height);
+                    }
+                    Event::CheckpointWarning(_) => warning = true,
+                    Event::Template(details) => {
+                        template = Some((details.header.height, details.header.parent))
+                    }
+                    Event::Hashing { .. } => return false,
+                    Event::Waiting(error) => panic!("expected a verified mining job: {error}"),
+                    _ => {}
+                }
+                true
+            },
+            &root,
+            None,
+        )
+        .unwrap();
+        assert_eq!(first, Some(initial));
+        assert_eq!(template, Some((height + 1, parent)));
+        assert_eq!(warning, expect_warning);
+        println!(
+            "Miner verified {initial} at startup, matched active tip {height}, warning={warning}"
+        );
+    };
+
+    let mut server =
+        RunningNode::start_with_services(launch.clone(), password, false, services).unwrap();
+    assert_eq!(server.advertised_peer(), pinned);
+    run(0, 4u32, original, false);
+    run(4, 4, original, false);
+    server.stop().unwrap();
+    drop(server);
+
+    let fork;
+    {
+        let mut store = Store::open(network, &database, cairn::now()).unwrap();
+        fork = append(&mut store, stable, 2..=5, [2; 64]);
+        assert_ne!(original, fork);
+        assert_eq!(store.tip_id(), fork);
+    }
+    let mut server = RunningNode::start_with_services(launch, password, false, services).unwrap();
+    run(4, 5, fork, false);
+    run(5, 5, fork, false);
+
+    let directory = root.join("regtest");
+    let cache = directory.join("verified-headers.cache");
+    let mut bytes = std::fs::read(&cache).unwrap();
+    assert_eq!(bytes.len(), 5 * pow::HEADER_BYTES + 28);
+
+    let foreign = root.join("testnet");
+    std::fs::create_dir(&foreign).unwrap();
+    std::fs::copy(
+        directory.join("header-cache.key"),
+        foreign.join("header-cache.key"),
+    )
+    .unwrap();
+    std::fs::copy(&cache, foreign.join("verified-headers.cache")).unwrap();
+    let mut rejected_foreign = false;
+    miner::mine_cached(
+        miner::Config {
+            network: Network::Testnet,
+            endpoints: &[],
+            discover: false,
+            reward: [4; 64],
+            workers: 1,
+            memory_kib: MEMORY_KIB,
+        },
+        &AtomicBool::new(false),
+        |event| match event {
+            Event::CheckpointWarning(_) => {
+                rejected_foreign = true;
+                true
+            }
+            Event::Connecting => false,
+            _ => panic!("unexpected foreign checkpoint event: {event:?}"),
+        },
+        &root,
+        None,
+    )
+    .unwrap();
+    assert!(rejected_foreign);
+
+    bytes[12] ^= 1;
+    std::fs::write(&cache, &bytes).unwrap();
+    run(0, 5, fork, true);
+    run(5, 5, fork, false);
+    std::fs::write(&cache, &bytes[..20]).unwrap();
+    run(0, 5, fork, true);
+    run(5, 5, fork, false);
+    server.stop().unwrap();
+}
+
+#[test]
+fn miner_profiles_reopen_offline_and_preserve_other_networks_and_pins() {
+    use cairn::miner_profiles::Profiles;
+    let profile = Profile::new();
+    let connection = |network, id| node::Peer {
+        network,
+        endpoint: "127.0.0.1:39702".parse().unwrap(),
+        id: [id; 64],
+    };
+    let main = connection(Network::Mainnet, 12);
+    let test = connection(Network::Testnet, 13);
+    let saved = Profiles::new(&profile.0);
+    assert_eq!(saved.load().unwrap(), (Network::Regtest, Vec::new()));
+    saved.select_network(Network::Testnet).unwrap();
+    saved.add(test).unwrap();
+    saved.add(main).unwrap();
+    let reopened = Profiles::new(&profile.0);
+    assert_eq!(
+        reopened.load().unwrap(),
+        (Network::Testnet, vec![test, main])
+    );
+    assert!(reopened.add(connection(Network::Testnet, 14)).is_err());
+    assert!(reopened.add(connection(Network::Regtest, 0)).is_err());
+    assert_eq!(reopened.remove(test).unwrap(), [main]);
+    assert_eq!(saved.load().unwrap(), (Network::Testnet, vec![main]));
+    let path = profile.0.join("connections.json");
+    std::fs::write(&path, b"{").unwrap();
+    assert!(reopened.load().is_err());
+    assert!(reopened.add(test).is_err());
+    assert_eq!(std::fs::read(path).unwrap(), b"{");
+}
+
+#[test]
 fn address_only_wallet_trust_is_explicit_persistent_and_bound_to_the_review() {
     let profile = Profile::new();
     let network = Network::Regtest;

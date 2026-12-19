@@ -1,14 +1,21 @@
 //! CPU mining over public, reward-independent node services.
 
 use std::{
+    io,
+    path::{Path, PathBuf},
     sync::atomic::{AtomicBool, AtomicU64, Ordering},
     thread,
     time::{Duration, Instant},
 };
 
 use crate::{
-    Digest, Network, RunResult, header_chain::HeaderChain, node::Peer, pow, service_discovery,
-    traffic::Traffic, transport::Service,
+    Digest, Network, RunResult, address_connection,
+    header_chain::{CHECKPOINT_HEIGHT_LIMIT, HeaderChain},
+    miner_cache::HeaderCache,
+    node::Peer,
+    pow, service_discovery,
+    traffic::Traffic,
+    transport::Service,
 };
 
 pub struct Config<'a> {
@@ -29,6 +36,8 @@ pub enum Event {
         node: usize,
         nodes: usize,
     },
+    CheckpointWarning(&'static str),
+    CheckpointRecovered,
     RequestingTemplate {
         verified_height: u32,
     },
@@ -69,7 +78,7 @@ pub fn mine(
     stop: &AtomicBool,
     report: impl FnMut(Event) -> bool,
 ) -> RunResult<()> {
-    mine_inner(config, stop, report, None)
+    mine_inner(config, stop, report, None, None)
 }
 
 pub fn mine_metered(
@@ -78,7 +87,71 @@ pub fn mine_metered(
     report: impl FnMut(Event) -> bool,
     traffic: &Traffic,
 ) -> RunResult<()> {
-    mine_inner(config, stop, report, Some(traffic))
+    mine_inner(config, stop, report, Some(traffic), None)
+}
+
+pub fn user_state_root() -> RunResult<PathBuf> {
+    Ok(address_connection::user_config_root()?.join("miner-v1"))
+}
+
+pub fn mine_cached(
+    config: Config<'_>,
+    stop: &AtomicBool,
+    report: impl FnMut(Event) -> bool,
+    root: &Path,
+    traffic: Option<&Traffic>,
+) -> RunResult<()> {
+    mine_inner(config, stop, report, traffic, Some(root))
+}
+
+struct Checkpoint {
+    cache: HeaderCache,
+    saved: Option<Digest>,
+    attempted: Option<Instant>,
+    warned: bool,
+}
+
+impl Checkpoint {
+    fn save(&mut self, headers: &HeaderChain, stopping: bool) -> RunResult<bool> {
+        let height = headers.tip().height.min(CHECKPOINT_HEIGHT_LIMIT);
+        let id = headers.head(height).ok_or("miner-checkpoint-height")?.id();
+        if height == 0
+            || self.saved == Some(id)
+            || (!stopping
+                && self
+                    .attempted
+                    .is_some_and(|time| time.elapsed() < Duration::from_secs(30)))
+        {
+            return Ok(false);
+        }
+        self.attempted = Some(Instant::now());
+        headers.save_miner_checkpoint(&self.cache)?;
+        self.saved = Some(id);
+        Ok(true)
+    }
+}
+
+fn persist(
+    checkpoint: &mut Option<Checkpoint>,
+    headers: &HeaderChain,
+    stopping: bool,
+    report: &mut impl FnMut(Event) -> bool,
+) {
+    if let Some(checkpoint) = checkpoint {
+        match checkpoint.save(headers, stopping) {
+            Ok(true) if checkpoint.warned => {
+                checkpoint.warned = false;
+                report(Event::CheckpointRecovered);
+            }
+            Err(_) if !checkpoint.warned => {
+                checkpoint.warned = true;
+                report(Event::CheckpointWarning(
+                    "Could not save verified mining headers.",
+                ));
+            }
+            _ => {}
+        }
+    }
 }
 
 fn mine_inner(
@@ -86,6 +159,7 @@ fn mine_inner(
     stop: &AtomicBool,
     mut report: impl FnMut(Event) -> bool,
     traffic: Option<&Traffic>,
+    root: Option<&Path>,
 ) -> RunResult<()> {
     let capacity = thread::available_parallelism().map_or(1, usize::from);
     if config.workers == 0
@@ -95,37 +169,96 @@ fn mine_inner(
         return Err("mining-worker-or-memory-budget".into());
     }
     let mut headers = HeaderChain::new(config.network)?;
-    let mut backoff = 1u16;
-    while !stop.load(Ordering::Relaxed) {
-        if !report(Event::Connecting) {
-            break;
+    let mut checkpoint = match root.map(|root| HeaderCache::open(root, config.network)) {
+        Some(Ok(cache)) => {
+            let mut saved = None;
+            let mut warned = false;
+            match HeaderChain::restore_miner_checkpoint(config.network, &cache) {
+                Ok(restored) => {
+                    saved = Some(restored.tip().id());
+                    headers = restored;
+                }
+                Err(error)
+                    if error
+                        .downcast_ref::<io::Error>()
+                        .is_some_and(|error| error.kind() == io::ErrorKind::NotFound) => {}
+                Err(_) => {
+                    warned = true;
+                    if !report(Event::CheckpointWarning(
+                        "The mining checkpoint could not be verified. Checking from genesis.",
+                    )) {
+                        return Ok(());
+                    }
+                }
+            }
+            Some(Checkpoint {
+                cache,
+                saved,
+                attempted: None,
+                warned,
+            })
         }
-        match round(&config, &mut headers, stop, &mut report, traffic) {
+        Some(Err(_)) => {
+            if !report(Event::CheckpointWarning(
+                "Verified mining header storage is unavailable.",
+            )) {
+                return Ok(());
+            }
+            None
+        }
+        None => None,
+    };
+    let mut running = true;
+    let mut report = |event| {
+        running = running && report(event);
+        running
+    };
+    let mut backoff = 1u16;
+    let result = 'mining: loop {
+        if stop.load(Ordering::Relaxed) {
+            break Ok(());
+        }
+        if !report(Event::Connecting) {
+            break Ok(());
+        }
+        let result = round(
+            &config,
+            &mut headers,
+            stop,
+            &mut report,
+            traffic,
+            &mut checkpoint,
+        );
+        persist(&mut checkpoint, &headers, false, &mut report);
+        match result {
             Ok(Some((height, id))) => {
                 backoff = 1;
                 if !report(Event::Accepted { height, id }) {
-                    return Ok(());
+                    break Ok(());
                 }
             }
             Ok(None) => backoff = 1,
             Err(error) if !stop.load(Ordering::Relaxed) => {
                 if !report(Event::Waiting(error.to_string())) {
-                    break;
+                    break Ok(());
                 }
                 let mut jitter = [0];
-                getrandom::getrandom(&mut jitter).map_err(|_| "os-entropy")?;
+                if getrandom::getrandom(&mut jitter).is_err() {
+                    break Err("os-entropy".into());
+                }
                 for _ in 0..(backoff * 10 + u16::from(jitter[0]) / 25) {
                     if stop.load(Ordering::Relaxed) {
-                        return Ok(());
+                        break 'mining Ok(());
                     }
                     thread::sleep(Duration::from_millis(100));
                 }
                 backoff = (backoff * 2).min(30);
             }
-            Err(_) => break,
+            Err(_) => break Ok(()),
         }
-    }
-    Ok(())
+    };
+    persist(&mut checkpoint, &headers, true, &mut report);
+    result
 }
 
 fn round(
@@ -134,6 +267,7 @@ fn round(
     stop: &AtomicBool,
     report: &mut impl FnMut(Event) -> bool,
     traffic: Option<&Traffic>,
+    checkpoint: &mut Option<Checkpoint>,
 ) -> RunResult<Option<(u32, Digest)>> {
     let mut sessions = service_discovery::connect_metered(
         config.network,
@@ -159,7 +293,10 @@ fn round(
                 return Ok(None);
             }
             match headers.synchronize_page(&mut client, cursor, stop, &mut pending, 32) {
-                Ok(Some(last)) => cursor = Some(last),
+                Ok(Some(last)) => {
+                    cursor = Some(last);
+                    persist(checkpoint, headers, false, report);
+                }
                 Ok(None) => {
                     synced.push((peer, client));
                     break;
@@ -281,6 +418,7 @@ fn round(
                 }
             }
             if accepted {
+                headers.accept(block.header.clone(), crate::now())?;
                 return Ok(Some((block.header.height, block.header.id())));
             }
             return Err("candidate-not-confirmed-by-submission-endpoints".into());

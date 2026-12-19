@@ -32,6 +32,9 @@ pub(super) fn show(app: &mut MinerApp, ui: &mut Ui) {
             });
             ui.add_space(6.0);
         }
+        if let Some(warning) = snapshot.checkpoint_warning {
+            style::signal(ui, theme, warning, theme.amber, 13.);
+        }
         egui::ScrollArea::vertical()
             .id_salt(app.screen)
             .show(ui, |ui| {
@@ -604,8 +607,10 @@ fn node_card(app: &mut MinerApp, ui: &mut Ui, theme: Theme, active: bool, peer: 
         ui.add_enabled_ui(!active, |ui| {
             if style::action(ui, theme, "Remove", Some(Icon::Trash), false, vec2(0., 32.)).clicked()
             {
-                app.endpoints.retain(|item| *item != peer);
-                app.node_results.retain(|(item, _)| *item != peer);
+                app.error = app
+                    .remove_node(peer)
+                    .err()
+                    .map_or_else(String::new, |error| error.to_string());
             }
         });
     });
@@ -660,17 +665,20 @@ fn settings(app: &mut MinerApp, ui: &mut Ui, theme: Theme) {
     });
     style::card(ui, theme, 15, |ui| {
         ui.label(style::heading("Network", 16., theme.ink));
-        ui.add_enabled_ui(app.job.is_none(), |ui| {
+        ui.add_enabled_ui(app.job.is_none() && app.node_connect.is_none(), |ui| {
             egui::ComboBox::from_id_salt("miner-network")
                 .selected_text(network_name(app.network))
                 .show_ui(ui, |ui| {
                     for network in [Network::Mainnet, Network::Testnet, Network::Regtest] {
                         if ui
-                            .selectable_value(&mut app.network, network, network_name(network))
-                            .changed()
+                            .selectable_label(app.network == network, network_name(network))
+                            .clicked()
+                            && app.network != network
                         {
-                            app.last_session = Snapshot::default();
-                            app.error.clear();
+                            app.error = app
+                                .select_network(network)
+                                .err()
+                                .map_or_else(String::new, |error| error.to_string());
                         }
                     }
                 });

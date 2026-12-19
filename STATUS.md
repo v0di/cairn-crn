@@ -1,5 +1,7 @@
 # Cairn release status
 
+The 0.9.6 Miner resumes from authenticated local header checkpoints and remembers desktop mining connections. See the [mining persistence record](docs/MINER_PERSISTENCE.md) for recovery, limits, and verification.
+
 The 0.9.5 client update shows wallet scan status and mining chain-check progress in their headers. The desktop unlock dialog uses the standard privacy backdrop without the custom OpenGL pass. See the [client stability record](docs/CLIENT_STATUS_VALIDATION.md).
 
 The 0.9.4 wallet resumes a saved scan after reopening and rolls back displaced history after a chain reorganization. See the [wallet catch-up](docs/LIVE_WALLET_VALIDATION.md#cached-balances-and-verified-headers) record.

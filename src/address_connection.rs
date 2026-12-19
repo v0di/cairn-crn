@@ -66,6 +66,12 @@ pub fn target(network: Network, input: &str) -> RunResult<Peer> {
 
 /// Location for the standalone public Wallet and Miner trust catalog.
 pub fn user_book() -> RunResult<TrustBook> {
+    Ok(TrustBook::new(
+        user_config_root()?.join("endpoint-trust-v1.json"),
+    ))
+}
+
+pub(crate) fn user_config_root() -> RunResult<PathBuf> {
     #[cfg(windows)]
     let root = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
     #[cfg(not(windows))]
@@ -76,9 +82,7 @@ pub fn user_book() -> RunResult<TrustBook> {
     let root = root
         .filter(|path| path.is_absolute())
         .ok_or("connection-trust-directory")?;
-    Ok(TrustBook::new(
-        root.join("cairn").join("endpoint-trust-v1.json"),
-    ))
+    Ok(root.join("cairn"))
 }
 
 /// Resolve explicit CLI addresses with the same pin policy as the clients.

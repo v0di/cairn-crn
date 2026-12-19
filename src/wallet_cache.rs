@@ -109,57 +109,82 @@ impl WalletCache {
     }
 
     fn read(&self, kind: &str, limit: usize) -> RunResult<Zeroizing<Vec<u8>>> {
-        let path = self.destination(kind);
-        let metadata = fs::symlink_metadata(&path)?;
-        let maximum = limit + NONCE_BYTES + TAG_BYTES;
-        if !metadata.is_file() || metadata.len() > maximum as u64 {
-            return Err("wallet-cache-size".into());
-        }
-        let mut bytes = Zeroizing::new(Vec::new());
-        File::open(path)?
-            .take(maximum as u64 + 1)
-            .read_to_end(&mut bytes)?;
-        if !(NONCE_BYTES + TAG_BYTES..=maximum).contains(&bytes.len()) {
-            return Err("wallet-cache-size".into());
-        }
-        let (nonce, body) = bytes.split_at_mut(NONCE_BYTES);
-        let (tag, payload) = body.split_at_mut(TAG_BYTES);
-        let nonce: &[u8; NONCE_BYTES] = (&*nonce).try_into()?;
-        let tag: [u8; TAG_BYTES] = (&*tag).try_into()?;
-        let cipher = Aes256GcmSiv::new(&self.key);
-        cipher
-            .decrypt_inout_detached(
-                nonce.into(),
-                &self.aad(kind),
-                payload.into(),
-                &Tag::from(tag),
-            )
-            .map_err(|_| "wallet-cache-authentication")?;
-        // Reuse the allocation, including for long header chains.
-        let length = bytes.len() - NONCE_BYTES - TAG_BYTES;
-        bytes.copy_within(NONCE_BYTES + TAG_BYTES.., 0);
-        bytes.truncate(length);
-        Ok(bytes)
+        read_sealed(
+            &self.destination(kind),
+            &self.key[..],
+            &self.aad(kind),
+            limit,
+        )
     }
 
-    fn write(&self, kind: &str, mut body: Zeroizing<Vec<u8>>, limit: usize) -> RunResult<()> {
-        if body.len() > limit {
-            return Err("wallet-cache-size".into());
-        }
-        let mut nonce = [0; NONCE_BYTES];
-        getrandom::getrandom(&mut nonce).map_err(|_| io::Error::other("os-entropy"))?;
-        let cipher = Aes256GcmSiv::new(&self.key);
-        let tag = cipher
-            .encrypt_inout_detached((&nonce).into(), &self.aad(kind), body.as_mut_slice().into())
-            .map_err(|_| "wallet-cache-encryption")?;
-        let mut staged = wallet_file::stage(&self.root, |file| {
-            file.write_all(&nonce)?;
-            file.write_all(&tag)?;
-            file.write_all(&body)
-        })?;
-        fs::rename(&staged.0, self.destination(kind))?;
-        staged.0.clear();
-        wallet_file::sync_directory(&self.root)?;
-        Ok(())
+    fn write(&self, kind: &str, body: Zeroizing<Vec<u8>>, limit: usize) -> RunResult<()> {
+        write_sealed(
+            &self.destination(kind),
+            &self.key[..],
+            &self.aad(kind),
+            body,
+            limit,
+        )
     }
+}
+
+pub(crate) fn read_sealed(
+    path: &Path,
+    key: &[u8],
+    aad: &[u8],
+    limit: usize,
+) -> RunResult<Zeroizing<Vec<u8>>> {
+    let metadata = fs::symlink_metadata(path)?;
+    let maximum = limit + NONCE_BYTES + TAG_BYTES;
+    if !metadata.is_file() || metadata.len() > maximum as u64 {
+        return Err("wallet-cache-size".into());
+    }
+    let mut bytes = Zeroizing::new(Vec::new());
+    File::open(path)?
+        .take(maximum as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    if !(NONCE_BYTES + TAG_BYTES..=maximum).contains(&bytes.len()) {
+        return Err("wallet-cache-size".into());
+    }
+    let (nonce, body) = bytes.split_at_mut(NONCE_BYTES);
+    let (tag, payload) = body.split_at_mut(TAG_BYTES);
+    let nonce: &[u8; NONCE_BYTES] = (&*nonce).try_into()?;
+    let tag: [u8; TAG_BYTES] = (&*tag).try_into()?;
+    let cipher = Aes256GcmSiv::new_from_slice(key).map_err(|_| "wallet-cache-key")?;
+    cipher
+        .decrypt_inout_detached(nonce.into(), aad, payload.into(), &Tag::from(tag))
+        .map_err(|_| "wallet-cache-authentication")?;
+    // Reuse the allocation, including for long header chains.
+    let length = bytes.len() - NONCE_BYTES - TAG_BYTES;
+    bytes.copy_within(NONCE_BYTES + TAG_BYTES.., 0);
+    bytes.truncate(length);
+    Ok(bytes)
+}
+
+pub(crate) fn write_sealed(
+    path: &Path,
+    key: &[u8],
+    aad: &[u8],
+    mut body: Zeroizing<Vec<u8>>,
+    limit: usize,
+) -> RunResult<()> {
+    let parent = path.parent().ok_or("cache-directory")?;
+    if body.len() > limit {
+        return Err("wallet-cache-size".into());
+    }
+    let mut nonce = [0; NONCE_BYTES];
+    getrandom::getrandom(&mut nonce).map_err(|_| io::Error::other("os-entropy"))?;
+    let cipher = Aes256GcmSiv::new_from_slice(key).map_err(|_| "wallet-cache-key")?;
+    let tag = cipher
+        .encrypt_inout_detached((&nonce).into(), aad, body.as_mut_slice().into())
+        .map_err(|_| "wallet-cache-encryption")?;
+    let mut staged = wallet_file::stage(parent, |file| {
+        file.write_all(&nonce)?;
+        file.write_all(&tag)?;
+        file.write_all(&body)
+    })?;
+    fs::rename(&staged.0, path)?;
+    staged.0.clear();
+    wallet_file::sync_directory(parent)?;
+    Ok(())
 }

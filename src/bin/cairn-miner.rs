@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 use std::{
+    path::PathBuf,
     process::ExitCode,
     sync::{
         Arc,
@@ -17,6 +18,7 @@ const HELP: &str = "Cairn Miner
   cairn-miner --network NETWORK --reward ADDRESS --node IP:PORT [--node IP:PORT ...]
               [--trust-on-first-use] [--discover] [--workers N] [--memory-mib N] [--once]
   Use --replace-node-trust IP:PORT to explicitly accept a changed node identity.
+  Verified headers are cached per network. Use --state-dir DIR for an isolated cache.
   Available networks are mainnet, testnet and regtest. Use Ctrl+C to stop.
   The miner builds subsidy-only blocks with the consensus CPU algorithm.";
 
@@ -45,6 +47,7 @@ fn run(args: &[&str]) -> RunResult<()> {
     let mut once = false;
     let mut first_use = false;
     let mut replace = None;
+    let mut state_dir = None;
     let mut args = args.iter().copied();
     while let Some(flag) = args.next() {
         match flag {
@@ -58,6 +61,11 @@ fn run(args: &[&str]) -> RunResult<()> {
                 endpoints.push(args.next().ok_or("node IP and port required")?)
             }
             "--trust-on-first-use" => first_use = true,
+            "--state-dir" if state_dir.is_none() => {
+                state_dir = Some(PathBuf::from(
+                    args.next().ok_or("state directory required")?,
+                ))
+            }
             "--replace-node-trust" if replace.is_none() => {
                 replace = Some(args.next().ok_or("replacement IP and port required")?)
             }
@@ -86,7 +94,8 @@ fn run(args: &[&str]) -> RunResult<()> {
     let stop = Arc::new(AtomicBool::new(false));
     let signal = Arc::clone(&stop);
     ctrlc::set_handler(move || signal.store(true, Ordering::Relaxed))?;
-    miner::mine(
+    let root = state_dir.map_or_else(miner::user_state_root, Ok)?;
+    miner::mine_cached(
         miner::Config {
             network,
             endpoints: &endpoints,
@@ -103,9 +112,12 @@ fn run(args: &[&str]) -> RunResult<()> {
                     return !once;
                 }
                 miner::Event::Waiting(error) => eprintln!("Mining paused. {error}"),
+                miner::Event::CheckpointWarning(reason) => eprintln!("{reason}"),
                 _ => {}
             }
             true
         },
+        &root,
+        None,
     )
 }

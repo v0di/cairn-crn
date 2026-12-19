@@ -10,6 +10,7 @@ use num_bigint::BigUint;
 use crate::{
     Digest, Network, Result,
     ledger::{self, Block},
+    miner_cache::HeaderCache,
     node::Client,
     pow::{self, HEADER_BYTES, Header, Verifier},
     require,
@@ -181,8 +182,18 @@ impl HeaderChain {
         network: Network,
         cache: &WalletCache,
     ) -> crate::RunResult<Self> {
-        // Only locally authenticated bytes can reuse previous proof checks.
-        let bytes = cache.headers()?;
+        Self::restore_authenticated(network, &cache.headers()?)
+    }
+
+    pub(crate) fn restore_miner_checkpoint(
+        network: Network,
+        cache: &HeaderCache,
+    ) -> crate::RunResult<Self> {
+        Self::restore_authenticated(network, &cache.read()?)
+    }
+
+    // Only locally authenticated bytes can reuse previous proof checks.
+    fn restore_authenticated(network: Network, bytes: &[u8]) -> crate::RunResult<Self> {
         let (headers, trailing) = bytes.as_chunks::<HEADER_BYTES>();
         require(trailing.is_empty(), "header-cache-size")?;
         let mut chain = Self::new(network)?;
@@ -196,13 +207,21 @@ impl HeaderChain {
     }
 
     pub(crate) fn save_wallet_checkpoint(&self, cache: &WalletCache) -> crate::RunResult<()> {
+        cache.save_headers(self.encode_checkpoint()?)
+    }
+
+    pub(crate) fn save_miner_checkpoint(&self, cache: &HeaderCache) -> crate::RunResult<()> {
+        cache.write(self.encode_checkpoint()?)
+    }
+
+    fn encode_checkpoint(&self) -> crate::RunResult<Vec<u8>> {
         let height = self.tip.height.min(CHECKPOINT_HEIGHT_LIMIT);
         let mut bytes = Vec::new();
         bytes.try_reserve_exact(height as usize * HEADER_BYTES)?;
         for id in self.active.iter().skip(1).take(height as usize) {
             bytes.extend_from_slice(&self.entries[id].header.encode());
         }
-        cache.save_headers(bytes)
+        Ok(bytes)
     }
 
     pub fn verify_body(&self, block: &Block) -> Result<()> {
