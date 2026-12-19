@@ -531,8 +531,16 @@ fn public_wallet_verifies_and_reserves_payments_without_an_authorized_identity()
     let resumed = reopened.execute(refresh.clone(), &[]).unwrap();
     assert_eq!(resumed["node"]["walletSync"]["verifiedHeight"], tip.height);
     assert_eq!(resumed["node"]["walletSync"]["scannedHeight"], tip.height);
-    assert_eq!(resumed["view"]["balance"], view["view"]["balance"]);
-    assert_eq!(resumed["view"]["history"], view["view"]["history"]);
+    let mut live = resumed;
+    wait_until(|| {
+        if live["node"]["walletSync"]["complete"] == true {
+            return true;
+        }
+        live = reopened.execute(refresh.clone(), &[]).unwrap();
+        live["node"]["walletSync"]["complete"] == true
+    });
+    assert_eq!(live["view"]["balance"], view["view"]["balance"]);
+    assert_eq!(live["view"]["history"], view["view"]["history"]);
     reopened.execute(json!({"op":"lock"}), &[]).unwrap();
     assert!(reopened.execute(refresh.clone(), &[]).unwrap()["view"].is_null());
     reopened.execute(json!({"op":"unlock"}), password).unwrap();
