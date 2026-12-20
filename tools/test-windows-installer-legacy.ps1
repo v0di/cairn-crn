@@ -15,7 +15,7 @@ if ($previous.payloadId -cnotmatch '^[0-9a-f]{16}$' -or $previous.version -cnotm
 $root = [IO.Path]::GetFullPath($RunDirectory, (Get-Location).Path)
 if (Test-Path -LiteralPath $root) { throw 'Choose a new legacy fixture directory' }
 New-Item -ItemType Directory -Path $root | Out-Null
-$install = Join-Path $root 'é older installed Cairn'
+$install = Join-Path $root 'é older installed Cairn (100%)'
 $fixtureHome = 'HKCU:\Software\CairnInstallerFixture'
 if (Test-Path -LiteralPath $fixtureHome) { throw 'A registry fixture already exists' }
 $uninstall = Join-Path $fixtureHome 'Uninstall'

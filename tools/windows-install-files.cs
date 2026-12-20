@@ -78,7 +78,7 @@ internal static class CairnInstallFiles
     private static string CheckDirectory(string path)
     {
         if (String.IsNullOrEmpty(path) || path.Length < 4 || path[1] != ':' || path[2] != '\\' ||
-            path.IndexOfAny(new[] { '\r', '\n', '"', '%' }) >= 0)
+            path.IndexOfAny(new[] { '\r', '\n', '"' }) >= 0)
             throw new InvalidDataException("Expected an absolute local installation directory");
         string full = Path.GetFullPath(path).TrimEnd('\\');
         if (full.Length <= 3 || full.Substring(2).Contains(":"))
