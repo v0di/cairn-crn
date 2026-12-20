@@ -1,5 +1,13 @@
 # Live wallet validation
 
+## Automatic node fallback
+
+Save at least one additional endpoint on the wallet's network, using the same connection mode as your preferred node. The wallet tries eligible saved nodes when the preferred endpoint is offline or cannot supply synchronization data. Connection details show when it uses a backup. The preferred node stays selected in saved settings.
+
+Public mode keeps its independent header checks and two-node filter policy. Trusted mode accepts filters from the specific nodes explicitly saved in Trusted mode and ties its encrypted scan checkpoint to that trusted set. Changing the set can require a rescan. Authorized connections require the existing wallet connection identity at each endpoint. If an authorized backup reports a height behind the last active source, the wallet waits for it to catch up. Reviews prepared against an authorized endpoint require a fresh review after changing sources.
+
+For a scan blocked by pruning, include an archival WalletSync endpoint among the eligible saved nodes. The wallet checks retrieved bodies against verified headers and keeps the pending or cached state distinct from a fully scanned balance.
+
 The update starts from the published Cairn 0.9.0 revision `00255876c4d4172fa85f19a1d71532f839f6d841`. The changes cover the shared wallet engine, the WalletSync service, Windows and Android, and the iOS source. The validation uses disposable Regtest wallets and nodes.
 
 ## Acceptance checks

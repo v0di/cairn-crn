@@ -595,9 +595,10 @@ private struct WorkspaceScreen: View {
     }
 
     private var walletSyncStatus: String? {
-        guard model.opened, model.node["state"] as? String == "connected",
-              let sync = model.node["walletSync"] as? [String: Any],
-              sync["complete"] as? Bool == false else { return nil }
+        guard model.opened, model.node["state"] as? String == "connected" else { return nil }
+        let fallback = model.node["usingFallback"] as? Bool == true
+        guard let sync = model.node["walletSync"] as? [String: Any],
+              sync["complete"] as? Bool == false else { return fallback ? "Using backup node" : nil }
         switch sync["problem"] as? String {
         case "wallet-filter-quorum-unavailable": return "Waiting for nodes"
         case "wallet-history-pruned": return "Archival node needed"

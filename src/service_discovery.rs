@@ -49,6 +49,20 @@ pub(crate) fn connect_metered(
     stop: &AtomicBool,
     traffic: Option<&Traffic>,
 ) -> RunResult<Vec<(Peer, Client)>> {
+    connect_pinned(
+        network, configured, configured, service, discover, stop, traffic,
+    )
+}
+
+pub(crate) fn connect_pinned(
+    network: Network,
+    configured: &[Peer],
+    pins: &[Peer],
+    service: Service,
+    discover: bool,
+    stop: &AtomicBool,
+    traffic: Option<&Traffic>,
+) -> RunResult<Vec<(Peer, Client)>> {
     if configured.is_empty()
         || configured.len() > MAX_CONNECTIONS
         || configured.iter().any(|peer| peer.network != network)
@@ -83,7 +97,7 @@ pub(crate) fn connect_metered(
                             _ => false,
                         };
                         (offered
-                            && !configured.iter().any(|pin| {
+                            && !pins.iter().any(|pin| {
                                 pin.endpoint == record.peer.endpoint && pin.id != record.peer.id
                             }))
                         .then_some((record.peer, true))

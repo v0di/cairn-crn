@@ -1,3 +1,4 @@
+use base64::{Engine, engine::general_purpose::STANDARD};
 use cairn::Network;
 use std::{
     io::{self, BufRead, BufReader, Write},
@@ -24,6 +25,7 @@ use cairn::{
     transaction::{Body, Outpoint, Output, Transaction},
     transport::{Identity, Service},
     wallet::Recovery,
+    wallet_client::Workspace,
     wallet_file,
     wallet_session::WalletSession,
 };
@@ -44,6 +46,7 @@ impl Scratch {
 
 impl Drop for Scratch {
     fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(self.0.join("wallet-check"));
         for i in 0..6 {
             let _ = std::fs::remove_file(self.0.join(format!("node-{i}.redb")));
         }
@@ -400,10 +403,8 @@ fn await_result<F: FnMut() -> bool>(label: &str, mut check: F) {
 fn pruned_node_syncs_reopens_reorganizes_and_supports_archival_wallet_fallback() {
     let scratch = Scratch::new();
     let network = Network::Regtest;
-    let key = Recovery::generate(network)
-        .unwrap()
-        .spending_key(0)
-        .unwrap();
+    let recovery = Recovery::generate(network).unwrap();
+    let key = recovery.spending_key(0).unwrap();
     let owner = crypto::owner(network, &key.public_key());
     let other = [93; 64];
     let wallet = Identity::generate(network).unwrap();
@@ -541,6 +542,52 @@ fn pruned_node_syncs_reopens_reorganizes_and_supports_archival_wallet_fallback()
         let mut source = Client::connect(seed.peer, &wallet, Service::Peer).unwrap();
         assert_eq!(new.synchronize(&mut source, &stop).unwrap(), 6);
         assert_eq!(new.status().unwrap().tip, original_tip);
+    }
+    {
+        use serde_json::json;
+        let mut wallet = Workspace::open(&scratch.0.join("wallet-check"), network.name()).unwrap();
+        let password = b"disposable pruned wallet fixture";
+        wallet
+            .execute(
+                json!({"op":"restore-wallet","name":"Historical wallet",
+            "envelope":STANDARD.encode(recovery.seal(password).unwrap())}),
+                password,
+            )
+            .unwrap();
+        wallet.execute(json!({"op":"unlock"}), password).unwrap();
+        let peer = follower.peer;
+        let preferred = hex::encode(peer.id);
+        wallet
+            .execute(
+                json!({"op":"connect-node","name":"Pruned","address":peer.endpoint.to_string(),
+            "fingerprint":preferred,"mode":"trusted"}),
+                &[],
+            )
+            .unwrap();
+        let request = json!({"op":"refresh","wallet":true,"expectedNode":preferred});
+        await_result("application pauses on discarded history", || {
+            let result = wallet.execute(request.clone(), &[]).unwrap();
+            result["node"]["walletSync"]["problem"] == "wallet-history-pruned"
+                && result["view"].is_null()
+        });
+        let peer = seed.peer;
+        wallet
+            .execute(
+                json!({"op":"connect-node","name":"Archival","address":peer.endpoint.to_string(),
+            "fingerprint":hex::encode(peer.id),"mode":"trusted"}),
+                &[],
+            )
+            .unwrap();
+        wallet
+            .execute(json!({"op":"use-node","id":preferred}), &[])
+            .unwrap();
+        await_result(
+            "application scans through its saved archival fallback",
+            || {
+                let result = wallet.execute(request.clone(), &[]).unwrap();
+                result["view"]["balance"]["spendable"] == "127999744"
+            },
+        );
     }
     assert!(follower.stop());
     {

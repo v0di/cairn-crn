@@ -5,6 +5,7 @@
 - Configure opt-in pruned storage for new Node profiles in the desktop app or CLI. Adjust the retained block budget when restarting an existing pruned node.
 - Keep full validation and reorganization data while discarding old block bodies. Inspect retained storage, recover a copy, and compact a stopped pruned database through the CLI.
 - Explain when a wallet scan needs an archival peer, and use a verified archival source for historical bodies when available.
+- Automatically use eligible saved wallet endpoints when the preferred node goes offline or cannot serve the required synchronization data.
 
 ## 0.9.6
 

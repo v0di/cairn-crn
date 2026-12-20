@@ -71,6 +71,8 @@ pub(super) struct PublicWallet {
     issue: Option<&'static str>,
     sessions: Sessions,
     discover_after: Option<Instant>,
+    next_seed: usize,
+    scan_trust: Option<Digest>,
     feeds: BTreeMap<Digest, PendingFeed>,
     reported: BTreeMap<Digest, i64>,
     pub(super) reserved: BTreeSet<Outpoint>,
@@ -89,11 +91,24 @@ impl PublicWallet {
         let headers = HeaderChain::restore_wallet_checkpoint(network, cache)
             .or_else(|_| HeaderChain::new(network))?;
         let checkpoint_height = headers.tip().height;
-        let trusted = (mode == Mode::Trusted).then(|| peers[0].id);
-        let restored_scan = cache
-            .scan()
-            .ok()
-            .and_then(|bytes| WalletScan::decode_checkpoint(network, owner, trusted, &bytes).ok());
+        let scan_trust = (mode == Mode::Trusted).then(|| {
+            if peers.len() == 1 {
+                return peers[0].id;
+            }
+            // All members were explicitly configured in single-source trust mode.
+            // Changing the set invalidates cached filters learned under that policy.
+            let ids: Vec<_> = peers
+                .iter()
+                .map(|peer| peer.id)
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .flatten()
+                .collect();
+            crypto::hash(36, &[b"wallet/trusted-scan-sources-v1", &ids])
+        });
+        let restored_scan = cache.scan().ok().and_then(|bytes| {
+            WalletScan::decode_checkpoint(network, owner, scan_trust, &bytes).ok()
+        });
         let saved_scan = restored_scan.as_ref().map(WalletScan::scanned_tip);
         Ok(Self {
             mode,
@@ -114,6 +129,8 @@ impl PublicWallet {
             issue: None,
             sessions: Vec::new(),
             discover_after: None,
+            next_seed: 0,
+            scan_trust,
             feeds: BTreeMap::new(),
             reported: BTreeMap::new(),
             reserved: BTreeSet::new(),
@@ -149,28 +166,56 @@ impl PublicWallet {
     fn sync_round(&mut self, traffic: &Traffic, wait: bool) -> RunResult<(Peer, Status, Sessions)> {
         let wait = wait && self.ready;
         self.ready = false;
-        self.issue = None;
+        let blocked = self.issue.take().is_some();
         let stop = AtomicBool::new(false);
         let minimum = if self.mode == Mode::Public { 2 } else { 1 };
-        let sessions = if self.sessions.is_empty()
-            || (self.sessions.len() < minimum
+        let mut sessions = std::mem::take(&mut self.sessions);
+        if sessions.is_empty()
+            || ((sessions.len() < minimum || blocked)
                 && self
                     .discover_after
                     .is_none_or(|after| Instant::now() >= after))
         {
-            self.sessions.clear();
             self.discover_after = Some(Instant::now() + Duration::from_secs(4));
-            service_discovery::connect_metered(
+            let count = self.peers.len().min(service_discovery::MAX_CONNECTIONS);
+            let seeds: Vec<_> = self
+                .peers
+                .iter()
+                .cycle()
+                .skip(self.next_seed)
+                .take(count)
+                .copied()
+                .collect();
+            self.next_seed = (self.next_seed + count) % self.peers.len();
+            let connected = service_discovery::connect_pinned(
                 self.headers.tip().network,
+                &seeds,
                 &self.peers,
                 Service::WalletSync,
                 self.mode == Mode::Public,
                 &stop,
                 Some(traffic),
-            )?
-        } else {
-            std::mem::take(&mut self.sessions)
-        };
+            );
+            match connected {
+                Ok(mut connected) => {
+                    // Keep an established, independently pinned session when space permits.
+                    for (peer, client) in sessions {
+                        if connected.len() == service_discovery::MAX_CONNECTIONS {
+                            break;
+                        }
+                        if !connected
+                            .iter()
+                            .any(|(item, _)| item.id == peer.id || item.endpoint == peer.endpoint)
+                        {
+                            connected.push((peer, client));
+                        }
+                    }
+                    sessions = connected;
+                }
+                Err(error) if sessions.is_empty() => return Err(error),
+                Err(_) => (),
+            }
+        }
         let mut usable = Vec::new();
         let mut reachable = None;
         let mut reports = Vec::new();
@@ -297,12 +342,15 @@ impl PublicWallet {
             })
         });
         let mut confirmed = None;
+        let mut trusted_feed = None;
         for ((peer, status, revision), client) in reports.iter().zip(clients) {
             let Some(revision) = *revision else { continue };
-            if status.tip != tip || self.feeds.contains_key(&peer.id) {
+            if status.tip != tip {
                 continue;
             }
-            if let Ok(transactions) = client.wallet_pending(revision) {
+            if !self.feeds.contains_key(&peer.id)
+                && let Ok(transactions) = client.wallet_pending(revision)
+            {
                 let confirmed = confirmed.get_or_insert_with(|| {
                     history.iter().map(|row| row.id).collect::<BTreeSet<_>>()
                 });
@@ -320,15 +368,28 @@ impl PublicWallet {
                 self.feeds
                     .insert(peer.id, PendingFeed { revision, entries });
             }
+            if self.mode == Mode::Trusted && self.feeds.contains_key(&peer.id) {
+                trusted_feed = Some(peer.id);
+                break;
+            }
         }
         self.reported.clear();
         self.reserved.clear();
-        self.incoming = (self.feeds.len() >= minimum).then_some(0);
+        let covered = if self.mode == Mode::Trusted {
+            trusted_feed.is_some()
+        } else {
+            self.feeds.len() >= minimum
+        };
+        self.incoming = covered.then_some(0);
         if self.incoming.is_none() {
             return;
         }
         let mut votes = BTreeMap::new();
-        for feed in self.feeds.values() {
+        for (_, feed) in self
+            .feeds
+            .iter()
+            .filter(|(id, _)| trusted_feed.is_none_or(|one| **id == one))
+        {
             for (id, entry) in &feed.entries {
                 let (count, value) = votes.entry(*id).or_insert((0, entry));
                 if *value == entry {
@@ -412,8 +473,7 @@ impl PublicWallet {
         }
         self.complete_scan_attempted |= self.ready;
         self.scan_checkpoint_after = Some(now + Duration::from_secs(15));
-        let trusted = (self.mode == Mode::Trusted).then(|| self.peers[0].id);
-        if let Ok(bytes) = self.scan.encode_checkpoint(trusted)
+        if let Ok(bytes) = self.scan.encode_checkpoint(self.scan_trust)
             && cache.save_scan(bytes).is_ok()
         {
             self.saved_scan = Some(tip);

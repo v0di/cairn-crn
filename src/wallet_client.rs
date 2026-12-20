@@ -97,6 +97,13 @@ struct Selected {
     cache: WalletCache,
 }
 
+#[derive(Clone, Copy)]
+struct AuthorizedSource {
+    preferred: Peer,
+    actual: Peer,
+    height: u32,
+}
+
 pub struct Workspace {
     base: PathBuf,
     root: PathBuf,
@@ -107,6 +114,8 @@ pub struct Workspace {
     review: Option<(String, Instant)>,
     last_contact: Option<u64>,
     public_wallet: Option<PublicWallet>,
+    authorized_source: Option<AuthorizedSource>,
+    fallback_cursor: usize,
     traffic_scope: Option<(Peer, Mode)>,
     traffic: Traffic,
     rates: Sampler,
@@ -129,6 +138,8 @@ impl Workspace {
             review: None,
             last_contact: None,
             public_wallet: None,
+            authorized_source: None,
+            fallback_cursor: 0,
             traffic_scope: None,
             traffic: Traffic::default(),
             rates: Sampler::default(),
@@ -177,6 +188,8 @@ impl Workspace {
         let scope = self.peer(&prefs).ok().map(|peer| (peer, self.mode(&prefs)));
         if self.traffic_scope != scope {
             self.traffic_scope = scope;
+            self.authorized_source = None;
+            self.fallback_cursor = 0;
             self.traffic = Traffic::default();
             self.rates.sample(&self.traffic);
         }
@@ -759,7 +772,12 @@ impl Workspace {
     }
 
     fn connect_peer(&self, peer: Peer, mode: Mode) -> RunResult<Client> {
-        let traffic = (self.traffic_scope == Some((peer, mode))).then_some(&self.traffic);
+        let traffic = (self.traffic_scope == Some((peer, mode))
+            || (mode == Mode::Authorized
+                && self
+                    .authorized_source
+                    .is_some_and(|source| source.actual == peer)))
+        .then_some(&self.traffic);
         if mode.enabled() {
             return Client::connect_public_metered(peer, Service::WalletSync, traffic);
         }
@@ -773,7 +791,90 @@ impl Workspace {
     }
 
     fn client(&self, prefs: &Preferences) -> RunResult<Client> {
-        self.connect_peer(self.peer(prefs)?, self.mode(prefs))
+        let preferred = self.peer(prefs)?;
+        let mode = self.mode(prefs);
+        let peer = if mode == Mode::Authorized
+            && let Some(source) = self.authorized_source
+            && source.preferred == preferred
+            && self.saved_peers(prefs)?.contains(&source.actual)
+        {
+            source.actual
+        } else {
+            preferred
+        };
+        self.connect_peer(peer, mode)
+    }
+
+    fn saved_peers(&self, prefs: &Preferences) -> RunResult<Vec<Peer>> {
+        let preferred = self.peer(prefs)?;
+        let mode = self.mode(prefs);
+        let mut peers = vec![preferred];
+        for row in prefs.nodes.values().filter(|row| row.mode == mode) {
+            let candidate = row.peer(self.network)?;
+            if peers
+                .iter()
+                .all(|peer| peer.id != candidate.id && peer.endpoint != candidate.endpoint)
+            {
+                peers.push(candidate);
+            }
+        }
+        Ok(peers)
+    }
+
+    fn read_from_saved<T>(
+        &mut self,
+        prefs: &Preferences,
+        mut read: impl FnMut(Peer, &mut Client) -> RunResult<(T, u32)>,
+    ) -> RunResult<(Peer, T)> {
+        let mode = self.mode(prefs);
+        let mut peers = self.saved_peers(prefs)?;
+        let preferred = peers.remove(0);
+        let active = self
+            .authorized_source
+            .filter(|source| mode == Mode::Authorized && source.preferred == preferred);
+        let mut candidates = vec![preferred];
+        if let Some(source) = active
+            && let Some(index) = peers.iter().position(|peer| *peer == source.actual)
+        {
+            candidates.insert(0, peers.remove(index));
+        }
+        if !peers.is_empty() {
+            let available = peers.len();
+            peers.rotate_left(self.fallback_cursor % available);
+            let slots = crate::service_discovery::MAX_CONNECTIONS - candidates.len();
+            self.fallback_cursor = (self.fallback_cursor + slots.min(available)) % available;
+            candidates.extend(peers.into_iter().take(slots));
+        }
+        let mut failure = None;
+        for peer in candidates {
+            match self
+                .connect_peer(peer, mode)
+                .and_then(|mut client| read(peer, &mut client))
+            {
+                Ok((_, height))
+                    if active
+                        .is_some_and(|source| source.actual != peer && height < source.height) =>
+                {
+                    failure = Some("wallet-fallback-behind".into());
+                }
+                Ok((value, height)) => {
+                    if mode == Mode::Authorized {
+                        if active.is_some_and(|source| source.actual != peer) {
+                            self.cancel_review();
+                        }
+                        self.authorized_source = Some(AuthorizedSource {
+                            preferred,
+                            actual: peer,
+                            height,
+                        });
+                    }
+                    return Ok((peer, value));
+                }
+                Err(error) if failure.is_none() => failure = Some(error),
+                Err(_) => (),
+            }
+        }
+        Err(failure.unwrap_or_else(|| "wallet-not-connected".into()))
     }
 
     fn node_action(&mut self, prefs: &Preferences, request: &Value, op: &str) -> RunResult<Value> {
@@ -807,6 +908,8 @@ impl Workspace {
         })?;
         if op == "use-node" {
             self.local_peer = None;
+            self.authorized_source = None;
+            self.fallback_cursor = 0;
         }
         self.cancel_review();
         self.close_public_scan();
@@ -823,12 +926,11 @@ impl Workspace {
             return Ok(json!({"state":"unconfigured","network":self.network.name()}));
         };
         let endpoint = peer.endpoint.to_string();
-        match self
-            .connect_peer(peer, self.mode(prefs))
-            .and_then(|mut client| client.status())
-        {
-            Ok(status) => {
-                let mut node = self.connected_status(peer, status);
+        match self.read_from_saved(prefs, |_, client| {
+            client.status().map(|status| (status, status.height))
+        }) {
+            Ok((active, status)) => {
+                let mut node = self.connected_status(peer, active, status);
                 if self.mode(prefs).enabled()
                     && let Some(sync) = &self.public_wallet
                 {
@@ -846,9 +948,16 @@ impl Workspace {
         }
     }
 
-    fn connected_status(&mut self, peer: Peer, status: Status) -> Value {
+    fn connected_status(&mut self, preferred: Peer, peer: Peer, status: Status) -> Value {
         self.last_contact = Some(now());
-        let mut result = json!({"state":"connected","endpoint":peer.endpoint.to_string(),"nodeType":if self.local_peer.is_some(){"local"}else{"wallet"},"lastContact":self.last_contact,"network":self.network.name(),"chain":{"height":status.height,"tip":hex::encode(status.tip),"network":self.network.name()}});
+        let local = self
+            .local_peer
+            .as_ref()
+            .is_some_and(|(local, _)| *local == peer);
+        let mut result = json!({"state":"connected","endpoint":peer.endpoint.to_string(),
+            "preferredEndpoint":preferred.endpoint.to_string(),"usingFallback":preferred != peer,
+            "nodeType":if local{"local"}else{"wallet"},"lastContact":self.last_contact,
+            "network":self.network.name(),"chain":{"height":status.height,"tip":hex::encode(status.tip),"network":self.network.name()}});
         if self.traffic_scope.is_some() {
             let sample = self.rates.sample(&self.traffic);
             let mut traffic = traffic_reading(sample.aggregate);
@@ -873,21 +982,9 @@ impl Workspace {
 
     fn public_context(&mut self, prefs: &Preferences) -> RunResult<&mut PublicWallet> {
         let mode = self.mode(prefs);
-        let primary = self.peer(prefs)?;
         let wallet = self.selected.as_ref().ok_or("wallet-locked")?;
         let owner = wallet.wallet.owner();
-        let mut peers = vec![primary];
-        if mode == Mode::Public {
-            for row in prefs.nodes.values().filter(|row| row.mode == Mode::Public) {
-                let peer = row.peer(self.network)?;
-                if peer != primary {
-                    peers.push(peer);
-                    if peers.len() == crate::service_discovery::MAX_CONNECTIONS {
-                        break;
-                    }
-                }
-            }
-        }
+        let peers = self.saved_peers(prefs)?;
         if self
             .public_wallet
             .as_ref()
@@ -910,7 +1007,8 @@ impl Workspace {
     }
 
     fn refresh_public(&mut self, prefs: &Preferences, request: &Value) -> RunResult<Value> {
-        let endpoint = self.peer(prefs)?.endpoint.to_string();
+        let preferred = self.peer(prefs)?;
+        let endpoint = preferred.endpoint.to_string();
         let traffic = self.traffic.clone();
         let (peer, status) = match self
             .public_context(prefs)?
@@ -922,7 +1020,7 @@ impl Workspace {
                 "problem":public_error(&error.to_string()),"lastContact":self.last_contact}}));
             }
         };
-        let mut node = self.connected_status(peer, status);
+        let mut node = self.connected_status(preferred, peer, status);
         if let (Some(public), Some(wallet)) = (&mut self.public_wallet, &self.selected) {
             public.remember_checkpoint(&wallet.cache, status);
             public.remember_scan(&wallet.cache, false);
@@ -992,16 +1090,20 @@ impl Workspace {
             return Ok(json!({"node":{"state":"unconfigured","network":self.network.name()}}));
         };
         let known = request["known"].as_str().map(digest).transpose()?;
-        match self
-            .connect_peer(peer, Mode::Authorized)
-            .and_then(|mut client| client.wallet_snapshot(&selected.wallet.owner(), known))
-        {
-            Ok(snapshot) => {
+        let last = self.authorized_source.map_or(peer, |source| source.actual);
+        let owner = selected.wallet.owner();
+        let address = selected.wallet.address();
+        match self.read_from_saved(prefs, |candidate, client| {
+            let snapshot = client.wallet_snapshot(&owner, known.filter(|_| candidate == last))?;
+            let height = snapshot.status.height;
+            Ok((snapshot, height))
+        }) {
+            Ok((active, snapshot)) => {
                 let revision = hex::encode(snapshot.revision);
                 let view = snapshot.changed.map(|(balance, page)| {
-                    wallet_view_data(&selected.wallet.address(), self.network, balance, &page)
+                    wallet_view_data(&address, self.network, balance, &page)
                 });
-                let node = self.connected_status(peer, snapshot.status);
+                let node = self.connected_status(peer, active, snapshot.status);
                 self.remember_balance(view.as_ref());
                 Ok(json!({"node":node,"view":view,"revision":revision,"unchanged":view.is_none()}))
             }
@@ -1020,12 +1122,17 @@ impl Workspace {
                 .cloned()
                 .ok_or_else(|| "wallet-scan-incomplete".into());
         }
-        let mut client = self.client(prefs)?;
         let selected = self.selected.as_ref().ok_or("wallet-locked")?;
-        let snapshot = client.wallet_snapshot(&selected.wallet.owner(), None)?;
+        let owner = selected.wallet.owner();
+        let address = selected.wallet.address();
+        let (_, snapshot) = self.read_from_saved(prefs, |_, client| {
+            let snapshot = client.wallet_snapshot(&owner, None)?;
+            let height = snapshot.status.height;
+            Ok((snapshot, height))
+        })?;
         let (balance, page) = snapshot.changed.ok_or("wallet-snapshot-revision")?;
         self.last_contact = Some(now());
-        let view = wallet_view_data(&selected.wallet.address(), self.network, balance, &page);
+        let view = wallet_view_data(&address, self.network, balance, &page);
         self.remember_balance(Some(&view));
         Ok(view)
     }

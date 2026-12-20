@@ -1119,7 +1119,22 @@ impl Wallet {
             .map(|node| str_field(node, "name"))
             .filter(|name| !name.is_empty())
             .unwrap_or("No active node");
-        self.data_row(ui, theme, "Active node", label, false);
+        if self.node["usingFallback"] == true {
+            let endpoint = str_field(&self.node, "endpoint");
+            self.data_row(ui, theme, "Using backup node", endpoint, false);
+            self.data_row(ui, theme, "Preferred node", label, false);
+        } else {
+            self.data_row(ui, theme, "Active node", label, false);
+        }
+        if self.node["problem"] == "wallet-fallback-behind" {
+            style::signal(
+                ui,
+                theme,
+                "The backup node is behind. Waiting for it to catch up.",
+                theme.amber,
+                13.,
+            );
+        }
         if let Some(node) = active {
             self.data_row(
                 ui,

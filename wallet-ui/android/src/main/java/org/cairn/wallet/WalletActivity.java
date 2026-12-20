@@ -1585,10 +1585,16 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
 
     private String activeNodeName(){
         var nodes=profile.optJSONArray("nodes");
+        boolean fallback=node.optBoolean("usingFallback");
+        String connected=node.optString("endpoint");
         if(nodes!=null)for(int i=0;i<nodes.length();i++){
             var candidate=nodes.optJSONObject(i);
-            if(candidate!=null&&candidate.optBoolean("active"))return candidate.optString("name");
+            if(candidate==null)continue;
+            if(fallback&&candidate.optString("endpoint").equals(connected))
+                return candidate.optString("name")+" · Backup";
+            if(!fallback&&candidate.optBoolean("active"))return candidate.optString("name");
         }
+        if(fallback)return connected+" · Backup";
         return "No active node";
     }
 
@@ -1614,6 +1620,8 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
     }
 
     private String syncDetails(){
+        if(node.optString("problem").equals("wallet-fallback-behind"))
+            return "The backup node is behind. Waiting for it to catch up.";
         var chain=node.optJSONObject("chain");
         var sync=chain==null?null:chain.optJSONObject("sync");
         var walletSync=node.optJSONObject("walletSync");

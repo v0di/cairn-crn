@@ -327,6 +327,185 @@ fn miner_profiles_reopen_offline_and_preserve_other_networks_and_pins() {
 }
 
 #[test]
+fn trusted_wallet_uses_saved_fallback_and_keeps_the_preferred_node() {
+    let profile = Profile::new();
+    let network = Network::Regtest;
+    let password = b"disposable wallet failover fixture";
+    let mut wallet = Workspace::open(&profile.0, network.name()).unwrap();
+    wallet
+        .execute(json!({"op":"create-wallet","name":"Failover"}), password)
+        .unwrap();
+    let unlocked = wallet.execute(json!({"op":"unlock"}), password).unwrap();
+    let owner = crypto::decode_address(network, unlocked["address"].as_str().unwrap()).unwrap();
+    let configs: Vec<_> = ["preferred", "backup", "public"]
+        .into_iter()
+        .map(|name| Launch {
+            network,
+            directory: profile.0.join(name),
+            bind: "127.0.0.1:0".parse().unwrap(),
+            advertise: None,
+            bootstrap: Vec::new(),
+            wallet_ids: Default::default(),
+            open_peers: true,
+            prune: None,
+        })
+        .collect();
+    let mut block = None;
+    for config in &configs {
+        std::fs::create_dir(&config.directory).unwrap();
+        let mut store = Store::create(network, &config.directory.join("chain.redb")).unwrap();
+        let block = block.get_or_insert_with(|| {
+            let mut next = store
+                .chain()
+                .template(
+                    &store.tip_id(),
+                    store.chain().tip().time + 1,
+                    1,
+                    owner,
+                    Vec::new(),
+                )
+                .unwrap();
+            next.header = pow::mine(&next.header, 2048, 1, MEMORY_KIB, &AtomicBool::new(false))
+                .unwrap()
+                .expect("bounded fixture mining");
+            next
+        });
+        store.accept(block.clone(), cairn::now()).unwrap();
+    }
+    let mut nodes: Vec<_> = configs
+        .into_iter()
+        .map(|config| {
+            RunningNode::start_with_services(
+                config,
+                b"disposable node failover fixture",
+                true,
+                node::PublicServices {
+                    wallet_sync: true,
+                    mining: false,
+                },
+            )
+            .unwrap()
+        })
+        .collect();
+    let peers: Vec<_> = nodes.iter().map(RunningNode::advertised_peer).collect();
+    for (index, peer) in peers.iter().enumerate() {
+        let mode = if index == 2 { "public" } else { "trusted" };
+        let request = json!({"op":"connect-node","name":format!("Fixture node {index}"),
+            "address":peer.endpoint.to_string(),"fingerprint":hex::encode(peer.id),"mode":mode});
+        wallet.execute(request, &[]).unwrap();
+    }
+    let preferred = peers[0].endpoint.to_string();
+    let backup = peers[1].endpoint.to_string();
+    let id = hex::encode(peers[0].id);
+    wallet
+        .execute(json!({"op":"use-node","id":id}), &[])
+        .unwrap();
+    let refresh = json!({"op":"refresh","wallet":true,"expectedNode":id});
+    wait_until(|| {
+        let result = wallet.execute(refresh.clone(), &[]).unwrap();
+        result["node"]["endpoint"] == preferred
+            && result["view"]["balance"]["immature"] == "5000000000"
+    });
+    nodes[0].stop().unwrap();
+    wait_until(|| {
+        let result = wallet.execute(refresh.clone(), &[]).unwrap();
+        result["node"]["endpoint"] == backup
+            && result["node"]["usingFallback"] == true
+            && result["view"]["balance"]["immature"] == "5000000000"
+    });
+    let metadata = wallet.execute(json!({"op":"workspace"}), &[]).unwrap();
+    assert_eq!(metadata["endpoint"], preferred);
+    nodes[1].stop().unwrap();
+    wait_until(|| {
+        let result = wallet.execute(refresh.clone(), &[]).unwrap();
+        result["node"]["state"] == "disconnected" && result["view"].is_null()
+    });
+    assert!(node::Client::connect_public(peers[2], cairn::transport::Service::WalletSync).is_ok());
+    nodes[2].stop().unwrap();
+}
+
+#[test]
+fn authorized_wallet_waits_for_its_behind_backup_then_switches_automatically() {
+    use cairn::transport::{Identity, Service};
+    let profile = Profile::new();
+    let network = Network::Regtest;
+    let password = b"disposable authorized failover";
+    let mut wallet = Workspace::open(&profile.0, network.name()).unwrap();
+    let identity = wallet
+        .execute(json!({"op":"connection-identity"}), password)
+        .unwrap();
+    let wallet_id = hex::decode(identity["connectionIdentity"].as_str().unwrap())
+        .unwrap()
+        .try_into()
+        .unwrap();
+    wallet
+        .execute(
+            json!({"op":"create-wallet","name":"Authorized test"}),
+            password,
+        )
+        .unwrap();
+    let addr = wallet.execute(json!({"op":"unlock"}), password).unwrap();
+    let owner = crypto::decode_address(network, addr["address"].as_str().unwrap()).unwrap();
+    let launch = |name: &str| Launch {
+        network,
+        directory: profile.0.join(name),
+        bind: "127.0.0.1:0".parse().unwrap(),
+        advertise: None,
+        bootstrap: Vec::new(),
+        wallet_ids: [wallet_id].into(),
+        open_peers: true,
+        prune: None,
+    };
+    let mut preferred = RunningNode::start(launch("primary"), password).unwrap();
+    let mut backup = RunningNode::start(launch("backup"), password).unwrap();
+    for (name, peer) in [
+        ("Primary", preferred.advertised_peer()),
+        ("Backup", backup.advertised_peer()),
+    ] {
+        wallet
+            .execute(
+                json!({"op":"connect-node","name":name,"address":peer.endpoint.to_string(),
+            "fingerprint":hex::encode(peer.id)}),
+                &[],
+            )
+            .unwrap();
+    }
+    let id = hex::encode(preferred.advertised_peer().id);
+    wallet
+        .execute(json!({"op":"use-node","id":id}), &[])
+        .unwrap();
+    let miner = Identity::generate(network).unwrap();
+    let mut peer =
+        node::Client::connect(preferred.advertised_peer(), &miner, Service::Peer).unwrap();
+    let mut block = peer.template(&owner, 77).unwrap();
+    block.header = pow::mine(&block.header, 2048, 1, MEMORY_KIB, &AtomicBool::new(false))
+        .unwrap()
+        .expect("bounded fixture mining");
+    assert!(peer.submit_block(&block).unwrap());
+    drop(peer);
+    let refresh = json!({"op":"refresh","wallet":true,"expectedNode":id});
+    let live = wallet.execute(refresh.clone(), &[]).unwrap();
+    assert_eq!(live["view"]["balance"]["immature"], "5000000000");
+    preferred.stop().unwrap();
+    let behind = wallet.execute(refresh.clone(), &[]).unwrap();
+    assert_eq!(behind["node"]["problem"], "wallet-fallback-behind");
+    assert!(behind["view"].is_null());
+
+    let backup_peer = backup.advertised_peer();
+    let mut peer = node::Client::connect(backup_peer, &miner, Service::Peer).unwrap();
+    assert!(peer.submit_block(&block).unwrap());
+    drop(peer);
+    let recovered = wallet.execute(refresh, &[]).unwrap();
+    assert_eq!(recovered["node"]["usingFallback"], true);
+    assert_eq!(
+        recovered["node"]["endpoint"],
+        backup_peer.endpoint.to_string()
+    );
+    assert_eq!(recovered["view"]["balance"], live["view"]["balance"]);
+    backup.stop().unwrap();
+}
+
+#[test]
 fn address_only_wallet_trust_is_explicit_persistent_and_bound_to_the_review() {
     let profile = Profile::new();
     let network = Network::Regtest;
