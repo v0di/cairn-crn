@@ -602,6 +602,7 @@ private struct WorkspaceScreen: View {
               sync["complete"] as? Bool == false else { return fallback ? "Using backup node" : nil }
         switch sync["problem"] as? String {
         case "wallet-filter-quorum-unavailable": return "Waiting for nodes"
+        case "wallet-node-behind": return "Node catching up"
         case "wallet-history-pruned": return "Archival node needed"
         case .some: return "Scan paused"
         case nil: return "Wallet syncing"
@@ -961,6 +962,10 @@ private struct WorkspaceScreen: View {
                    let verified = sync["verifiedHeight"] as? Int, let scanned = sync["scannedHeight"] as? Int {
                     Text("Wallet verified height \(verified) · Scanned \(scanned)")
                         .font(.footnote).foregroundStyle(colors.quiet)
+                    if sync["problem"] as? String == "wallet-node-behind" {
+                        Text("The node is catching up to the wallet’s verified chain. Payments are paused.")
+                            .font(.footnote).foregroundStyle(colors.warning)
+                    }
                 }
                 if let unix = model.node["lastContact"] as? TimeInterval {
                     Text("Last contact \(Date(timeIntervalSince1970: unix).formatted(date: .abbreviated, time: .shortened))").font(.footnote)

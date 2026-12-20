@@ -87,6 +87,7 @@ public final class WalletLogicTest {
         assertEquals(WalletPane.HeaderState.WALLET_SYNCING,WalletPane.walletHeaderState("connected","caught-up",true,true,""));
         assertEquals(WalletPane.HeaderState.WALLET_WAITING,WalletPane.walletHeaderState("connected","caught-up",true,true,"wallet-filter-quorum-unavailable"));
         assertEquals(WalletPane.HeaderState.WALLET_PAUSED,WalletPane.walletHeaderState("connected","",true,true,"wallet-filter-scan-unavailable"));
+        assertEquals(WalletPane.HeaderState.BEHIND,WalletPane.walletHeaderState("connected","",true,true,"wallet-node-behind"));
         assertEquals(WalletPane.HeaderState.SYNCING,WalletPane.walletHeaderState("connected","downloading",true,false,""));
         assertEquals(WalletPane.HeaderState.OFFLINE,WalletPane.walletHeaderState("disconnected","",true,true,""));
     }

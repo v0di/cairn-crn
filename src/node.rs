@@ -46,6 +46,7 @@ pub struct BlockInspection {
 
 const INBOUND_PER_HOST: usize = 4;
 const INBOUND_PER_GROUP: usize = 6;
+const SCOPED_PEER_RECORDS: usize = 16;
 const MAX_REQUESTS: usize = 2048;
 const BUSY_RETRY_MS: [u64; 7] = [5, 15, 40, 100, 200, 400, 400];
 const MAX_LOCATORS: usize = 24;
@@ -135,6 +136,51 @@ pub struct Peer {
     pub network: Network,
     pub endpoint: SocketAddr,
     pub id: Digest,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct PeerListener {
+    pub bound: SocketAddr,
+    pub configured: Option<SocketAddr>,
+}
+
+impl PeerListener {
+    pub(crate) fn reported(self) -> SocketAddr {
+        self.configured.unwrap_or_else(|| {
+            let ip = match self.bound.ip() {
+                IpAddr::V4(ip) if ip.is_unspecified() => std::net::Ipv4Addr::LOCALHOST.into(),
+                IpAddr::V6(ip) if ip.is_unspecified() => std::net::Ipv6Addr::LOCALHOST.into(),
+                ip => ip,
+            };
+            SocketAddr::new(ip, self.bound.port())
+        })
+    }
+
+    fn advertised(self, network: Network, path: discovery::Path) -> Option<SocketAddr> {
+        let matches_listener = if self.bound.ip().is_unspecified() {
+            self.bound.is_ipv4() == path.local.is_ipv4()
+        } else {
+            self.bound.ip().to_canonical() == path.local
+        };
+        if matches_listener {
+            let local = SocketAddr::new(path.local, self.bound.port());
+            if discovery::scope(network, local).is_some_and(|scope| {
+                scope != discovery::Scope::Global && path.carries(network, local)
+            }) {
+                return Some(local);
+            }
+        }
+        let endpoint = self.configured.or_else(|| {
+            (!self.bound.ip().is_unspecified() || matches_listener).then(|| {
+                if self.bound.ip().is_unspecified() {
+                    SocketAddr::new(path.local, self.bound.port())
+                } else {
+                    self.bound
+                }
+            })
+        })?;
+        path.carries(network, endpoint).then_some(endpoint)
+    }
 }
 
 #[derive(Default)]
@@ -583,7 +629,27 @@ impl Node {
         public: PublicServices,
         stop: &AtomicBool,
     ) -> Result<()> {
-        let advertise = discovery::permitted(identity.network(), address).then_some(address);
+        self.follow_listener_with_services(
+            configured,
+            identity,
+            PeerListener {
+                bound: address,
+                configured: None,
+            },
+            public,
+            stop,
+        )
+    }
+
+    pub(crate) fn follow_listener_with_services(
+        &self,
+        configured: &[Peer],
+        identity: &Identity,
+        listen: PeerListener,
+        public: PublicServices,
+        stop: &AtomicBool,
+    ) -> Result<()> {
+        let service_endpoint = listen.reported();
         thread::scope(|scope| {
             let result = (|| {
                 let mut running = BTreeMap::<Peer, thread::ScopedJoinHandle<'_, ()>>::new();
@@ -591,11 +657,12 @@ impl Node {
                 while !stop.load(Ordering::Relaxed) {
                     running.retain(|_, worker| !worker.is_finished());
                     let time = now()?;
-                    if let Some(endpoint) = advertise
-                        && (public.wallet_sync || public.mining)
+                    if (public.wallet_sync || public.mining)
+                        && discovery::permitted(identity.network(), service_endpoint)
                         && time >= renew_at
                     {
-                        let raw = service_discovery::advertise(identity, endpoint, public, time)?;
+                        let raw =
+                            service_discovery::advertise(identity, service_endpoint, public, time)?;
                         let record = service_discovery::verify(identity.network(), &raw, time)?;
                         self.remember_services(record, &raw, time)?;
                         renew_at = time.saturating_add(600);
@@ -631,14 +698,18 @@ impl Node {
                         let group = groups
                             .entry(discovery::address_group(peer.endpoint.ip()))
                             .or_default();
-                        if expires.is_some() && peer.network != Network::Regtest && *group >= 2 {
+                        if expires.is_some()
+                            && discovery::scope(peer.network, peer.endpoint)
+                                == Some(discovery::Scope::Global)
+                            && *group >= 2
+                        {
                             continue;
                         }
                         *group += 1;
                         let worker = thread::Builder::new()
                             .name("cairn-peer".into())
                             .spawn_scoped(scope, move || {
-                                self.follow_advertised(peer, identity, advertise, expires, stop)
+                                self.follow_advertised(peer, identity, Some(listen), expires, stop)
                             })?;
                         running.insert(peer, worker);
                     }
@@ -657,7 +728,7 @@ impl Node {
         &self,
         peer: Peer,
         identity: &Identity,
-        advertise: Option<SocketAddr>,
+        listen: Option<PeerListener>,
         expires: Option<u64>,
         stop: &AtomicBool,
     ) {
@@ -667,7 +738,12 @@ impl Node {
             if expires.is_some_and(|expiry| now().map_or(true, |time| expiry <= time)) {
                 break;
             }
-            let dial = self.dial_peer(peer, identity, expires.is_none());
+            let dial =
+                if expires.is_some() && !discovery::reachable_scope(peer.network, peer.endpoint) {
+                    Err("peer-announcement-route".into())
+                } else {
+                    self.dial_peer(peer, identity, expires.is_none())
+                };
             if expires.is_none() {
                 match &dial {
                     Ok(_) => {
@@ -696,6 +772,11 @@ impl Node {
                 let _session = PeerSession::new(&self.peer_sessions);
                 let mut discover_at = std::time::Instant::now();
                 while !stop.load(Ordering::Relaxed) {
+                    // Introduce reachable peers before a catch-up round occupies the connection.
+                    if Instant::now() >= discover_at {
+                        let _ = self.exchange_peers(&mut client, identity, listen);
+                        discover_at = Instant::now() + Duration::from_secs(5);
+                    }
                     match self.synchronize(&mut client, stop) {
                         Ok(_) => {
                             delay = 1;
@@ -708,10 +789,6 @@ impl Node {
                                 .downcast_ref::<Rejection>()
                                 .is_some_and(|reason| reason.0 == "busy") => {}
                         Err(_) => break,
-                    }
-                    if std::time::Instant::now() >= discover_at {
-                        let _ = self.exchange_peers(&mut client, identity, advertise);
-                        discover_at = std::time::Instant::now() + Duration::from_secs(5);
                     }
                     pause(stop, Duration::from_millis(750));
                 }
@@ -780,10 +857,13 @@ impl Node {
         &self,
         client: &mut Client,
         identity: &Identity,
-        advertise: Option<SocketAddr>,
+        listen: Option<PeerListener>,
     ) -> Result<()> {
         let time = now()?;
-        if let Some(endpoint) = advertise {
+        let path = client.channel.peer_path()?;
+        if let Some(endpoint) =
+            listen.and_then(|listen| listen.advertised(identity.network(), path))
+        {
             let raw = discovery::announce(identity, endpoint, time)?;
             // Some NAT configurations yield a different observed IP. Those peers can still sync.
             let _ = client.checked(ADVERTISE, &raw);
@@ -820,6 +900,7 @@ impl Node {
                 continue;
             };
             if fields.peer.id == identity.id()
+                || !path.carries(identity.network(), fields.peer.endpoint)
                 || known
                     .get(&fields.peer.id)
                     .is_some_and(|expiry| *expiry >= fields.expires)
@@ -936,6 +1017,9 @@ impl Node {
                             ) else {
                                 return;
                             };
+                            let Ok(path) = channel.peer_path() else {
+                                return;
+                            };
                             let service = channel.service();
                             let session = match service {
                                 Service::Peer => Ok(Some(PeerSession::new(&node.peer_sessions))),
@@ -959,9 +1043,6 @@ impl Node {
                                     break;
                                 }
                                 let Ok(request) = channel.receive_request(&stopping) else {
-                                    break;
-                                };
-                                let Ok(ip) = channel.remote_ip() else {
                                     break;
                                 };
                                 let charge = if service == Service::WalletSync {
@@ -988,7 +1069,7 @@ impl Node {
                                     ) {
                                     failure("public-peer-request-forbidden")
                                 } else {
-                                    node.dispatch(service, channel.peer(), ip, &request)
+                                    node.dispatch(service, channel.peer(), path, &request)
                                 };
                                 if channel.send(&response).is_err() {
                                     break;
@@ -1028,7 +1109,7 @@ impl Node {
         &self,
         service: Service,
         peer: &Digest,
-        ip: IpAddr,
+        path: discovery::Path,
         request: &[u8],
     ) -> Result<Vec<u8>> {
         if request == [SERVICE_CATALOG] && service != Service::Wallet {
@@ -1045,7 +1126,7 @@ impl Node {
             && service == Service::Peer
         {
             let network = try_lock(&self.state)?.store.chain().network();
-            self.learn_services(network, payload, now()?, Some((peer, ip)))?;
+            self.learn_services(network, payload, now()?, Some((peer, path.remote)))?;
             return Ok(vec![OK]);
         }
         if matches!(service, Service::WalletSync | Service::Mining) {
@@ -1125,7 +1206,7 @@ impl Node {
             response.extend_from_slice(&id);
             return Ok(response);
         }
-        try_lock(&self.state)?.request(service, peer, ip, request)
+        try_lock(&self.state)?.request(service, peer, path, request)
     }
 
     fn block_filter(&self, id: &Digest) -> Result<Arc<[u8]>> {
@@ -1169,8 +1250,14 @@ impl Node {
         Ok(bytes)
     }
 
-    fn dispatch(&self, service: Service, peer: &Digest, ip: IpAddr, request: &[u8]) -> Vec<u8> {
-        match self.serve_request(service, peer, ip, request) {
+    fn dispatch(
+        &self,
+        service: Service,
+        peer: &Digest,
+        path: discovery::Path,
+        request: &[u8],
+    ) -> Vec<u8> {
+        match self.serve_request(service, peer, path, request) {
             Ok(response) => response,
             Err(error) => {
                 // Keep filesystem and transport diagnostics out of peer responses.
@@ -1310,15 +1397,30 @@ impl State {
         updated.retain(|_, record| record.expires > time);
         let mut changed = updated.len() != self.peers.len();
         for record in peers {
+            let Some(scope) = discovery::scope(record.peer.network, record.peer.endpoint) else {
+                continue;
+            };
             if let Some(earlier) = updated.get(&record.peer.id) {
                 if record.expires <= earlier.expires {
                     continue;
                 }
             } else if updated.len() >= discovery::MAX_RECORDS {
                 break;
+            } else if scope != discovery::Scope::Global
+                && record.peer.network != Network::Regtest
+                && updated
+                    .values()
+                    .filter(|entry| {
+                        discovery::scope(entry.peer.network, entry.peer.endpoint)
+                            != Some(discovery::Scope::Global)
+                    })
+                    .count()
+                    >= SCOPED_PEER_RECORDS
+            {
+                continue;
             }
             let group = discovery::address_group(record.peer.endpoint.ip());
-            if record.peer.network != Network::Regtest
+            if scope == discovery::Scope::Global
                 && updated
                     .values()
                     .filter(|entry| {
@@ -1385,7 +1487,7 @@ impl State {
         &mut self,
         service: Service,
         peer: &Digest,
-        ip: IpAddr,
+        path: discovery::Path,
         request: &[u8],
     ) -> Result<Vec<u8>> {
         let (&command, payload) = request.split_first().ok_or("empty-request")?;
@@ -1500,8 +1602,11 @@ impl State {
                     let network = self.store.chain().network();
                     let time = now()?;
                     let fields = discovery::fields(network, payload, time)?;
-                    if &fields.peer.id != peer || fields.peer.endpoint.ip() != ip.to_canonical() {
+                    if &fields.peer.id != peer || fields.peer.endpoint.ip() != path.remote {
                         return Err("peer-announcement-observation".into());
+                    }
+                    if !path.carries(network, fields.peer.endpoint) {
+                        return Err("peer-announcement-scope".into());
                     }
                     if !self.peers.get(peer).is_some_and(|existing| {
                         existing.expires.saturating_add(120) > fields.expires
@@ -1512,9 +1617,12 @@ impl State {
                 }
                 PEERS if payload.is_empty() => {
                     let time = now()?;
+                    let network = self.store.chain().network();
                     let start = out.len();
                     out.push(0);
-                    for record in self.peers.values().filter(|record| record.expires > time) {
+                    for record in self.peers.values().filter(|record| {
+                        record.expires > time && path.carries(network, record.peer.endpoint)
+                    }) {
                         out.extend_from_slice(&record.raw);
                         out[start] += 1;
                     }
@@ -2390,6 +2498,145 @@ pub fn parse_invitation(text: &str) -> Result<Peer> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wildcard_listener_announces_the_session_address_without_changing_its_bind() {
+        let listen = PeerListener {
+            bound: "0.0.0.0:41000".parse().unwrap(),
+            configured: None,
+        };
+        let path = discovery::Path {
+            local: "192.168.10.3".parse().unwrap(),
+            remote: "192.168.10.4".parse().unwrap(),
+        };
+        assert_eq!(listen.reported(), "127.0.0.1:41000".parse().unwrap());
+        assert_eq!(
+            listen.advertised(Network::Testnet, path),
+            Some("192.168.10.3:41000".parse().unwrap())
+        );
+        let external = discovery::Path {
+            remote: "192.0.2.1".parse().unwrap(),
+            ..path
+        };
+        assert_eq!(listen.advertised(Network::Testnet, external), None);
+        let loopback = PeerListener {
+            bound: "127.0.0.1:41000".parse().unwrap(),
+            configured: None,
+        };
+        assert_eq!(loopback.advertised(Network::Testnet, path), None);
+    }
+
+    #[test]
+    fn loopback_nodes_learn_each_other_before_the_seed_stops() {
+        fn wait(check: impl Fn() -> bool) -> bool {
+            let until = Instant::now() + Duration::from_secs(12);
+            while Instant::now() < until {
+                if check() {
+                    return true;
+                }
+                thread::sleep(Duration::from_millis(30));
+            }
+            false
+        }
+
+        for network in [Network::Mainnet, Network::Testnet] {
+            let directory = std::env::temp_dir().join(format!(
+                "cairn-bootstrap-{}-{}",
+                std::process::id(),
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            std::fs::create_dir(&directory).unwrap();
+            let nodes: Vec<_> = (0..3)
+                .map(|index| {
+                    let path = directory.join(format!("node-{index}.redb"));
+                    let node = Arc::new(Node::new(Store::create(network, &path).unwrap()).unwrap());
+                    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+                    let identity = Arc::new(Identity::generate(network).unwrap());
+                    let peer = Peer {
+                        network,
+                        endpoint: listener.local_addr().unwrap(),
+                        id: identity.id(),
+                    };
+                    (
+                        node,
+                        listener,
+                        identity,
+                        peer,
+                        Arc::new(AtomicBool::new(false)),
+                    )
+                })
+                .collect();
+            let peers: Vec<_> = nodes.iter().map(|entry| entry.3).collect();
+            let assertions = thread::scope(|scope| {
+                let mut listeners = Vec::new();
+                for (index, (node, listener, identity, peer, stop)) in nodes.iter().enumerate() {
+                    let listen = listener.try_clone().unwrap();
+                    listeners.push(scope.spawn(move || {
+                        Arc::clone(node)
+                            .serve(
+                                listen,
+                                Arc::clone(identity),
+                                Arc::new(Admission {
+                                    open_peers: true,
+                                    ..Admission::default()
+                                }),
+                                stop,
+                            )
+                            .unwrap();
+                    }));
+                    if index != 0 {
+                        let seed = peers[0];
+                        scope.spawn(move || {
+                            node.follow_network(&[seed], identity, peer.endpoint, stop)
+                                .unwrap();
+                        });
+                    }
+                }
+                let introduced = wait(|| {
+                    nodes[1].0.lock().unwrap().peers.contains_key(&peers[2].id)
+                        && nodes[2].0.lock().unwrap().peers.contains_key(&peers[1].id)
+                });
+                nodes[0].4.store(true, Ordering::Relaxed);
+                listeners.remove(0).join().unwrap();
+                let connected = introduced
+                    && wait(|| {
+                        nodes[1..].iter().all(|(node, _, _, _, _)| {
+                            node.local_status().unwrap().peer_sessions >= 2
+                        })
+                    });
+                for (_, _, _, _, stop) in &nodes[1..] {
+                    stop.store(true, Ordering::Relaxed);
+                }
+                (introduced, connected)
+            });
+            drop(nodes);
+            let stored = Store::open(network, &directory.join("node-1.redb"), now().unwrap())
+                .unwrap()
+                .peer_records()
+                .unwrap();
+            for index in 0..3 {
+                std::fs::remove_file(directory.join(format!("node-{index}.redb"))).unwrap();
+            }
+            std::fs::remove_dir(directory).unwrap();
+            assert!(
+                assertions.0,
+                "{network:?}: bootstrap never introduced the two nodes"
+            );
+            assert!(
+                assertions.1,
+                "{network:?}: direct sessions were unavailable after shutdown"
+            );
+            assert!(stored.iter().any(|record| {
+                discovery::verify(network, record, now().unwrap())
+                    .unwrap()
+                    .peer
+                    == peers[2]
+            }));
+        }
+    }
 
     #[test]
     fn filter_pages_preserve_order_and_fall_back_once_for_legacy_peers() {

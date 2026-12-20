@@ -403,8 +403,12 @@ impl Channel {
         &self.peer
     }
 
-    pub(crate) fn remote_ip(&self) -> io::Result<std::net::IpAddr> {
-        Ok(self.tls.socket.stream.peer_addr()?.ip())
+    pub(crate) fn peer_path(&self) -> io::Result<crate::discovery::Path> {
+        let stream = &self.tls.socket.stream;
+        Ok(crate::discovery::Path {
+            local: stream.local_addr()?.ip().to_canonical(),
+            remote: stream.peer_addr()?.ip().to_canonical(),
+        })
     }
 
     pub fn send(&mut self, bytes: &[u8]) -> io::Result<()> {

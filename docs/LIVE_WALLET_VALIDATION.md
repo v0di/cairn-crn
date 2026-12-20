@@ -1,5 +1,9 @@
 # Live wallet validation
 
+## Rebuilt nodes and wallet heights
+
+The node chain height is reported by the active endpoint. The wallet verified height is the tip of the wallet’s independently validated chain, which may come from an authenticated local checkpoint. If the active node reports an earlier block on that chain, the wallet shows that the node is catching up and withholds a live wallet view and payment authorization. A lower verified remote height cannot erase a stronger verified chain. A valid shorter chain can replace it if it has greater cumulative work. Reusing an address with a new identity still requires explicit trust confirmation.
+
 ## Locked wallet scan
 
 Public and Trusted connections can verify headers and scan confirmed activity for a known wallet while the app is open and the wallet is locked. A file discovered on disk needs an authenticated address in the wallet catalog before it can scan while locked. Authorized connections use the node's own wallet index and wait for unlock before asking for wallet-specific data.

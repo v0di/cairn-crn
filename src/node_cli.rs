@@ -12,7 +12,7 @@ use std::{
 
 use crate::{
     Digest, Network, RunResult as Result,
-    node::{self, Admission, Node, Peer, PublicServices},
+    node::{self, Admission, Node, Peer, PeerListener, PublicServices},
     store::{PruneLimit, Store},
     transport::Identity,
 };
@@ -121,10 +121,13 @@ pub fn serve(
     let identity = Arc::new(identity(network, identity_path)?);
     let listener = TcpListener::bind(bind.parse::<SocketAddr>()?)?;
     let local = listener.local_addr()?;
-    let public = advertise.unwrap_or(local);
+    let listening = PeerListener {
+        bound: local,
+        configured: advertise,
+    };
     let invite = node::invitation(Peer {
         network,
-        endpoint: public,
+        endpoint: listening.reported(),
         id: identity.id(),
     });
     node::parse_invitation(&invite)?;
@@ -156,7 +159,7 @@ pub fn serve(
         let signal = Arc::clone(&stop);
         let outgoing: Vec<_> = outgoing.into_iter().collect();
         let manager = scope.spawn(move || {
-            follow.follow_network_with_services(&outgoing, &key, public, services, &signal)
+            follow.follow_listener_with_services(&outgoing, &key, listening, services, &signal)
         });
         let result =
             node.serve_with_services(listener, identity, Arc::new(admission), services, &stop);

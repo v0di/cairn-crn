@@ -744,7 +744,7 @@ fn listener_card(app: &mut NodeApp, ui: &mut Ui, theme: Theme) {
             ui,
             "Advertised address",
             &mut app.advertise,
-            "Optional when listening on loopback",
+            "Automatic when blank",
         );
         let label = ui.label("Bootstrap node addresses");
         ui.add(
@@ -776,7 +776,14 @@ fn network(app: &mut NodeApp, ui: &mut Ui, theme: Theme, snapshot: &Snapshot) {
                 if let Some(connection) = &snapshot.connection {
                     for (label, value) in [
                         ("Listening on", connection.listener.to_string()),
-                        ("Advertised endpoint", connection.peer.endpoint.to_string()),
+                        (
+                            if connection.peer.endpoint.ip().is_loopback() {
+                                "Local endpoint"
+                            } else {
+                                "Advertised endpoint"
+                            },
+                            connection.peer.endpoint.to_string(),
+                        ),
                         ("Node identity fingerprint", hex::encode(connection.peer.id)),
                     ] {
                         field_label(ui, theme, label);

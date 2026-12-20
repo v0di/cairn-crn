@@ -1,4 +1,4 @@
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
 
 use crate::{
     Network, Reader,
@@ -13,6 +13,34 @@ const PREFIX: usize = 4 + 8 + 1 + 16 + 2;
 pub(crate) const RECORD_BYTES: usize = PREFIX + 2592 + 4627;
 pub(crate) const MAX_RECORDS: usize = 64;
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Scope {
+    Global,
+    Loopback,
+    PrivateV4([u8; 3]),
+    SharedV4,
+    PrivateV6([u8; 8]),
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Path {
+    pub local: IpAddr,
+    pub remote: IpAddr,
+}
+
+impl Path {
+    pub(crate) fn carries(self, network: Network, endpoint: SocketAddr) -> bool {
+        match scope(network, endpoint) {
+            Some(Scope::Global) => true,
+            Some(local) => {
+                ip_scope(network, self.local) == Some(local)
+                    && ip_scope(network, self.remote) == Some(local)
+            }
+            None => false,
+        }
+    }
+}
+
 pub(crate) struct Announcement {
     pub peer: Peer,
     pub expires: u64,
@@ -20,7 +48,7 @@ pub(crate) struct Announcement {
 
 pub(crate) fn announce(identity: &Identity, address: SocketAddr, now: u64) -> Result<Vec<u8>> {
     let network = identity.network();
-    if !permitted(network, address) {
+    if scope(network, address).is_none() {
         return Err("peer-announcement-address".into());
     }
     let expires = now.checked_add(LIFETIME).ok_or("peer-announcement-time")?;
@@ -65,7 +93,7 @@ fn decode(
         return Err("peer-announcement-expired".into());
     }
     let endpoint = decode_endpoint(&mut reader)?;
-    if !permitted(network, endpoint) {
+    if scope(network, endpoint).is_none() {
         return Err("peer-announcement-address".into());
     }
     let key = reader.fixed()?;
@@ -108,33 +136,82 @@ pub(crate) fn decode_endpoint(reader: &mut Reader<'_>) -> Result<SocketAddr> {
 }
 
 pub(crate) fn permitted(network: Network, address: SocketAddr) -> bool {
+    // Wallet and miner service offers retain their public-only address policy.
+    scope(network, address)
+        == Some(if network == Network::Regtest {
+            Scope::Loopback
+        } else {
+            Scope::Global
+        })
+}
+
+pub(crate) fn scope(network: Network, address: SocketAddr) -> Option<Scope> {
     if address.port() == 0
         || matches!(address, SocketAddr::V6(v6) if v6.scope_id() != 0 || v6.flowinfo() != 0 || v6.ip().to_ipv4_mapped().is_some())
     {
-        return false;
+        return None;
+    }
+    ip_scope(network, address.ip())
+}
+
+fn ip_scope(network: Network, ip: IpAddr) -> Option<Scope> {
+    if ip.is_loopback() {
+        return Some(Scope::Loopback);
     }
     if network == Network::Regtest {
-        return address.ip().is_loopback();
+        return None;
     }
-    match address.ip() {
+    match ip {
         IpAddr::V4(ip) => {
-            let [first, second, third, _] = ip.octets();
-            !(first == 0
+            let [first, second, third, last] = ip.octets();
+            if ip.is_private() {
+                return (!matches!(last, 0 | 255))
+                    .then_some(Scope::PrivateV4([first, second, third]));
+            }
+            if first == 100 && (64..=127).contains(&second) {
+                return Some(Scope::SharedV4);
+            }
+            (!(first == 0
                 || first >= 224
-                || ip.is_private()
-                || ip.is_loopback()
                 || ip.is_link_local()
                 || ip.is_documentation()
-                || (first == 100 && (64..=127).contains(&second))
                 || (first == 198 && (18..=19).contains(&second))
-                || (first == 192 && second == 0 && third == 0))
+                || (first == 192 && second == 0 && third == 0)))
+                .then_some(Scope::Global)
         }
         IpAddr::V6(ip) => {
+            if ip.is_unique_local() {
+                return Some(Scope::PrivateV6(
+                    ip.octets()[..8].try_into().expect("IPv6 prefix"),
+                ));
+            }
             let [first, second, ..] = ip.segments();
-            first & 0xe000 == 0x2000
+            (first & 0xe000 == 0x2000
                 && first != 0x2002
-                && (first != 0x2001 || (second > 0x01ff && second != 0x0db8))
+                && (first != 0x2001 || (second > 0x01ff && second != 0x0db8)))
+                .then_some(Scope::Global)
         }
+    }
+}
+
+pub(crate) fn reachable_scope(network: Network, endpoint: SocketAddr) -> bool {
+    match scope(network, endpoint) {
+        Some(Scope::Global | Scope::Loopback) => true,
+        Some(expected) => {
+            // UDP connect selects a source address without sending a datagram.
+            let bind = if endpoint.is_ipv4() {
+                "0.0.0.0:0"
+            } else {
+                "[::]:0"
+            };
+            UdpSocket::bind(bind)
+                .and_then(|socket| {
+                    socket.connect(endpoint)?;
+                    socket.local_addr()
+                })
+                .is_ok_and(|local| ip_scope(network, local.ip()) == Some(expected))
+        }
+        None => false,
     }
 }
 
@@ -151,4 +228,58 @@ pub(crate) fn address_group(ip: IpAddr) -> [u8; 7] {
         }
     }
     group
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn private_referrals_stay_on_the_authenticated_connection_scope() {
+        let network = Network::Testnet;
+        let accepts = |local: &str, remote: &str, address: &str| {
+            Path {
+                local: local.parse().unwrap(),
+                remote: remote.parse().unwrap(),
+            }
+            .carries(network, address.parse().unwrap())
+        };
+        assert!(accepts("192.168.10.2", "192.168.10.3", "192.168.10.4:4000"));
+        assert!(!accepts(
+            "192.168.10.2",
+            "192.168.10.3",
+            "192.168.11.4:4000"
+        ));
+        assert!(!accepts("192.168.10.2", "192.0.2.1", "192.168.10.4:4000"));
+        assert!(!accepts(
+            "192.168.11.2",
+            "192.168.10.3",
+            "192.168.10.4:4000"
+        ));
+        assert!(accepts("100.80.10.2", "100.100.20.3", "100.90.32.4:4000"));
+        assert!(!accepts("192.168.10.2", "100.100.20.3", "100.90.32.4:4000"));
+        assert!(accepts(
+            "fd00:1:2:3::1",
+            "fd00:1:2:3::2",
+            "[fd00:1:2:3::3]:4000"
+        ));
+        assert!(!accepts(
+            "fd00:1:2:3::1",
+            "fd00:1:2:4::2",
+            "[fd00:1:2:3::3]:4000"
+        ));
+        assert!(accepts("127.0.0.1", "::1", "127.0.0.1:4000"));
+        assert!(!accepts("127.0.0.1", "192.0.2.1", "127.0.0.1:4000"));
+        for address in [
+            "0.0.0.0:4000",
+            "127.0.0.1:0",
+            "169.254.1.1:4000",
+            "[fe80::1]:4000",
+        ] {
+            assert_eq!(scope(network, address.parse().unwrap()), None);
+        }
+        let private = "192.168.10.4:4000".parse().unwrap();
+        assert!(!permitted(network, private));
+        assert_eq!(scope(Network::Regtest, private), None);
+    }
 }

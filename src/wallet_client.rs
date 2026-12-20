@@ -943,10 +943,7 @@ impl Workspace {
                         .saved_peers(prefs)
                         .is_ok_and(|peers| sync.matches(mode, &peers, &identity))
                 {
-                    node["walletSync"] = sync.progress();
-                    if sync.headers.tip().id() != status.tip {
-                        node["walletSync"]["complete"] = json!(false);
-                    }
+                    node["walletSync"] = sync.progress(status);
                 }
                 Ok(node)
             }
@@ -1064,7 +1061,7 @@ impl Workspace {
             .public_wallet
             .as_ref()
             .ok_or("wallet-scan-incomplete")?;
-        node["walletSync"] = public.progress();
+        node["walletSync"] = public.progress(status);
         node["mode"] = json!(self.mode(prefs));
         if !opened {
             return Ok(

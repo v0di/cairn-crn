@@ -95,7 +95,10 @@ impl RunningNode {
         }
         let listener = TcpListener::bind(config.bind)?;
         let actual = listener.local_addr()?;
-        let advertise = config.advertise.unwrap_or(actual);
+        let listening = node::PeerListener {
+            bound: actual,
+            configured: config.advertise,
+        };
         let identity_file = config.directory.join("node.idn");
         let identity = {
             let _guard = IDENTITY_OPEN.lock().map_err(|_| "node-identity-lock")?;
@@ -110,7 +113,7 @@ impl RunningNode {
         };
         let peer = Peer {
             network: config.network,
-            endpoint: advertise,
+            endpoint: listening.reported(),
             id: identity.id(),
         };
         node::parse_invitation(&node::invitation(peer))?;
@@ -163,10 +166,10 @@ impl RunningNode {
                     let key = Arc::clone(&identity);
                     let stop = Arc::clone(&task_flag);
                     let peers = scope.spawn(move || {
-                        followers.follow_network_with_services(
+                        followers.follow_listener_with_services(
                             &config.bootstrap,
                             &key,
-                            advertise,
+                            listening,
                             services,
                             &stop,
                         )

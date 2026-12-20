@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.9.10
+
+- Discover reachable peers automatically through shared local and overlay-network bootstrap connections. Exchange signed endpoints before chain catch-up and keep scoped addresses out of public peer inventories.
+- Show the connected node’s chain height separately from the wallet’s verified height. A rebuilt node on an earlier verified block shows a catch-up warning and payments remain paused until a usable source serves the verified tip.
+
 ## 0.9.9
 
 - Continue checking headers and scanning confirmed activity for known wallets on Public and Trusted connections while the app is open and the wallet is locked.

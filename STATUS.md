@@ -1,5 +1,7 @@
 # Cairn release status
 
+The 0.9.10 update addresses bootstrap-dependent local peering and misleading wallet heights when a node is rebuilt. The [operator guide](docs/INDEPENDENT_SERVICES.md#automatic-peer-discovery) covers scoped announcement exchange and [wallet synchronization](docs/LIVE_WALLET_VALIDATION.md#rebuilt-nodes-and-wallet-heights) covers the verified checkpoint behavior.
+
 The 0.9.9 wallet update batches compact filters and keeps verified public-chain scanning active on locked Public and Trusted connections. [Wallet synchronization](docs/LIVE_WALLET_VALIDATION.md#locked-wallet-scan) describes the lock boundary and the restart behavior.
 
 Windows Setup now supports in-place upgrades and repair of registered installations. Wallet, Node, and Miner have distinct Phosphor badges. New desktop Node setups enable the three public services while retaining a loopback listener by default. See [build and installation](BUILD.md#windows-installer) for the behavior and regression commands.

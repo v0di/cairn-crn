@@ -849,6 +849,7 @@ impl Wallet {
                         Some("connected") if wallet_syncing(&self.node) => (
                             match self.node["walletSync"]["problem"].as_str() {
                                 Some("wallet-filter-quorum-unavailable") => "Waiting for nodes",
+                                Some("wallet-node-behind") => "Node catching up",
                                 Some("wallet-history-pruned") => "Archival node needed",
                                 Some(_) => "Scan paused",
                                 None => "Wallet syncing",
@@ -1163,7 +1164,7 @@ impl Wallet {
             if state == "disconnected" {
                 "Last known height"
             } else {
-                "Chain height"
+                "Node chain height"
             },
             &self.node["chain"]["height"]
                 .as_u64()
@@ -1180,8 +1181,8 @@ impl Wallet {
         );
         if let Some(sync) = self.node["walletSync"].as_object() {
             for (label, key) in [
-                ("Verified height", "verifiedHeight"),
-                ("Scanned height", "scannedHeight"),
+                ("Wallet verified height", "verifiedHeight"),
+                ("Wallet scanned height", "scannedHeight"),
             ] {
                 if let Some(height) = sync.get(key).and_then(Value::as_u64) {
                     self.data_row(ui, theme, label, &height.to_string(), true);
@@ -1191,6 +1192,9 @@ impl Wallet {
                 let label = match sync.get("problem").and_then(Value::as_str) {
                     Some("wallet-filter-quorum-unavailable") => {
                         "Waiting for a second wallet-sync node"
+                    }
+                    Some("wallet-node-behind") => {
+                        "The node is catching up to the wallet’s verified chain. Payments are paused."
                     }
                     Some("wallet-history-pruned") => {
                         "A historical block was pruned. Add an archival wallet-sync node to continue."
@@ -1999,6 +2003,17 @@ fn wallet_syncing(node: &Value) -> bool {
 
 fn wallet_sync_details(node: &Value) -> String {
     if node["state"] == "connected"
+        && node["walletSync"]["problem"] == "wallet-node-behind"
+        && let (Some(height), Some(verified)) = (
+            node["chain"]["height"].as_u64(),
+            node["walletSync"]["verifiedHeight"].as_u64(),
+        )
+    {
+        return format!(
+            "Node height {height} · Wallet verified {verified}\nOpen synchronization details"
+        );
+    }
+    if node["state"] == "connected"
         && wallet_syncing(node)
         && let (Some(scanned), Some(verified)) = (
             node["walletSync"]["scannedHeight"].as_u64(),
@@ -2737,6 +2752,9 @@ mod interface_tests {
         }});
         assert!(wallet_syncing(&node));
         assert!(wallet_sync_details(&node).contains("Scanned 42 / 61 verified"));
+        node["chain"]["height"] = json!(0);
+        node["walletSync"]["problem"] = json!("wallet-node-behind");
+        assert!(wallet_sync_details(&node).contains("Node height 0 · Wallet verified 61"));
         node["state"] = json!("disconnected");
         assert_eq!(wallet_sync_details(&node), "Chain synchronization details");
         node["walletSync"]["complete"] = json!(true);

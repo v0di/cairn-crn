@@ -365,7 +365,10 @@ impl PublicWallet {
                 self.scan = scan;
             }
         }
-        if usable.len() < minimum {
+        if matches_winner.is_none() && self.node_behind(remote) {
+            self.scan.rewind(&self.headers);
+            self.issue = Some("wallet-node-behind");
+        } else if usable.len() < minimum {
             self.scan.rewind(&self.headers);
             self.issue = Some("wallet-filter-quorum-unavailable");
         } else if headers_ready && matches_winner.is_none() {
@@ -569,9 +572,21 @@ impl PublicWallet {
         }
     }
 
-    pub(super) fn progress(&self) -> Value {
+    fn node_behind(&self, remote: Status) -> bool {
+        remote.height < self.headers.tip().height
+            && self.headers.head_id(remote.height) == Some(&remote.tip)
+    }
+
+    pub(super) fn progress(&self, remote: Status) -> Value {
+        let complete =
+            self.ready && self.headers.head_id(self.headers.tip().height) == Some(&remote.tip);
+        let issue = if self.node_behind(remote) {
+            Some("wallet-node-behind")
+        } else {
+            self.issue
+        };
         json!({"verifiedHeight":self.headers.tip().height,"scannedHeight":self.scan.scanned_height(),
-            "complete":self.ready,"liveUpdates":self.live,"problem":self.issue})
+            "complete":complete,"liveUpdates":self.live,"problem":issue})
     }
 
     pub(super) fn view(&self, address: &str, pending: Option<&Transaction>) -> RunResult<Value> {

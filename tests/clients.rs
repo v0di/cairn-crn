@@ -373,7 +373,8 @@ fn trusted_wallet_uses_saved_fallback_and_keeps_the_preferred_node() {
         store.accept(block.clone(), cairn::now()).unwrap();
     }
     let mut nodes: Vec<_> = configs
-        .into_iter()
+        .iter()
+        .cloned()
         .map(|config| {
             RunningNode::start_with_services(
                 config,
@@ -422,6 +423,61 @@ fn trusted_wallet_uses_saved_fallback_and_keeps_the_preferred_node() {
     });
     assert!(node::Client::connect_public(peers[2], cairn::transport::Service::WalletSync).is_ok());
     nodes[2].stop().unwrap();
+    drop(nodes);
+
+    // Recreate the preferred node in the same folder and on the same address.
+    let mut replacement_config = configs[0].clone();
+    replacement_config.bind = peers[0].endpoint;
+    for name in ["chain.redb", "node.idn"] {
+        std::fs::remove_file(replacement_config.directory.join(name)).unwrap();
+    }
+    let mut replacement = RunningNode::start_with_services(
+        replacement_config,
+        b"disposable node failover fixture",
+        true,
+        node::PublicServices {
+            wallet_sync: true,
+            mining: false,
+        },
+    )
+    .unwrap();
+    assert_ne!(replacement.advertised_peer().id, peers[0].id);
+    let pinned = wallet.execute(refresh, &[]).unwrap();
+    assert_eq!(pinned["node"]["state"], "disconnected");
+    assert!(pinned["view"].is_null());
+
+    let mut confirm = json!({"op":"connect-node","name":"Replacement",
+        "address":preferred,"mode":"trusted"});
+    assert_eq!(
+        wallet
+            .execute(confirm.clone(), &[])
+            .unwrap_err()
+            .to_string(),
+        "node-trust-confirmation"
+    );
+    confirm["op"] = json!("replace-node-trust");
+    wallet.execute(confirm, &[]).unwrap();
+    let update = wallet
+        .execute(json!({"op":"refresh","wallet":true}), &[])
+        .unwrap();
+    assert_eq!(update["node"]["chain"]["height"], 0);
+    assert_eq!(update["node"]["walletSync"]["verifiedHeight"], 1);
+    assert_eq!(
+        update["node"]["walletSync"]["problem"],
+        "wallet-node-behind"
+    );
+    assert_eq!(update["node"]["walletSync"]["complete"], false);
+    assert!(update["view"].is_null());
+    assert!(
+        wallet
+            .execute(
+                json!({"op":"prepare","address":unlocked["address"],
+        "amount":"1","fee":"1000"}),
+                &[]
+            )
+            .is_err()
+    );
+    replacement.stop().unwrap();
 }
 
 #[test]

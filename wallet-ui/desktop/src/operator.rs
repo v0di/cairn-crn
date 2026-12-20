@@ -622,7 +622,7 @@ impl Wallet {
                             ui,
                             t,
                             "Advertised endpoint",
-                            "Blank uses the listen address",
+                            "Blank discovers an address from each connection",
                             &mut form.advertise,
                             false,
                         );

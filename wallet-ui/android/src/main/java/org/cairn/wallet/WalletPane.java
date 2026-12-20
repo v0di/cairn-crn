@@ -393,6 +393,7 @@ final class WalletPane {
             return switch(scanProblem){
                 case ""->HeaderState.WALLET_SYNCING;
                 case "wallet-filter-quorum-unavailable"->HeaderState.WALLET_WAITING;
+                case "wallet-node-behind"->HeaderState.BEHIND;
                 default->HeaderState.WALLET_PAUSED;
             };
         }
