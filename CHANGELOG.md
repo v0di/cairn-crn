@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.9.8
+
+- Update registered Windows installations in place and keep selected apps, shortcuts, wallets, and node data. Setup can repair an interrupted upgrade.
+- Distinguish Wallet, Node, and Miner by their Wallet, Network, and CPU Phosphor badges. The Android and iOS Wallet icons use the Wallet badge.
+- Enable authenticated public peers, wallet sync, and mining when creating a node in the desktop app. The default listener is loopback and saved profiles retain their own settings.
+
 ## 0.9.7
 
 - Configure opt-in pruned storage for new Node profiles in the desktop app or CLI. Adjust the retained block budget when restarting an existing pruned node.
