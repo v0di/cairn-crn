@@ -61,6 +61,7 @@ pub struct WatchScope {
     pub network: String,
     pub wallet: String,
     pub node: String,
+    pub locked: bool,
 }
 
 pub struct Service {
@@ -382,7 +383,7 @@ impl Backend {
         let expected_node = self.selected.is_none().then_some(scope.node.as_str());
         let mut result = self.core()?.execute(
             json!({
-                "op":"refresh","wallet":true,"known":known,"follow":true,
+                "op":"refresh","wallet":true,"known":known,"follow":true,"lockedScan":scope.locked,
                 "expectedWallet":scope.wallet,"expectedNode":expected_node,
             }),
             &[],

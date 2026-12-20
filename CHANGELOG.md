@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.9.9
+
+- Continue checking headers and scanning confirmed activity for known wallets on Public and Trusted connections while the app is open and the wallet is locked.
+- Fetch up to eight compact filters together without changing the wallet’s filter agreement or matched-block checks. Older nodes continue to serve one filter at a time.
+
 ## 0.9.8
 
 - Update registered Windows installations in place and keep selected apps, shortcuts, wallets, and node data. Setup can repair an interrupted upgrade.

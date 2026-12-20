@@ -110,7 +110,7 @@ private final class WalletWorkspace: ObservableObject {
     var wallets: [[String: Any]] { wallet["wallets"] as? [[String: Any]] ?? [] }
     var nodes: [[String: Any]] { wallet["nodes"] as? [[String: Any]] ?? [] }
     var liveWallet: Bool {
-        let mode = node["mode"] as? String ?? ""
+        let mode = wallet["mode"] as? String ?? node["mode"] as? String ?? ""
         return mode == "public" || mode == "trusted"
     }
 
@@ -193,18 +193,20 @@ private final class WalletWorkspace: ObservableObject {
     }
 
     func snapshotNow(follow: Bool = false) async {
-        guard opened, !loading, !refreshing, endpoint != nil, let access else { return }
+        let showPrivate = opened
+        guard showPrivate || (exists && liveWallet), !loading, !refreshing, endpoint != nil, let access else { return }
         let stamp = revision
         refreshing = true
         defer { refreshing = false }
         do {
-            var fields: [String: Any] = ["wallet": true, "follow": follow]
-            if let known = snapshot["revision"] as? String { fields["known"] = known }
+            var fields: [String: Any] = ["wallet": true, "follow": follow, "lockedScan": !showPrivate]
+            if showPrivate, let known = snapshot["revision"] as? String { fields["known"] = known }
             let response = try await send(access, op: "refresh", fields: fields, secret: Data())
-            guard revision == stamp, opened, !Task.isCancelled else { return }
+            guard revision == stamp, !Task.isCancelled else { return }
             guard let status = response["node"] as? [String: Any] else { return }
             node = status
             catchingUp = response["catchingUp"] as? Bool == true
+            guard showPrivate, opened else { return }
             if response["syncing"] as? Bool == true {
                 snapshot["revision"] = nil
             }
@@ -226,7 +228,7 @@ private final class WalletWorkspace: ObservableObject {
             }
             current = .now
         } catch {
-            if revision == stamp && opened { node["state"] = "disconnected" }
+            if revision == stamp && !Task.isCancelled { node["state"] = "disconnected" }
         }
     }
 
@@ -510,8 +512,7 @@ private struct WorkspaceScreen: View {
                     if path.last == .send { await refreshPayment() }
                     let sync = model.node["walletSync"] as? [String: Any]
                     let synchronized = sync?["complete"] as? Bool == true && sync?["liveUpdates"] as? Bool == true
-                    let delay = model.opened && model.catchingUp ? 40 :
-                        (model.opened && synchronized ? 300 : 5000)
+                    let delay = model.catchingUp ? 40 : (synchronized ? 300 : 5000)
                     try? await Task.sleep(for: .milliseconds(delay))
                 }
             }
@@ -595,7 +596,7 @@ private struct WorkspaceScreen: View {
     }
 
     private var walletSyncStatus: String? {
-        guard model.opened, model.node["state"] as? String == "connected" else { return nil }
+        guard model.node["state"] as? String == "connected" else { return nil }
         let fallback = model.node["usingFallback"] as? Bool == true
         guard let sync = model.node["walletSync"] as? [String: Any],
               sync["complete"] as? Bool == false else { return fallback ? "Using backup node" : nil }

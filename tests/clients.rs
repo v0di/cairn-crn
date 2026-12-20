@@ -816,6 +816,7 @@ fn public_wallet_verifies_and_reserves_payments_without_an_authorized_identity()
     wait_until(|| first.status().is_ok_and(|s| s.height >= 20));
     first.stop_mining().unwrap();
     let tip = first.status().unwrap();
+    wallet.execute(json!({"op":"lock"}), &[]).unwrap();
     let one = wallet.execute(refresh.clone(), &[]).unwrap();
     assert_eq!(one["node"]["walletSync"]["verifiedHeight"], 16);
     assert_eq!(one["node"]["walletSync"]["scannedHeight"], 0);
@@ -824,6 +825,7 @@ fn public_wallet_verifies_and_reserves_payments_without_an_authorized_identity()
         "wallet-filter-quorum-unavailable"
     );
     assert!(one["view"].is_null());
+    assert!(one["revision"].is_null());
 
     let mut second = RunningNode::start_with_services(
         launch("second", vec![peer]),
@@ -843,11 +845,37 @@ fn public_wallet_verifies_and_reserves_payments_without_an_authorized_identity()
     );
     wait_until(|| second.status().is_ok_and(|s| s == tip));
 
+    drop(wallet);
+    let mut wallet = Workspace::open(&profile.0, network.name()).unwrap();
     let mut view = wallet.execute(refresh.clone(), &[]).unwrap();
     assert_eq!(view["catchingUp"], true);
     assert_eq!(view["node"]["walletSync"]["scannedHeight"], 8);
     assert_eq!(view["node"]["walletSync"]["complete"], false);
     assert!(view["view"].is_null());
+    wait_until(|| {
+        let locked = wallet.execute(refresh.clone(), &[]).unwrap();
+        assert!(locked["view"].is_null());
+        assert!(locked["revision"].is_null());
+        locked["node"]["walletSync"]["complete"] == true
+    });
+    assert_eq!(
+        wallet
+            .execute(json!({"op":"wallet-view"}), &[])
+            .unwrap_err()
+            .to_string(),
+        "wallet-locked"
+    );
+    assert_eq!(
+        wallet
+            .execute(
+                json!({"op":"history","cursor":"0:","tip":hex::encode(tip.tip)}),
+                &[]
+            )
+            .unwrap_err()
+            .to_string(),
+        "wallet-locked"
+    );
+    wallet.execute(json!({"op":"unlock"}), password).unwrap();
     wait_until(|| {
         view = wallet.execute(refresh.clone(), &[]).unwrap();
         view["node"]["walletSync"]["complete"] == true
@@ -1054,9 +1082,9 @@ fn public_wallet_verifies_and_reserves_payments_without_an_authorized_identity()
         reopened.execute(refresh.clone(), &[]).unwrap()["view"]["balance"]
             == view["view"]["balance"]
     });
-    drop(reopened);
-
-    // Keep the advertised identity and replace the confirmed payment while the wallet is closed.
+    reopened.execute(json!({"op":"lock"}), &[]).unwrap();
+    let locked_checkpoint = std::fs::read(&scan_cache).unwrap();
+    // Keep the advertised identity and replace the payment while the wallet is locked.
     first.stop().unwrap();
     drop(first);
     let mut config = launch("first", vec![]);
@@ -1092,14 +1120,16 @@ fn public_wallet_verifies_and_reserves_payments_without_an_authorized_identity()
     let mut first =
         RunningNode::start_with_services(config, b"isolated operator fixture", false, service)
             .unwrap();
-    let mut reopened = Workspace::open(&profile.0, network.name()).unwrap();
-    reopened.execute(json!({"op":"unlock"}), password).unwrap();
-    let mut next = reopened.execute(refresh.clone(), &[]).unwrap();
-    assert_eq!(next["node"]["walletSync"]["scannedHeight"], tip.height + 1);
     wait_until(|| {
-        next = reopened.execute(refresh.clone(), &[]).unwrap();
-        next["node"]["walletSync"]["complete"] == true
+        let locked = reopened.execute(refresh.clone(), &[]).unwrap();
+        assert!(locked["view"].is_null());
+        locked["node"]["walletSync"]["complete"] == true
+            && locked["node"]["walletSync"]["scannedHeight"] == tip.height + 1
     });
+    assert_eq!(std::fs::read(&scan_cache).unwrap(), locked_checkpoint);
+    reopened.execute(json!({"op":"unlock"}), password).unwrap();
+    let next = reopened.execute(refresh.clone(), &[]).unwrap();
+    assert_eq!(next["node"]["walletSync"]["scannedHeight"], tip.height + 1);
     assert_eq!(
         next["view"]["balance"]["confirmed"],
         (spendable + immature).to_string()

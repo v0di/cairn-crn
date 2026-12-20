@@ -56,10 +56,18 @@ impl HeaderChain {
     }
 
     pub fn head(&self, height: u32) -> Option<&Header> {
-        self.active
-            .get(height as usize)
+        self.head_id(height)
             .and_then(|id| self.entries.get(id))
             .map(|entry| &entry.header)
+    }
+
+    pub(crate) fn head_id(&self, height: u32) -> Option<&Digest> {
+        self.active.get(height as usize)
+    }
+
+    pub(crate) fn has_more_work_than(&self, other: &Self) -> bool {
+        self.entries[self.active.last().expect("genesis header")].work
+            > other.entries[other.active.last().expect("genesis header")].work
     }
 
     pub fn contains(&self, id: &Digest) -> bool {
@@ -73,7 +81,7 @@ impl HeaderChain {
     }
 
     pub fn locators(&self, from: Option<Digest>) -> Result<Vec<Digest>> {
-        let mut fork = from.unwrap_or_else(|| self.tip.id());
+        let mut fork = from.unwrap_or(self.active[self.active.len() - 1]);
         let mut branch = Vec::new();
         let common = loop {
             let header = &self.entries.get(&fork).ok_or("unknown-header")?.header;
@@ -135,7 +143,7 @@ impl HeaderChain {
             return Ok(false);
         }
         self.check_next(&header, clock)?;
-        let tip_id = self.tip.id();
+        let tip_id = self.active[self.active.len() - 1];
         if header.parent != tip_id {
             require(
                 self.entries.len() - self.active.len() < SIDE_HEADER_LIMIT,
@@ -161,6 +169,11 @@ impl HeaderChain {
             },
         );
         if better {
+            if header.parent == tip_id {
+                self.active.push(id);
+                self.tip = header;
+                return Ok(true);
+            }
             let mut attach = vec![id];
             let mut parent = header.parent;
             let common = loop {
@@ -200,7 +213,10 @@ impl HeaderChain {
         let clock = crate::now();
         for encoded in headers {
             let header = Header::decode(encoded)?;
-            require(header.parent == chain.tip.id(), "header-cache-ancestry")?;
+            require(
+                chain.active.last() == Some(&header.parent),
+                "header-cache-ancestry",
+            )?;
             chain.accept_header(header, clock, false)?;
         }
         Ok(chain)

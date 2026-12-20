@@ -28,7 +28,7 @@ use crate::{
 
 #[path = "wallet_public.rs"]
 mod public;
-use public::{Mode, PublicWallet};
+use public::{Mode, PublicWallet, ScanIdentity};
 
 const MAX_CATALOG: usize = 128;
 const MAX_SETTINGS: u64 = 128 * 1024;
@@ -160,6 +160,7 @@ impl Workspace {
         }
         Client::connect(peer, &identity, Service::Wallet)?.status()?;
         self.cancel_review();
+        self.close_public_scan();
         self.local_peer = Some((peer, identity));
         self.last_contact = Some(now());
         Ok(())
@@ -251,7 +252,7 @@ impl Workspace {
                 self.profile(&self.preferences()?)
             }
             "lock" => {
-                self.lock();
+                self.lock_for_scan();
                 self.profile(&prefs)
             }
             "unlock" => self.unlock(&prefs, password),
@@ -392,6 +393,7 @@ impl Workspace {
             }
             "wallet-view" => self.wallet_view(&prefs),
             "history" => {
+                let selected = self.selected.as_ref().ok_or("wallet-locked")?;
                 let text_cursor = text(&request, "cursor")?;
                 let (height, id) = text_cursor.split_once(':').ok_or("activity-cursor")?;
                 if self.mode(&prefs).enabled() {
@@ -404,12 +406,7 @@ impl Workspace {
                     }
                     return state.history(Some((height.parse()?, digest(id)?)), None);
                 }
-                let owner = self
-                    .selected
-                    .as_ref()
-                    .ok_or("wallet-locked")?
-                    .wallet
-                    .owner();
+                let owner = selected.wallet.owner();
                 let page = self.client(&prefs)?.history(
                     &owner,
                     Some((
@@ -578,7 +575,7 @@ impl Workspace {
             None
         };
         Ok(
-            json!({"network":self.network.name(),"hasWallet":current.is_some(),"locked":self.selected.is_none(),"name":current.map(|row| &row["name"]),"walletId":current.map(|row| &row["id"]),"wallets":wallets,"address":address,"endpoint":endpoint,"nodes":nodes,"savedCatalog":nodes,"walletDirectory":directory,"walletDirectoryIssue":issue,"lastContact":self.last_contact,"uncertain":pending,"connectionIdentity":self.identity_public(),"localConnection":self.local_peer.is_some()}),
+            json!({"network":self.network.name(),"hasWallet":current.is_some(),"locked":self.selected.is_none(),"name":current.map(|row| &row["name"]),"walletId":current.map(|row| &row["id"]),"wallets":wallets,"address":address,"endpoint":endpoint,"mode":self.mode(prefs),"nodes":nodes,"savedCatalog":nodes,"walletDirectory":directory,"walletDirectoryIssue":issue,"lastContact":self.last_contact,"uncertain":pending,"connectionIdentity":self.identity_public(),"localConnection":self.local_peer.is_some()}),
         )
     }
 
@@ -651,7 +648,13 @@ impl Workspace {
             );
             Ok(())
         })?;
-        self.lock();
+        self.cancel_review();
+        if self.public_wallet.as_ref().is_some_and(|scan| {
+            let scan = scan.identity();
+            scan.wallet != id || scan.reference != reference || scan.owner != wallet.owner()
+        }) {
+            self.close_public_scan();
+        }
         self.selected = Some(Selected {
             id,
             reference,
@@ -931,10 +934,15 @@ impl Workspace {
         }) {
             Ok((active, status)) => {
                 let mut node = self.connected_status(peer, active, status);
-                if self.mode(prefs).enabled()
+                let mode = self.mode(prefs);
+                node["mode"] = json!(mode);
+                if mode.enabled()
                     && let Some(sync) = &self.public_wallet
+                    && let Some(identity) = self.scan_identity(prefs)
+                    && self
+                        .saved_peers(prefs)
+                        .is_ok_and(|peers| sync.matches(mode, &peers, &identity))
                 {
-                    node["mode"] = json!(self.mode(prefs));
                     node["walletSync"] = sync.progress();
                     if sync.headers.tip().id() != status.tip {
                         node["walletSync"]["complete"] = json!(false);
@@ -980,48 +988,75 @@ impl Workspace {
         result
     }
 
+    fn scan_identity(&self, prefs: &Preferences) -> Option<ScanIdentity> {
+        let id = prefs.wallet.as_ref()?;
+        if let Some(selected) = &self.selected {
+            return Some(ScanIdentity {
+                wallet: id.clone(),
+                reference: selected.reference.clone(),
+                owner: selected.wallet.owner(),
+            });
+        }
+        // The address is already public in the wallet catalog. Recheck the file
+        // identity before using that address, without decrypting the wallet file.
+        let row = prefs.names.get(id)?;
+        if row.address.is_empty() || row.reference != reference(&self.read_wallet(prefs, id).ok()?)
+        {
+            return None;
+        }
+        Some(ScanIdentity {
+            wallet: id.clone(),
+            reference: row.reference.clone(),
+            owner: crypto::decode_address(self.network, &row.address).ok()?,
+        })
+    }
+
     fn public_context(&mut self, prefs: &Preferences) -> RunResult<&mut PublicWallet> {
         let mode = self.mode(prefs);
-        let wallet = self.selected.as_ref().ok_or("wallet-locked")?;
-        let owner = wallet.wallet.owner();
+        let identity = self.scan_identity(prefs).ok_or("wallet-scan-identity")?;
         let peers = self.saved_peers(prefs)?;
         if self
             .public_wallet
             .as_ref()
-            .is_none_or(|session| !session.matches(mode, &peers, owner))
+            .is_none_or(|session| !session.matches(mode, &peers, &identity))
         {
-            if let Some(public) = &mut self.public_wallet {
-                public.remember_scan(&wallet.cache, true);
-            }
+            self.close_public_scan();
             self.public_wallet = Some(PublicWallet::new(
                 self.network,
                 mode,
                 peers,
-                owner,
-                &wallet.cache,
+                identity,
+                self.selected.as_ref().map(|wallet| &wallet.cache),
             )?);
         }
-        self.public_wallet
+        let public = self
+            .public_wallet
             .as_mut()
-            .ok_or_else(|| "wallet-scan-incomplete".into())
+            .ok_or("wallet-scan-incomplete")?;
+        if let Some(wallet) = &self.selected {
+            public.attach_cache(&wallet.cache);
+        }
+        Ok(public)
     }
 
     fn refresh_public(&mut self, prefs: &Preferences, request: &Value) -> RunResult<Value> {
         let preferred = self.peer(prefs)?;
         let endpoint = preferred.endpoint.to_string();
         let traffic = self.traffic.clone();
-        let (peer, status) = match self
-            .public_context(prefs)?
-            .follow(&traffic, request["follow"] == true)
-        {
-            Ok(status) => status,
-            Err(error) => {
-                return Ok(json!({"node":{"state":"disconnected","endpoint":endpoint,
+        let opened = self.selected.is_some() && request["lockedScan"] != true;
+        let (peer, status) =
+            match self
+                .public_context(prefs)?
+                .follow(&traffic, request["follow"] == true, opened)
+            {
+                Ok(status) => status,
+                Err(error) => {
+                    return Ok(json!({"node":{"state":"disconnected","endpoint":endpoint,
                 "problem":public_error(&error.to_string()),"lastContact":self.last_contact}}));
-            }
-        };
+                }
+            };
         let mut node = self.connected_status(preferred, peer, status);
-        if let (Some(public), Some(wallet)) = (&mut self.public_wallet, &self.selected) {
+        if opened && let (Some(public), Some(wallet)) = (&mut self.public_wallet, &self.selected) {
             public.remember_checkpoint(&wallet.cache, status);
             public.remember_scan(&wallet.cache, false);
         }
@@ -1031,6 +1066,12 @@ impl Workspace {
             .ok_or("wallet-scan-incomplete")?;
         node["walletSync"] = public.progress();
         node["mode"] = json!(self.mode(prefs));
+        if !opened {
+            return Ok(
+                json!({"node":node,"syncing":node["walletSync"]["complete"] == false,
+                "catchingUp":public.catching_up()}),
+            );
+        }
         if public.ready().is_err() {
             return Ok(json!({"node":node,"syncing":true,"catchingUp":public.catching_up()}));
         }
@@ -1066,10 +1107,7 @@ impl Workspace {
 
     fn refresh(&mut self, prefs: &Preferences, request: &Value) -> RunResult<Value> {
         if let Some(expected) = request["expectedWallet"].as_str()
-            && !self
-                .selected
-                .as_ref()
-                .is_some_and(|wallet| wallet.id == expected)
+            && prefs.wallet.as_deref() != Some(expected)
         {
             return Err("wallet-context-changed".into());
         }
@@ -1080,10 +1118,18 @@ impl Workspace {
         {
             return Err("wallet-context-changed".into());
         }
-        if self.mode(prefs).enabled() && self.selected.is_some() && request["wallet"] == true {
-            return self.refresh_public(prefs, request);
+        if self.mode(prefs).enabled() && request["wallet"] == true {
+            if self.peer(prefs).is_ok() && self.scan_identity(prefs).is_some() {
+                return self.refresh_public(prefs, request);
+            }
+            self.close_public_scan();
+            return Ok(json!({"node":self.node_status(prefs)?}));
         }
-        let Some(selected) = self.selected.as_ref().filter(|_| request["wallet"] == true) else {
+        let Some(selected) = self
+            .selected
+            .as_ref()
+            .filter(|_| request["wallet"] == true && request["lockedScan"] != true)
+        else {
             return Ok(json!({"node":self.node_status(prefs)?}));
         };
         let Ok(peer) = self.peer(prefs) else {
@@ -1114,6 +1160,7 @@ impl Workspace {
     }
 
     fn wallet_view(&mut self, prefs: &Preferences) -> RunResult<Value> {
+        self.selected.as_ref().ok_or("wallet-locked")?;
         if self.mode(prefs).enabled() {
             let refresh = self.refresh_public(prefs, &Value::Null)?;
             return refresh
@@ -1418,7 +1465,7 @@ impl Workspace {
         let mut clients = if rebroadcast {
             session.sync(&traffic)?.2
         } else {
-            session.follow(&traffic, false)?;
+            session.follow(&traffic, false, true)?;
             Vec::new()
         };
         let state = self
@@ -1470,8 +1517,22 @@ impl Workspace {
         self.selected = None;
     }
 
+    fn lock_for_scan(&mut self) {
+        self.cancel_review();
+        if let Some(scan) = &mut self.public_wallet {
+            if let Some(wallet) = &self.selected {
+                scan.remember_scan(&wallet.cache, true);
+            }
+            scan.lock();
+        }
+        self.selected = None;
+    }
+
     fn close_public_scan(&mut self) {
-        if let (Some(mut public), Some(wallet)) = (self.public_wallet.take(), &self.selected) {
+        if let (Some(mut public), Some(wallet)) = (self.public_wallet.take(), &self.selected)
+            && public.identity().wallet == wallet.id
+            && public.identity().reference == wallet.reference
+        {
             public.remember_scan(&wallet.cache, true);
         }
     }

@@ -59,7 +59,7 @@ public final class FixtureActivity extends Activity {
         pane.setWalletEndpoint(true);
         String phase=getIntent().getStringExtra("sync-phase");
         JSONObject status=networkStatus(offline,phase==null?"downloading":phase);
-        pane.updateNetworkHeader(status,!locked);
+        pane.updateNetworkHeader(status);
         pane.updateTransfers(status);
         if(locked||"password".equals(screen)){
             var prompt=new WalletDialog(this,ink,locked?(unlock?"Unlock wallet":"Wallet locked"):"Export encrypted backup",

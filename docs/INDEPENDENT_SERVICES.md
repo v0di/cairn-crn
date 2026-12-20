@@ -75,8 +75,11 @@ The existing channel authenticates roles 3 and 4 in the same network-bound trans
 | 20, service catalog | Yes | Yes | Empty |
 | 22, wallet change | Yes | No | Empty or the last 64-byte change revision |
 | 23, pending snapshot page | Yes | No | 64-byte change revision and optional 64-byte transaction ID cursor |
+| 24, compact filter batch | Yes | No | One-byte count and 1–8 distinct 64-byte block IDs |
 
-Starting with 0.9.1, wallet clients schedule the next bounded scan as soon as the previous catch-up batch returns. An unlocked wallet can stay current while other foreground screens are open. Android and iOS stop work when backgrounded and follow again on resume, subject to the wallet lock. A connected node can wake a waiting WalletSync session when its tip or mempool changes. If it only supports 0.9.0 requests, confirmed scanning is still available through status and compact filters. See [Cairn connection protocol](../CONNECTION.md#local-operation-and-discovery) for snapshot limits and trust rules.
+Wallet clients schedule the next bounded scan as soon as the previous catch-up batch returns. Known wallets on Public and Trusted connections can scan confirmed activity while locked. Android and iOS do this while foregrounded and resume on return. A connected node can wake a waiting WalletSync session when its tip or mempool changes. See [Cairn connection protocol](../CONNECTION.md#local-operation-and-discovery) for snapshot limits and trust rules.
+
+Request 24 returns, in the same order as the request, one four-byte big-endian length per ID followed immediately by that filter. A zero length means that filter was unavailable. Responses with a trailing field, a truncated field, or an individual length above 64 KiB fail. A canonical filter is required before a response can count toward agreement. This request consumes one ordinary filter request allowance and the same rate allowance per requested ID. A node can still answer request 18. Clients fall back to individual requests when the node explicitly rejects request 24 as unsupported.
 
 Incoming pending funds are shown separately from spendable funds. An observed outgoing transaction reserves any verified wallet inputs. Transfers recorded in the local signed outbox retain their reservations when the outcome is uncertain. A pending observation can be reversed by eviction, restart or a chain reorganization. Confirmation requires the normal verified block scan.
 

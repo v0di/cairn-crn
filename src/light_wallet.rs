@@ -14,7 +14,7 @@ use crate::{
     crypto::{self, SpendingKey},
     header_chain::HeaderChain,
     ledger::Block,
-    node::{AvailableCoin, Client, Status},
+    node::{AvailableCoin, Client, FILTER_PAGE, Status},
     payment::{Price, Review, quote},
     transaction::{self, Body, Outpoint, Output, Transaction},
     wallet_file,
@@ -101,73 +101,107 @@ impl WalletScan {
             return Err("wallet-scan-network".into());
         }
         self.rewind(headers);
-        let start = self.scanned.len() as u32;
-        let end = headers
-            .tip()
-            .height
-            .min(start.saturating_add(limit.saturating_sub(1)));
-        for height in start..=end {
+        if limit == 0 {
+            return Ok(());
+        }
+        let mut height = self.scanned.len() as u32;
+        let end = headers.tip().height.min(height.saturating_add(limit - 1));
+        let quorum = match policy {
+            FilterPolicy::RequireTwoNodes => 2,
+            FilterPolicy::TrustConfiguredNode => 1,
+        };
+        while height <= end {
             if stop.load(Ordering::Relaxed) {
                 return Err("wallet-scan-cancelled".into());
             }
-            let id = headers.head(height).ok_or("wallet-header-missing")?.id();
-            let mut responses: BTreeMap<Vec<u8>, BTreeSet<Digest>> = BTreeMap::new();
+            let last = end.min(height.saturating_add(FILTER_PAGE as u32 - 1));
+            let ids = (height..=last)
+                .map(|height| {
+                    headers
+                        .head_id(height)
+                        .copied()
+                        .ok_or("wallet-header-missing")
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            let mut responses = vec![BTreeMap::new(); ids.len()];
             for client in clients.iter_mut() {
-                if let Ok(bytes) = client.compact_filter(&id) {
-                    responses
-                        .entry(bytes)
-                        .or_default()
-                        .insert(client.endpoint_id());
+                if stop.load(Ordering::Relaxed) {
+                    return Err("wallet-scan-cancelled".into());
+                }
+                let Ok(filters) = client.compact_filters(&ids) else {
+                    continue;
+                };
+                for (votes, filter) in responses.iter_mut().zip(filters) {
+                    if let Some(bytes) = filter {
+                        votes
+                            .entry(bytes)
+                            .or_insert_with(BTreeSet::new)
+                            .insert(client.endpoint_id());
+                    }
                 }
             }
-            let quorum = match policy {
-                FilterPolicy::RequireTwoNodes => 2,
-                FilterPolicy::TrustConfiguredNode => 1,
-            };
-            if responses.is_empty() {
-                return Err("wallet-filter-unavailable".into());
+            for (id, votes) in ids.into_iter().zip(responses) {
+                if stop.load(Ordering::Relaxed) {
+                    return Err("wallet-scan-cancelled".into());
+                }
+                self.apply_filter(headers, clients, id, votes, quorum)?;
             }
-            let conflicting = responses.len() > 1;
-            let (bytes, sources) = responses
-                .into_iter()
-                .next()
-                .ok_or("wallet-filter-unavailable")?;
-            if !conflicting && sources.len() < quorum {
-                return Err("wallet-filter-quorum-unavailable".into());
+            if last == end {
+                break;
             }
-            let filter = Filter::decode(&bytes)?;
-            let hit = conflicting
-                || self
-                    .owners
-                    .iter()
-                    .any(|owner| filter.matches_owner(&id, owner))
-                || self
-                    .coins
-                    .keys()
-                    .any(|point| filter.matches_spend(&id, point));
-            if hit {
-                let mut pruned = false;
-                let block = clients
-                    .iter_mut()
-                    .find_map(|client| match client.public_block(&id) {
-                        Ok(block) => Some(block),
-                        Err(error) => {
-                            pruned |= error
-                                .downcast_ref::<crate::node::Rejection>()
-                                .is_some_and(|reason| reason.to_string() == "block-pruned");
-                            None
-                        }
-                    })
-                    .ok_or(if pruned {
-                        "wallet-history-pruned"
-                    } else {
-                        "wallet-matched-block-unavailable"
-                    })?;
-                headers.verify_body(&block)?;
-                self.apply(&block)?;
-            }
-            self.scanned.push(id);
+            height = last + 1;
         }
+        Ok(())
+    }
+
+    fn apply_filter(
+        &mut self,
+        headers: &HeaderChain,
+        clients: &mut [Client],
+        id: Digest,
+        responses: BTreeMap<Vec<u8>, BTreeSet<Digest>>,
+        quorum: usize,
+    ) -> RunResult<()> {
+        let conflicting = responses.len() > 1;
+        let (bytes, sources) = responses
+            .into_iter()
+            .next()
+            .ok_or("wallet-filter-unavailable")?;
+        if !conflicting && sources.len() < quorum {
+            return Err("wallet-filter-quorum-unavailable".into());
+        }
+        let filter = Filter::decode(&bytes)?;
+        if conflicting
+            || self
+                .owners
+                .iter()
+                .any(|owner| filter.matches_owner(&id, owner))
+            || self
+                .coins
+                .keys()
+                .any(|point| filter.matches_spend(&id, point))
+        {
+            let mut pruned = false;
+            let block = clients
+                .iter_mut()
+                .find_map(|client| match client.public_block(&id) {
+                    Ok(block) => Some(block),
+                    Err(error) => {
+                        pruned |= error
+                            .downcast_ref::<crate::node::Rejection>()
+                            .is_some_and(|reason| reason.to_string() == "block-pruned");
+                        None
+                    }
+                })
+                .ok_or(if pruned {
+                    "wallet-history-pruned"
+                } else {
+                    "wallet-matched-block-unavailable"
+                })?;
+            headers.verify_body(&block)?;
+            self.apply(&block)?;
+        }
+        self.scanned.push(id);
         Ok(())
     }
 
@@ -366,7 +400,9 @@ impl WalletScan {
 
     fn current(&self, headers: &HeaderChain) -> RunResult<Status> {
         let header = headers.tip();
-        let tip = header.id();
+        let tip = *headers
+            .head_id(header.height)
+            .ok_or("wallet-header-missing")?;
         if self.scanned.len() != header.height as usize + 1 || self.scanned.last() != Some(&tip) {
             return Err("wallet-scan-incomplete".into());
         }
@@ -378,11 +414,7 @@ impl WalletScan {
 
     pub(crate) fn rewind(&mut self, headers: &HeaderChain) {
         while let Some((index, id)) = self.scanned.iter().enumerate().next_back() {
-            if index == 0
-                || headers
-                    .head(index as u32)
-                    .is_some_and(|header| header.id() == *id)
-            {
+            if index == 0 || headers.head_id(index as u32) == Some(id) {
                 break;
             }
             self.scanned.pop();

@@ -338,7 +338,7 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
         if(pane==null)return;
         String state=node.optString("state");
         String label=connectionLabel(state);
-        pane.updateNetworkHeader(node,walletOpen());
+        pane.updateNetworkHeader(node);
         pane.updateTransfers(node);
         if(screen==NETWORK||screen==HOME){
             var chain=node.optJSONObject("chain");
@@ -368,13 +368,15 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
             return;
         }
         long scope=version;
-        String mode=node.optString("mode",profile.optString("mode"));
+        String mode=profile.optString("mode",node.optString("mode"));
         boolean publicWallet=mode.equals("trusted")||mode.equals("public");
-        boolean includeWallet=walletOpen()&&(publicWallet||screen==HOME||screen==ACTIVITY);
+        boolean opened=walletOpen();
+        boolean includeWallet=hasWallet()&&(publicWallet||opened&&(screen==HOME||screen==ACTIVITY));
         nextStatus=android.os.SystemClock.elapsedRealtime()+4000;
         requestingRefresh=true;
         JSONObject request=command("refresh","wallet",includeWallet,"follow",includeWallet&&!reconnect,
-            "known",includeWallet&&!reconnect&&walletRevision!=null?walletRevision:JSONObject.NULL);
+            "lockedScan",!opened,
+            "known",opened&&includeWallet&&!reconnect&&walletRevision!=null?walletRevision:JSONObject.NULL);
         worker.execute(()->{
             try{
                 JSONObject reply=core.request(request,new byte[0]);
@@ -394,7 +396,7 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
                     String state=reportedNodeState(oldState,status.optString("state"),status.optString("problem"),reconnect);
                     put(status,"state",state);
                     node=status;
-                    if(data!=null){
+                    if(data!=null&&opened&&walletOpen()){
                         applyWalletView(data);
                         walletRevision=reply.optString("revision",null);
                     }else if(includeWallet&&reply.optBoolean("unchanged")&&walletRevision!=null){
@@ -404,13 +406,13 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
                         if(reply.optBoolean("syncing")&&view.has("balance"))showingSnapshot=true;
                     }
                     cycle.removeCallbacks(walletFollow);
-                    if(includeWallet&&walletOpen()&&state.equals("connected")){
+                    if(includeWallet&&state.equals("connected")){
                         var sync=status.optJSONObject("walletSync");
                         if(reply.optBoolean("catchingUp"))cycle.postDelayed(walletFollow,40);
                         else if(sync!=null&&sync.optBoolean("complete")&&sync.optBoolean("liveUpdates"))
                             cycle.postDelayed(walletFollow,300);
                     }
-                    refreshVisibleStatus(data!=null);
+                    refreshVisibleStatus(data!=null&&opened&&walletOpen());
                 });
             }catch(Exception error){runOnUiThread(()->{
                 if(stale(scope))return;
@@ -547,7 +549,10 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
             default->HOME;
         };
         render();
-        worker.execute(()->{try{if(core!=null)core.request(command("lock"),new byte[0]);}catch(Exception ignored){}});
+        worker.execute(()->{
+            try{if(core!=null)core.request(command("lock"),new byte[0]);}catch(Exception ignored){}
+            runOnUiThread(()->requestStatus(false));
+        });
     }
 
     void navigate(WalletPane.Screen next){

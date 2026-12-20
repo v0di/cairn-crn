@@ -55,7 +55,7 @@ type Sessions = Vec<(Peer, Client)>;
 pub(super) struct PublicWallet {
     mode: Mode,
     peers: Vec<Peer>,
-    owner: Digest,
+    identity: ScanIdentity,
     pub(super) headers: HeaderChain,
     pub(super) scan: WalletScan,
     restored_scan: Option<WalletScan>,
@@ -68,6 +68,7 @@ pub(super) struct PublicWallet {
     checkpoint_after: Option<Instant>,
     pub(super) draft: Option<LocalDraft>,
     ready: bool,
+    wallet_ready: bool,
     issue: Option<&'static str>,
     sessions: Sessions,
     discover_after: Option<Instant>,
@@ -78,6 +79,15 @@ pub(super) struct PublicWallet {
     pub(super) reserved: BTreeSet<Outpoint>,
     incoming: Option<u64>,
     live: bool,
+    cache_attached: bool,
+    wait_revision: Option<(Digest, Digest)>,
+}
+
+#[derive(Eq, PartialEq)]
+pub(super) struct ScanIdentity {
+    pub(super) wallet: String,
+    pub(super) reference: String,
+    pub(super) owner: Digest,
 }
 
 impl PublicWallet {
@@ -85,12 +95,10 @@ impl PublicWallet {
         network: Network,
         mode: Mode,
         peers: Vec<Peer>,
-        owner: Digest,
-        cache: &WalletCache,
+        identity: ScanIdentity,
+        cache: Option<&WalletCache>,
     ) -> RunResult<Self> {
-        let headers = HeaderChain::restore_wallet_checkpoint(network, cache)
-            .or_else(|_| HeaderChain::new(network))?;
-        let checkpoint_height = headers.tip().height;
+        let headers = HeaderChain::new(network)?;
         let scan_trust = (mode == Mode::Trusted).then(|| {
             if peers.len() == 1 {
                 return peers[0].id;
@@ -106,26 +114,24 @@ impl PublicWallet {
                 .collect();
             crypto::hash(36, &[b"wallet/trusted-scan-sources-v1", &ids])
         });
-        let restored_scan = cache.scan().ok().and_then(|bytes| {
-            WalletScan::decode_checkpoint(network, owner, scan_trust, &bytes).ok()
-        });
-        let saved_scan = restored_scan.as_ref().map(WalletScan::scanned_tip);
-        Ok(Self {
+        let scan = WalletScan::new(network, [identity.owner]);
+        let mut wallet = Self {
             mode,
             peers,
-            owner,
+            identity,
             headers,
-            scan: WalletScan::new(network, [owner]),
-            restored_scan,
-            saved_scan,
+            scan,
+            restored_scan: None,
+            saved_scan: None,
             complete_scan_attempted: false,
             scan_checkpoint_after: None,
             cursors: BTreeMap::new(),
             pages: BTreeMap::new(),
-            checkpoint_height,
+            checkpoint_height: 0,
             checkpoint_after: None,
             draft: None,
             ready: false,
+            wallet_ready: false,
             issue: None,
             sessions: Vec::new(),
             discover_after: None,
@@ -136,15 +142,67 @@ impl PublicWallet {
             reserved: BTreeSet::new(),
             incoming: None,
             live: false,
-        })
+            cache_attached: false,
+            wait_revision: None,
+        };
+        if let Some(cache) = cache {
+            wallet.attach_cache(cache);
+        }
+        Ok(wallet)
     }
 
-    pub(super) fn matches(&self, mode: Mode, peers: &[Peer], owner: Digest) -> bool {
-        self.mode == mode && self.peers == peers && self.owner == owner
+    pub(super) fn identity(&self) -> &ScanIdentity {
+        &self.identity
+    }
+
+    pub(super) fn matches(&self, mode: Mode, peers: &[Peer], identity: &ScanIdentity) -> bool {
+        self.mode == mode && self.peers == peers && self.identity() == identity
+    }
+
+    pub(super) fn attach_cache(&mut self, cache: &WalletCache) {
+        if self.cache_attached {
+            return;
+        }
+        self.cache_attached = true;
+        let network = self.headers.tip().network;
+        if let Ok(headers) = HeaderChain::restore_wallet_checkpoint(network, cache) {
+            let cached_height = headers.tip().height;
+            let cached_tip = *headers.head_id(cached_height).expect("cached tip");
+            if headers.has_more_work_than(&self.headers) {
+                self.headers = headers;
+                self.scan.rewind(&self.headers);
+                self.cursors.clear();
+                self.pages.clear();
+                self.ready = false;
+                self.wait_revision = None;
+            }
+            if self.headers.head_id(cached_height) == Some(&cached_tip) {
+                self.checkpoint_height = cached_height;
+            }
+        }
+        if let Ok(bytes) = cache.scan()
+            && let Ok(scan) =
+                WalletScan::decode_checkpoint(network, self.identity.owner, self.scan_trust, &bytes)
+        {
+            self.saved_scan = Some(scan.scanned_tip());
+            if scan.scanned_height() > self.scan.scanned_height() {
+                self.restored_scan = Some(scan);
+                self.ready = false;
+            }
+        }
+    }
+
+    pub(super) fn lock(&mut self) {
+        self.draft = None;
+        self.wallet_ready = false;
+        self.feeds.clear();
+        self.reported.clear();
+        self.reserved.clear();
+        self.incoming = None;
     }
 
     pub(super) fn sync(&mut self, traffic: &Traffic) -> RunResult<(Peer, Status, Vec<Client>)> {
-        let (peer, status, sessions) = self.sync_round(traffic, false)?;
+        let (peer, status, sessions) = self.sync_round(traffic, false, true)?;
         Ok((
             peer,
             status,
@@ -152,20 +210,31 @@ impl PublicWallet {
         ))
     }
 
-    pub(super) fn follow(&mut self, traffic: &Traffic, wait: bool) -> RunResult<(Peer, Status)> {
+    pub(super) fn follow(
+        &mut self,
+        traffic: &Traffic,
+        wait: bool,
+        opened: bool,
+    ) -> RunResult<(Peer, Status)> {
         let had_session = !self.sessions.is_empty();
-        let result = self.sync_round(traffic, wait);
+        let result = self.sync_round(traffic, wait, opened);
         let (peer, status, sessions) = match result {
-            Err(_) if had_session => self.sync_round(traffic, false)?,
+            Err(_) if had_session => self.sync_round(traffic, false, opened)?,
             result => result?,
         };
         self.sessions = sessions;
         Ok((peer, status))
     }
 
-    fn sync_round(&mut self, traffic: &Traffic, wait: bool) -> RunResult<(Peer, Status, Sessions)> {
-        let wait = wait && self.ready;
+    fn sync_round(
+        &mut self,
+        traffic: &Traffic,
+        wait: bool,
+        opened: bool,
+    ) -> RunResult<(Peer, Status, Sessions)> {
+        let wait = wait && self.ready && (!opened || self.wallet_ready);
         self.ready = false;
+        self.wallet_ready = false;
         let blocked = self.issue.take().is_some();
         let stop = AtomicBool::new(false);
         let minimum = if self.mode == Mode::Public { 2 } else { 1 };
@@ -227,7 +296,9 @@ impl PublicWallet {
             .retain(|id, _| sessions.iter().any(|(peer, _)| peer.id == *id));
         for (index, (peer, mut client)) in sessions.into_iter().enumerate() {
             let known = if wait && index == 0 {
-                self.feeds.get(&peer.id).map(|feed| feed.revision)
+                self.wait_revision
+                    .filter(|(id, _)| *id == peer.id)
+                    .map(|(_, rev)| rev)
             } else {
                 None
             };
@@ -288,8 +359,11 @@ impl PublicWallet {
             .is_some_and(|scan| headers_ready || self.headers.tip().height >= scan.scanned_height())
             && let Some(mut scan) = self.restored_scan.take()
         {
+            self.scan.rewind(&self.headers);
             scan.rewind(&self.headers);
-            self.scan = scan;
+            if scan.scanned_height() > self.scan.scanned_height() {
+                self.scan = scan;
+            }
         }
         if usable.len() < minimum {
             self.scan.rewind(&self.headers);
@@ -300,10 +374,13 @@ impl PublicWallet {
         } else if self.restored_scan.is_none() {
             // The active verified prefix is safe to scan while later headers are pending.
             // Balances and payment operations still wait for the checked, fully scanned tip.
-            match self
-                .scan
-                .scan_batch(&self.headers, &mut usable, policy, &stop, 8)
-            {
+            match self.scan.scan_batch(
+                &self.headers,
+                &mut usable,
+                policy,
+                &stop,
+                crate::node::FILTER_PAGE as u32,
+            ) {
                 Ok(()) => self.ready = headers_ready && self.scan.history(&self.headers).is_ok(),
                 Err(error) if error.to_string() == "wallet-history-pruned" => {
                     self.issue = Some("wallet-history-pruned");
@@ -312,8 +389,12 @@ impl PublicWallet {
                 Err(_) => (), // A source can still be catching up to the verified branch.
             }
         }
-        if self.ready {
+        self.wait_revision = reports
+            .first()
+            .and_then(|(peer, _, rev)| rev.map(|rev| (peer.id, rev)));
+        if self.ready && opened {
             self.update_pending(&reports, &mut usable, minimum);
+            self.wallet_ready = true;
         }
         Ok((
             peer,
@@ -359,7 +440,7 @@ impl PublicWallet {
                     .filter(|tx| !confirmed.contains(&tx.id()))
                     .filter_map(|tx| {
                         self.scan
-                            .observed_pending(&self.headers, &tx, self.owner)
+                            .observed_pending(&self.headers, &tx, self.identity.owner)
                             .ok()
                             .flatten()
                             .map(|entry| (tx.id(), entry))
@@ -420,7 +501,7 @@ impl PublicWallet {
             36,
             &[
                 &self.headers.tip().id(),
-                &self.owner,
+                &self.identity.owner,
                 &[u8::from(self.mode == Mode::Trusted)],
                 &[u8::from(self.incoming.is_some())],
                 &ids,
@@ -481,7 +562,7 @@ impl PublicWallet {
     }
 
     pub(super) fn ready(&self) -> RunResult<()> {
-        if self.ready {
+        if self.wallet_ready {
             Ok(())
         } else {
             Err("wallet-scan-incomplete".into())
@@ -535,7 +616,7 @@ impl PublicWallet {
         if cursor.is_none() {
             let outbox = pending.filter(|tx| !history.iter().any(|row| row.id == tx.id()));
             if let Some(tx) = outbox
-                && let Some(debit) = self.scan.pending_debit(tx, self.owner)?
+                && let Some(debit) = self.scan.pending_debit(tx, self.identity.owner)?
             {
                 let id = tx.id();
                 let status = if self.reported_pending(&id) {

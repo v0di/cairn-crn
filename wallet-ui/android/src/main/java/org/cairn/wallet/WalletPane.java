@@ -399,10 +399,10 @@ final class WalletPane {
         return networkHeaderState(connection,phase,hasEndpoint);
     }
 
-    void updateNetworkHeader(JSONObject status,boolean walletOpen){
+    void updateNetworkHeader(JSONObject status){
         if(headerNetwork==null)return;
         JSONObject scan=status.optJSONObject("walletSync");
-        boolean pending=walletOpen&&scan!=null&&Boolean.FALSE.equals(scan.opt("complete"));
+        boolean pending=scan!=null&&Boolean.FALSE.equals(scan.opt("complete"));
         String problem=scan==null||scan.isNull("problem")?"":scan.optString("problem","");
         HeaderState state=walletHeaderState(status.optString("state"),syncPhase(status),hasHeaderEndpoint(),pending,problem);
         if(state==headerState)return;

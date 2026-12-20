@@ -80,6 +80,11 @@ const SERVICE_CATALOG: u8 = 20;
 const ADVERTISE_SERVICE: u8 = 21;
 const WALLET_CHANGE: u8 = 22;
 const WALLET_PENDING: u8 = 23;
+const COMPACT_FILTER_BATCH: u8 = 24;
+pub(crate) const FILTER_PAGE: usize = 8;
+const _: () = assert!(
+    1 + FILTER_PAGE * (4 + crate::compact_filter::MAX_BYTES) <= crate::transport::MAX_FRAME
+);
 const WALLET_WAIT: Duration = Duration::from_millis(500);
 const HEADER_PAGE: u8 = 64;
 const RECENT_FILTERS: usize = 64;
@@ -949,7 +954,8 @@ impl Node {
                                 Service::Mining => 60,
                                 _ => 15,
                             };
-                            for _ in 0..MAX_REQUESTS {
+                            let mut remaining = MAX_REQUESTS;
+                            while remaining != 0 {
                                 if stopping.load(Ordering::Relaxed) {
                                     break;
                                 }
@@ -959,6 +965,20 @@ impl Node {
                                 let Ok(ip) = channel.remote_ip() else {
                                     break;
                                 };
+                                let charge = if service == Service::WalletSync {
+                                    match request.as_slice() {
+                                        [COMPACT_FILTER_BATCH, count, ..] => {
+                                            usize::from(*count).clamp(1, FILTER_PAGE)
+                                        }
+                                        _ => 1,
+                                    }
+                                } else {
+                                    1
+                                };
+                                if charge > remaining {
+                                    break;
+                                }
+                                remaining -= charge;
                                 let restricted_peer = (public.wallet_sync || public.mining)
                                     && service == Service::Peer
                                     && !admission.peers.contains(channel.peer());
@@ -974,7 +994,7 @@ impl Node {
                                 if channel.send(&response).is_err() {
                                     break;
                                 }
-                                thread::sleep(Duration::from_millis(interval));
+                                thread::sleep(Duration::from_millis(interval * charge as u64));
                             }
                         })?;
                     workers.0.push((worker, shutdown, ip));
@@ -1036,7 +1056,12 @@ impl Node {
                 || match service {
                     Service::WalletSync => matches!(
                         command,
-                        COMPACT_FILTER | BLOCK | SUBMIT_TX | WALLET_CHANGE | WALLET_PENDING
+                        COMPACT_FILTER
+                            | COMPACT_FILTER_BATCH
+                            | BLOCK
+                            | SUBMIT_TX
+                            | WALLET_CHANGE
+                            | WALLET_PENDING
                     ),
                     Service::Mining => matches!(command, MINING_TEMPLATE | SUBMIT_BLOCK),
                     _ => false,
@@ -1047,6 +1072,26 @@ impl Node {
             if command == COMPACT_FILTER {
                 let mut response = vec![OK];
                 response.extend_from_slice(&self.block_filter(&payload.try_into()?)?);
+                return Ok(response);
+            }
+            if command == COMPACT_FILTER_BATCH {
+                let ids = read_ids(payload, FILTER_PAGE)?;
+                if ids.is_empty() {
+                    return Err("empty-filter-page".into());
+                }
+                let mut response = vec![OK];
+                for id in ids {
+                    // A missing entry cannot count toward quorum. Include other entries so
+                    // an unavailable block does not suppress earlier filters in this page.
+                    match self.block_filter(&id) {
+                        Ok(bytes) if bytes.len() <= crate::compact_filter::MAX_BYTES => {
+                            response.extend_from_slice(&(bytes.len() as u32).to_be_bytes());
+                            response.extend_from_slice(&bytes);
+                        }
+                        Err(error) if error.to_string() == "busy" => return Err(error),
+                        _ => response.extend_from_slice(&0u32.to_be_bytes()),
+                    }
+                }
                 return Ok(response);
             }
             if command == WALLET_CHANGE {
@@ -1735,11 +1780,27 @@ fn read_ids(bytes: &[u8], maximum: usize) -> Result<Vec<Digest>> {
     Ok(out)
 }
 
+fn read_filter_page(bytes: &[u8], count: usize) -> Result<Vec<Option<Vec<u8>>>> {
+    let mut input = Reader(bytes);
+    let mut filters = Vec::with_capacity(count);
+    for _ in 0..count {
+        let len = u32::from_be_bytes(input.fixed()?) as usize;
+        if len > crate::compact_filter::MAX_BYTES {
+            return Err("filter-page-size".into());
+        }
+        let bytes = input.take(len)?;
+        filters.push(Filter::decode(bytes).ok().map(|_| bytes.to_vec()));
+    }
+    input.end()?;
+    Ok(filters)
+}
+
 pub struct Client {
     network: Network,
     channel: Channel,
     block_cursor: Option<Digest>,
     transaction_cursor: Option<Digest>,
+    legacy_filters: bool,
 }
 
 pub struct HistoryPage {
@@ -1811,6 +1872,7 @@ impl Client {
             channel,
             block_cursor: None,
             transaction_cursor: None,
+            legacy_filters: false,
         })
     }
 
@@ -1870,6 +1932,28 @@ impl Client {
         let bytes = self.checked(COMPACT_FILTER, id)?;
         Filter::decode(&bytes)?;
         Ok(bytes)
+    }
+
+    pub(crate) fn compact_filters(&mut self, ids: &[Digest]) -> Result<Vec<Option<Vec<u8>>>> {
+        if ids.is_empty() || ids.len() > FILTER_PAGE {
+            return Err("filter-page-count".into());
+        }
+        if !self.legacy_filters && ids.len() > 1 {
+            let mut payload = Vec::with_capacity(1 + ids.len() * 64);
+            write_ids(&mut payload, ids.iter().copied());
+            match self.checked(COMPACT_FILTER_BATCH, &payload) {
+                Ok(bytes) => return read_filter_page(&bytes, ids.len()),
+                Err(error)
+                    if error
+                        .downcast_ref::<Rejection>()
+                        .is_some_and(|error| error.0 == "public-service-request-forbidden") =>
+                {
+                    self.legacy_filters = true;
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(ids.iter().map(|id| self.compact_filter(id).ok()).collect())
     }
 
     pub(crate) fn wallet_change(&mut self, known: Option<Digest>) -> Result<(Status, Digest)> {
@@ -2307,6 +2391,78 @@ pub fn parse_invitation(text: &str) -> Result<Peer> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn filter_pages_preserve_order_and_fall_back_once_for_legacy_peers() {
+        const FILTER: [u8; 5] = [1, 0, 0, 0, 0];
+        let ids: Vec<Digest> = (1..=FILTER_PAGE).map(|n| [n as u8; 64]).collect();
+        for legacy in [false, true] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let network = Network::Regtest;
+            let server_id = Identity::generate(network).unwrap();
+            let peer = Peer {
+                network,
+                endpoint: listener.local_addr().unwrap(),
+                id: server_id.id(),
+            };
+            let expected = ids.clone();
+            let server = thread::spawn(move || {
+                let mut channel = Listener::new()
+                    .unwrap()
+                    .accept(listener.accept().unwrap().0, &server_id, |role, _| {
+                        role == Service::WalletSync
+                    })
+                    .unwrap();
+                let first = channel.receive().unwrap();
+                assert_eq!(first[0], COMPACT_FILTER_BATCH);
+                assert_eq!(read_ids(&first[1..], FILTER_PAGE).unwrap(), expected);
+                if legacy {
+                    channel
+                        .send(&failure("public-service-request-forbidden"))
+                        .unwrap();
+                    for id in expected.iter().cycle().take(FILTER_PAGE * 2) {
+                        let request = channel.receive().unwrap();
+                        assert_eq!(
+                            request.split_first(),
+                            Some((&COMPACT_FILTER, id.as_slice()))
+                        );
+                        thread::sleep(Duration::from_millis(15));
+                        channel.send(&[&[OK], FILTER.as_slice()].concat()).unwrap();
+                    }
+                } else {
+                    let mut response = vec![OK];
+                    for index in 0..FILTER_PAGE {
+                        if index == 1 {
+                            response.extend_from_slice(&0u32.to_be_bytes());
+                        } else {
+                            response.extend_from_slice(&(FILTER.len() as u32).to_be_bytes());
+                            response.extend_from_slice(&FILTER);
+                        }
+                    }
+                    thread::sleep(Duration::from_millis(15));
+                    channel.send(&response).unwrap();
+                }
+            });
+            let mut client = Client::connect_public(peer, Service::WalletSync).unwrap();
+            let start = Instant::now();
+            let filters = client.compact_filters(&ids).unwrap();
+            eprintln!(
+                "Eight-filter fixture ({legacy:?} legacy) completed in {:?}",
+                start.elapsed()
+            );
+            let mut expected = vec![Some(FILTER.to_vec()); FILTER_PAGE];
+            if legacy {
+                assert_eq!(client.compact_filters(&ids).unwrap(), expected);
+            } else {
+                expected[1] = None;
+            }
+            assert_eq!(filters, expected);
+            server.join().unwrap();
+        }
+        assert!(read_filter_page(&[0, 1, 0, 1], 1).is_err());
+        assert!(read_filter_page(&[0, 0, 0, 0, 1], 1).is_err());
+        assert!(read_filter_page(&[0, 0, 0, 5, 1], 1).is_err());
+    }
 
     #[test]
     fn local_inspection_returns_validated_archive_data_only() {

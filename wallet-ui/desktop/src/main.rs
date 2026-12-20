@@ -594,13 +594,21 @@ impl Wallet {
     }
 
     fn watch_wallet_state(&mut self, ctx: &egui::Context) {
-        let public = matches!(self.node["mode"].as_str(), Some("public" | "trusted"));
+        let public = matches!(
+            self.profile["mode"]
+                .as_str()
+                .or_else(|| self.node["mode"].as_str()),
+            Some("public" | "trusted")
+        );
+        let locked = self.profile["locked"] != false;
         let eligible = !self.lock_pending
             && self.busy.is_none()
-            && self.profile["locked"] == false
-            && self.node["state"] == "connected"
+            && self.profile["walletId"].is_string()
             && !self.phone_details
-            && (public || matches!(self.page, Page::Overview | Page::Activity | Page::Details))
+            && (public
+                || !locked
+                    && self.node["state"] == "connected"
+                    && matches!(self.page, Page::Overview | Page::Activity | Page::Details))
             && ctx.input(|input| input.viewport().minimized != Some(true));
         let scope = if eligible {
             self.active_node().map(|node| WatchScope {
@@ -608,6 +616,7 @@ impl Wallet {
                 network: self.network.clone(),
                 wallet: str_field(&self.profile, "walletId").into(),
                 node: str_field(node, "id").into(),
+                locked,
             })
         } else {
             None
@@ -629,16 +638,16 @@ impl Wallet {
                         self.apply_mining_status(&value["node"]["mining"]);
                         update_node(&mut self.node, value["node"].clone());
                         self.wallet_revision = value["revision"].as_str().map(str::to_owned);
-                        if value["view"].is_object() {
+                        if !scope.locked && value["view"].is_object() {
                             self.refresh_activity(value["view"]["history"].clone());
                             self.balance = value["view"]["balance"].clone();
                             self.balance_height = value["view"]["height"].as_u64();
                             self.showing_snapshot = false;
                             self.contact = Some(cairn::now());
-                        } else if value["unchanged"] == true {
+                        } else if !scope.locked && value["unchanged"] == true {
                             self.showing_snapshot = false;
                             self.contact = Some(cairn::now());
-                        } else if value["syncing"] == true {
+                        } else if !scope.locked && value["syncing"] == true {
                             self.showing_snapshot = self.balance.is_object();
                         }
                         let delay = if value["catchingUp"] == true {
@@ -837,7 +846,7 @@ impl Wallet {
                         });
                     }
                     let (status, color) = match self.node["state"].as_str() {
-                        Some("connected") if wallet_syncing(&self.node, self.locked()) => (
+                        Some("connected") if wallet_syncing(&self.node) => (
                             match self.node["walletSync"]["problem"].as_str() {
                                 Some("wallet-filter-quorum-unavailable") => "Waiting for nodes",
                                 Some("wallet-history-pruned") => "Archival node needed",
@@ -901,7 +910,7 @@ impl Wallet {
                             theme.hover_fill(theme.fill),
                         );
                     }
-                    let details = wallet_sync_details(&self.node, self.locked());
+                    let details = wallet_sync_details(&self.node);
                     if info.on_hover_text(details).clicked() {
                         self.sync_open = true;
                     }
@@ -1984,13 +1993,13 @@ impl eframe::App for Wallet {
     }
 }
 
-fn wallet_syncing(node: &Value, locked: bool) -> bool {
-    !locked && node["walletSync"]["complete"] == false
+fn wallet_syncing(node: &Value) -> bool {
+    node["walletSync"]["complete"] == false
 }
 
-fn wallet_sync_details(node: &Value, locked: bool) -> String {
+fn wallet_sync_details(node: &Value) -> String {
     if node["state"] == "connected"
-        && wallet_syncing(node, locked)
+        && wallet_syncing(node)
         && let (Some(scanned), Some(verified)) = (
             node["walletSync"]["scannedHeight"].as_u64(),
             node["walletSync"]["verifiedHeight"].as_u64(),
@@ -2726,20 +2735,12 @@ mod interface_tests {
         let mut node = json!({"state":"connected","walletSync":{
             "complete":false,"scannedHeight":42,"verifiedHeight":61
         }});
-        assert!(wallet_syncing(&node, false));
-        assert!(wallet_sync_details(&node, false).contains("Scanned 42 / 61 verified"));
-        assert!(!wallet_syncing(&node, true));
-        assert_eq!(
-            wallet_sync_details(&node, true),
-            "Chain synchronization details"
-        );
+        assert!(wallet_syncing(&node));
+        assert!(wallet_sync_details(&node).contains("Scanned 42 / 61 verified"));
         node["state"] = json!("disconnected");
-        assert_eq!(
-            wallet_sync_details(&node, false),
-            "Chain synchronization details"
-        );
+        assert_eq!(wallet_sync_details(&node), "Chain synchronization details");
         node["walletSync"]["complete"] = json!(true);
-        assert!(!wallet_syncing(&node, false));
+        assert!(!wallet_syncing(&node));
     }
 
     #[test]

@@ -8,7 +8,7 @@ const VERSION: u8 = 1;
 const P: u32 = 19;
 const M: u64 = 784_931;
 const MAX_ELEMENTS: u32 = 16_384;
-const MAX_BYTES: usize = 64 * 1024;
+pub(crate) const MAX_BYTES: usize = 64 * 1024;
 
 fn mapped(block: &Digest, kind: u8, id: &Digest, index: u32, range: u64) -> u64 {
     let digest = crypto::hash(25, &[block, &[kind], id, &index.to_be_bytes()]);

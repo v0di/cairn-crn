@@ -1,5 +1,13 @@
 # Live wallet validation
 
+## Locked wallet scan
+
+Public and Trusted connections can verify headers and scan confirmed activity for a known wallet while the app is open and the wallet is locked. A file discovered on disk needs an authenticated address in the wallet catalog before it can scan while locked. Authorized connections use the node's own wallet index and wait for unlock before asking for wallet-specific data.
+
+The read-only scan uses the same public receiving address already shown in the wallet catalog. It keeps public-chain scan progress in application memory. Locking drops signing and cache keys and clears pending views and payment approvals. Locked responses expose synchronization progress only. Encrypted checkpoints are opened and written after authentication. A locked cold start verifies and scans independently, and the app reconciles that progress with the authenticated checkpoint when the wallet is unlocked. Android and iOS pause foreground scanning when the operating system backgrounds the app.
+
+Compact filters arrive in bounded pages of up to eight per peer. This removes up to seven filter request round trips per peer and per page. Each requested filter still counts against the node's existing rate and session budgets. Header verification still checks every new proof and uses cumulative work for fork selection. The existing quorum, trusted-node selection, filter validation, verified block commitments, and per-height application rules apply throughout catch-up and reorganization.
+
 ## Automatic node fallback
 
 Save at least one additional endpoint on the wallet's network, using the same connection mode as your preferred node. The wallet tries eligible saved nodes when the preferred endpoint is offline or cannot supply synchronization data. Connection details show when it uses a backup. The preferred node stays selected in saved settings.
