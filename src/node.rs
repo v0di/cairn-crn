@@ -19,7 +19,7 @@ use crate::{
     ledger::{Activity, Block, Chain},
     pow::{HEADER_BYTES, Header, VerifiedHeader, Verifier},
     service_discovery::{self, ServiceRecord},
-    store::Store,
+    store::{PrunedStorage, Store},
     template::MiningTemplate,
     traffic::Traffic,
     transaction::{self, Outpoint, Transaction},
@@ -101,6 +101,7 @@ pub struct LocalStatus {
     pub peer_sessions: usize,
     pub last_peer_check: Option<u64>,
     pub peer_issue: Option<String>,
+    pub pruned_storage: Option<PrunedStorage>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -411,6 +412,7 @@ impl Node {
                     .as_ref()
                     .map(|(endpoint, detail)| format!("{endpoint} · {detail}"))
             }),
+            pruned_storage: state.store.pruned_storage(),
         })
     }
 
@@ -429,7 +431,15 @@ impl Node {
                 Some(height) => chain.active_id(height)?,
                 None => None,
             };
-            let bytes = state.store.block_bytes(&id)?;
+            let bytes = if active == Some(0) {
+                None
+            } else {
+                match state.store.required_block(&id) {
+                    Ok(bytes) => Some(bytes),
+                    Err(error) if error.to_string() == "block-unavailable" => None,
+                    Err(error) => return Err(error),
+                }
+            };
             (id, active, next, chain.tip().height, chain.network(), bytes)
         };
         let (block, encoded_bytes) = match bytes {
@@ -1349,12 +1359,9 @@ impl State {
                     out.extend_from_slice(&header.encode());
                 }
             }
-            BLOCK if service == Service::WalletSync => out.extend_from_slice(
-                &self
-                    .store
-                    .block_bytes(&payload.try_into()?)?
-                    .ok_or("block-unavailable")?,
-            ),
+            BLOCK if service == Service::WalletSync => {
+                out.extend_from_slice(&self.store.required_block(&payload.try_into()?)?)
+            }
             WALLET_PENDING if service == Service::WalletSync => {
                 use std::ops::Bound::{Excluded, Unbounded};
                 let mut input = Reader(payload);
@@ -1406,12 +1413,7 @@ impl State {
             }
             command if service == Service::Peer => match command {
                 NEXT_BLOCKS => self.write_next(&mut out, payload)?,
-                BLOCK => out.extend_from_slice(
-                    &self
-                        .store
-                        .block_bytes(&payload.try_into()?)?
-                        .ok_or("block-unavailable")?,
-                ),
+                BLOCK => out.extend_from_slice(&self.store.required_block(&payload.try_into()?)?),
                 TEMPLATE => {
                     let mut input = Reader(payload);
                     let owner = input.fixed()?;
@@ -1537,10 +1539,7 @@ impl State {
         let mut ordered = vec![None; ids.len()];
         for (height, wanted) in by_height {
             let block_id = chain.active_id(height)?.ok_or("previous-block-height")?;
-            let bytes = self
-                .store
-                .block_bytes(&block_id)?
-                .ok_or("previous-block-unavailable")?;
+            let bytes = self.store.required_block(&block_id)?;
             let block = Block::decode(&bytes)?;
             for tx in block.transactions() {
                 let actual = tx.id();

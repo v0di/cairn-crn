@@ -600,6 +600,7 @@ private struct WorkspaceScreen: View {
               sync["complete"] as? Bool == false else { return nil }
         switch sync["problem"] as? String {
         case "wallet-filter-quorum-unavailable": return "Waiting for nodes"
+        case "wallet-history-pruned": return "Archival node needed"
         case .some: return "Scan paused"
         case nil: return "Wallet syncing"
         }

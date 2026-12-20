@@ -20,7 +20,7 @@ use cairn::{
     light_wallet::{FilterPolicy, WalletScan},
     node::{self, Admission, Client, Node, Peer, PublicServices, Rejection, TransactionStatus},
     pow,
-    store::Store,
+    store::{MIB, PruneLimit, Store},
     transaction::{Body, Outpoint, Output, Transaction},
     transport::{Identity, Service},
     wallet::Recovery,
@@ -394,6 +394,212 @@ fn await_result<F: FnMut() -> bool>(label: &str, mut check: F) {
         thread::sleep(Duration::from_millis(100));
     }
     panic!("timed out: {label}");
+}
+
+#[test]
+fn pruned_node_syncs_reopens_reorganizes_and_supports_archival_wallet_fallback() {
+    let scratch = Scratch::new();
+    let network = Network::Regtest;
+    let key = Recovery::generate(network)
+        .unwrap()
+        .spending_key(0)
+        .unwrap();
+    let owner = crypto::owner(network, &key.public_key());
+    let other = [93; 64];
+    let wallet = Identity::generate(network).unwrap();
+    let archive = scratch.0.join("node-0.redb");
+    let pruned = scratch.0.join("node-1.redb");
+    let fresh = scratch.0.join("node-2.redb");
+    let recovered = scratch.0.join("recovered.redb");
+    let clock = cairn::now();
+    let genesis = Block::genesis(network).header;
+    let stop = AtomicBool::new(false);
+    let limit = PruneLimit::from_mib(1).unwrap();
+    assert!(PruneLimit::from_mib(0).is_err());
+    assert!(PruneLimit::from_mib(u64::MAX).is_err());
+
+    let append = |store: &mut Store, parent, height, reward, transactions| {
+        let mut block = store
+            .chain()
+            .template(&parent, genesis.time + height, height, reward, transactions)
+            .unwrap();
+        block.header = pow::mine(&block.header, 2048, 1, pow::MEMORY_KIB, &stop)
+            .unwrap()
+            .expect("bounded fixture mining");
+        let id = block.header.id();
+        store.accept(block.clone(), clock).unwrap();
+        assert_eq!(store.block_bytes(&id).unwrap(), Some(block.encode()));
+        block
+    };
+    let original_tip;
+    let initial_txid;
+    {
+        let mut store = Store::create(network, &archive).unwrap();
+        assert!(store.set_prune_limit(limit).is_err());
+        let first = append(&mut store, genesis.id(), 1, owner, Vec::new());
+        initial_txid = first.transactions()[0].id();
+        let second = append(&mut store, first.header.id(), 2, other, Vec::new());
+        let third = append(&mut store, second.header.id(), 3, other, Vec::new());
+        let mut parent = third.header.id();
+        let mut inputs = vec![Outpoint {
+            txid: initial_txid,
+            index: 0,
+        }];
+        for height in 4..=6 {
+            let tx = Transaction::authorize(
+                Body {
+                    network,
+                    height: 0,
+                    extra: 0,
+                    outputs: vec![
+                        Output {
+                            owner,
+                            amount: 1_000_004 - height
+                        };
+                        128
+                    ],
+                    inputs: inputs.clone(),
+                },
+                &vec![&key; inputs.len()],
+            )
+            .unwrap();
+            inputs = (0..128)
+                .map(|index| Outpoint {
+                    txid: tx.id(),
+                    index,
+                })
+                .collect();
+            let block = append(&mut store, parent, height, other, vec![tx]);
+            parent = block.header.id();
+        }
+        original_tip = parent;
+        assert_eq!(store.chain().balance(&owner).unwrap(), (127_999_744, 0));
+    }
+    let cli = Command::new(env!("CARGO_BIN_EXE_cairn-node"))
+        .args(["--network", "regtest", "init"])
+        .arg(&pruned)
+        .args(["--prune-mib", "1"])
+        .output()
+        .unwrap();
+    assert!(
+        cli.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cli.stderr)
+    );
+    assert!(String::from_utf8_lossy(&cli.stdout).contains("storage=pruned limit_mib=1"));
+    assert_eq!(Store::archive_network(&pruned).unwrap(), network);
+    assert!(Store::open(Network::Testnet, &pruned, clock).is_err());
+
+    let mut seed = Process::start_with_public(&archive, &wallet, None, "w");
+    let mut follower = Process::start_with_public(&pruned, &wallet, Some(seed.peer), "w");
+    await_result("pruned full validation from archival peer", || {
+        Client::connect_public(follower.peer, Service::WalletSync)
+            .and_then(|mut client| client.status())
+            .is_ok_and(|status| status.tip == original_tip)
+    });
+    {
+        let mut header_source = Client::connect_public(follower.peer, Service::WalletSync).unwrap();
+        let mut headers = HeaderChain::new(network).unwrap();
+        headers.synchronize(&mut header_source, &stop).unwrap();
+        assert_eq!(headers.tip().id(), original_tip);
+        drop(header_source);
+        let mut history = WalletScan::new(network, [owner]);
+        let mut sources = [Client::connect_public(follower.peer, Service::WalletSync).unwrap()];
+        assert_eq!(
+            history
+                .synchronize(
+                    &headers,
+                    &mut sources,
+                    FilterPolicy::TrustConfiguredNode,
+                    &stop
+                )
+                .unwrap_err()
+                .to_string(),
+            "wallet-history-pruned"
+        );
+        assert!(history.balance(&headers).is_err());
+        let mut sources = [
+            sources.into_iter().next().unwrap(),
+            Client::connect_public(seed.peer, Service::WalletSync).unwrap(),
+        ];
+        history
+            .synchronize(&headers, &mut sources, FilterPolicy::RequireTwoNodes, &stop)
+            .unwrap();
+        assert_eq!(history.balance(&headers).unwrap().spendable, 127_999_744);
+        assert_eq!(history.history(&headers).unwrap().len(), 4);
+        let mut trusted = Client::connect(follower.peer, &wallet, Service::Wallet).unwrap();
+        assert_eq!(trusted.balance(&owner).unwrap().spendable, 127_999_744);
+        assert_eq!(trusted.history(&owner, None).unwrap().entries.len(), 4);
+
+        let new = Node::new(Store::create(network, &fresh).unwrap()).unwrap();
+        let mut source = Client::connect(follower.peer, &wallet, Service::Peer).unwrap();
+        assert_eq!(
+            new.synchronize(&mut source, &stop).unwrap_err().to_string(),
+            "block-pruned"
+        );
+        assert_eq!(new.status().unwrap().height, 0);
+        let mut source = Client::connect(seed.peer, &wallet, Service::Peer).unwrap();
+        assert_eq!(new.synchronize(&mut source, &stop).unwrap(), 6);
+        assert_eq!(new.status().unwrap().tip, original_tip);
+    }
+    assert!(follower.stop());
+    {
+        let mut store = Store::open(network, &pruned, clock).unwrap();
+        assert_eq!(store.tip_id(), original_tip);
+        let state = store.pruned_storage().unwrap();
+        assert_eq!(state.discarded_blocks, 5);
+        assert!(state.retained_bytes > MIB / 2 && state.retained_bytes <= MIB);
+        assert_eq!(
+            store.chain().confirmed_height(&initial_txid).unwrap(),
+            Some(1)
+        );
+        assert!(store.verify(clock).is_err());
+        store.verify_retained(clock).unwrap();
+        store
+            .set_prune_limit(PruneLimit::from_mib(2).unwrap())
+            .unwrap();
+    }
+    assert!(seed.stop());
+    let fork_tip;
+    {
+        let mut store = Store::open(network, &archive, clock).unwrap();
+        let mut parent = genesis.id();
+        for height in 1..=7 {
+            parent = append(&mut store, parent, height, other, Vec::new())
+                .header
+                .id();
+        }
+        assert_eq!(store.tip_id(), parent);
+        fork_tip = parent;
+        store.verify(clock).unwrap();
+    }
+    let mut seed = Process::start_with_public(&archive, &wallet, None, "w");
+    let mut follower = Process::start_with_public(&pruned, &wallet, Some(seed.peer), "w");
+    await_result("pruned fork crosses discarded blocks", || {
+        Client::connect(follower.peer, &wallet, Service::Wallet)
+            .and_then(|mut client| client.balance(&owner))
+            .is_ok_and(|balance| {
+                balance.status.tip == fork_tip && balance.spendable == 0 && balance.immature == 0
+            })
+    });
+    follower.crash();
+    assert!(seed.stop());
+    let before = std::fs::read(&pruned).unwrap();
+    assert_eq!(
+        Store::recover_pruned(network, &pruned, &recovered, clock).unwrap(),
+        fork_tip
+    );
+    assert_eq!(std::fs::read(&pruned).unwrap(), before);
+    Store::compact_pruned(network, &recovered, clock).unwrap();
+    let restored = Store::open(network, &recovered, clock).unwrap();
+    assert_eq!(restored.tip_id(), fork_tip);
+    assert_eq!(restored.chain().balance(&owner).unwrap(), (0, 0));
+    assert_eq!(
+        restored.chain().confirmed_height(&initial_txid).unwrap(),
+        None
+    );
+    assert_eq!(restored.pruned_storage().unwrap().limit.mib(), 2);
+    restored.verify_retained(clock).unwrap();
 }
 
 fn retry_state_contention<T>(

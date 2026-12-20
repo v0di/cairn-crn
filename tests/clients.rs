@@ -47,6 +47,7 @@ fn miner_reports_verified_height_and_template_before_hashing() {
         bootstrap: Vec::new(),
         wallet_ids: Default::default(),
         open_peers: true,
+        prune: None,
     };
     let mut server = RunningNode::start_with_services(
         config,
@@ -114,6 +115,7 @@ fn miner_restarts_at_the_verified_tip_and_recovers_from_reorg_and_cache_damage()
         bootstrap: Vec::new(),
         wallet_ids: Default::default(),
         open_peers: true,
+        prune: None,
     };
     let services = node::PublicServices {
         wallet_sync: false,
@@ -336,6 +338,7 @@ fn address_only_wallet_trust_is_explicit_persistent_and_bound_to_the_review() {
         bootstrap: Vec::new(),
         wallet_ids: Default::default(),
         open_peers: true,
+        prune: None,
     };
     let services = node::PublicServices {
         wallet_sync: true,
@@ -459,6 +462,7 @@ fn shared_client_connects_mines_and_sends_with_an_independent_identity() {
             bootstrap: Vec::new(),
             wallet_ids: [wallet_id].into(),
             open_peers: false,
+            prune: None,
             directory: profile.0.join("node"),
         },
         b"isolated operator fixture",
@@ -592,6 +596,7 @@ fn public_wallet_verifies_and_reserves_payments_without_an_authorized_identity()
         bootstrap,
         wallet_ids: Default::default(),
         open_peers: true,
+        prune: None,
         directory: profile.0.join(name),
     };
     let service = node::PublicServices {

@@ -1622,6 +1622,8 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
                 "\nWallet scanned height · "+heightLabelValue(walletSync.optLong("scannedHeight"));
             if(walletSync.optString("problem").equals("wallet-filter-quorum-unavailable"))
                 progress+="\nWaiting for a second wallet-sync node";
+            if(walletSync.optString("problem").equals("wallet-history-pruned"))
+                progress+="\nA historical block was pruned. Add an archival wallet-sync node to continue.";
             return "Node chain · "+heightLabel(chain)+"\n"+progress;
         }
         if(sync==null)return "Synchronization information is unavailable from this node.\n"+heightLabel(chain);

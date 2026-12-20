@@ -20,7 +20,7 @@ use crate::{
     Digest, Network, RunResult,
     node::{self, Admission, Node, Peer, PublicServices, Status},
     now, pow,
-    store::Store,
+    store::{PruneLimit, Store},
     transport::Identity,
     wallet_file,
 };
@@ -34,6 +34,7 @@ pub struct Launch {
     pub bootstrap: Vec<Peer>,
     pub wallet_ids: BTreeSet<Digest>,
     pub open_peers: bool,
+    pub prune: Option<PruneLimit>,
 }
 
 pub struct RunningNode {
@@ -46,6 +47,7 @@ pub struct RunningNode {
     miner: Option<Mining>,
     directory: PathBuf,
     listen: SocketAddr,
+    prune: Option<PruneLimit>,
 }
 
 // The encrypted identity KDF uses a process-wide memory budget.
@@ -125,13 +127,20 @@ impl RunningNode {
         };
         let client_peer = Peer { endpoint, ..peer };
         let store = match fs::symlink_metadata(&database) {
-            Ok(entry) if entry.is_file() => Store::open(config.network, &database, now())?,
+            Ok(entry) if entry.is_file() => {
+                let mut store = Store::open(config.network, &database, now())?;
+                if let Some(limit) = config.prune {
+                    store.set_prune_limit(limit)?;
+                }
+                store
+            }
             Ok(_) => return Err("node-file-type".into()),
             Err(error) if create_archive && error.kind() == std::io::ErrorKind::NotFound => {
-                Store::create(config.network, &database)?
+                Store::create_with_limit(config.network, &database, config.prune)?
             }
             Err(error) => return Err(error.into()),
         };
+        let prune = store.pruned_storage().map(|state| state.limit);
         let node = Arc::new(Node::new(store)?);
         let client_key = Arc::new(Identity::generate(config.network)?);
         let mut wallet_ids = config.wallet_ids;
@@ -179,6 +188,7 @@ impl RunningNode {
             miner: None,
             directory,
             listen: actual,
+            prune,
         })
     }
 
@@ -202,6 +212,10 @@ impl RunningNode {
 
     pub fn listen(&self) -> SocketAddr {
         self.listen
+    }
+
+    pub fn prune_limit(&self) -> Option<PruneLimit> {
+        self.prune
     }
 
     pub fn local_status(&self) -> RunResult<node::LocalStatus> {

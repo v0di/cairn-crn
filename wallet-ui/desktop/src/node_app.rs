@@ -17,6 +17,7 @@ use cairn::{
     Network, RunResult,
     node::{BlockInspection, BlockQuery, LocalStatus, Peer, PublicServices},
     operator::{Launch, LocalProfile, ProfileCatalog, RunningNode},
+    store::PruneLimit,
     traffic::{Report as TrafficReport, Sampler},
 };
 use cairn_wallet_desktop::{bootstrap, operator_shell, style};
@@ -61,6 +62,8 @@ struct NodeApp {
     reveal_password: bool,
     services: PublicServices,
     open_peers: bool,
+    prune: bool,
+    prune_mib: String,
     catalog: Option<ProfileCatalog>,
     nodes: Sessions,
     selected: Option<usize>,
@@ -86,6 +89,8 @@ impl Default for NodeApp {
             reveal_password: false,
             services: PublicServices::default(),
             open_peers: false,
+            prune: false,
+            prune_mib: "2048".into(),
             catalog: None,
             nodes: Sessions::default(),
             selected: None,
@@ -103,6 +108,7 @@ struct Connection {
     peer: Peer,
     started: Instant,
     bootstrap_count: usize,
+    prune: Option<PruneLimit>,
 }
 
 #[derive(Clone, Default)]
@@ -171,6 +177,9 @@ impl NodeSession {
         if job.thread.as_ref().is_some_and(JoinHandle::is_finished) {
             if let Ok(view) = job.view.lock() {
                 self.snapshot = Arc::clone(&view);
+                if let Some(connection) = &self.snapshot.connection {
+                    self.config.prune = connection.prune;
+                }
             }
             if let Some(thread) = job.thread.take() {
                 self.error = thread
@@ -185,6 +194,9 @@ impl NodeSession {
         }
         if let Ok(view) = job.view.try_lock() {
             self.snapshot = Arc::clone(&view);
+            if let Some(connection) = &self.snapshot.connection {
+                self.config.prune = connection.prune;
+            }
         }
         false
     }
@@ -311,6 +323,16 @@ impl NodeApp {
             bootstrap,
             wallet_ids: Default::default(),
             open_peers: self.open_peers,
+            prune: if self.prune {
+                Some(PruneLimit::from_mib(
+                    self.prune_mib
+                        .trim()
+                        .parse()
+                        .map_err(|_| "Enter a whole number of MiB for the retained block limit.")?,
+                )?)
+            } else {
+                None
+            },
         })
     }
 
@@ -339,7 +361,7 @@ impl NodeApp {
         self.reveal_password = false;
         let services = self.services;
         let catalog = self.catalog.clone();
-        let profile = LocalProfile {
+        let mut profile = LocalProfile {
             launch: config.clone(),
             services,
         };
@@ -365,8 +387,10 @@ impl NodeApp {
                         peer: node.advertised_peer(),
                         started: Instant::now(),
                         bootstrap_count,
+                        prune: node.prune_limit(),
                     });
                     let mut traffic = Sampler::default();
+                    profile.launch.prune = connection.prune;
                     let save_error = catalog
                         .and_then(|catalog| catalog.remember(profile).err())
                         .map(|error| Arc::from(format!("Could not save node profile: {error}")));
@@ -472,6 +496,8 @@ impl NodeApp {
             .join("\n");
         self.known_bootstrap.clone_from(&node.config.bootstrap);
         self.open_peers = node.config.open_peers;
+        self.prune = node.config.prune.is_some();
+        self.prune_mib = node.config.prune.map_or(2048, PruneLimit::mib).to_string();
         self.services = node.services;
         self.password = Zeroizing::default();
         self.reveal_password = false;
@@ -749,6 +775,7 @@ mod tests {
                     },
                     started: current.started,
                     bootstrap_count: current.bootstrap_count,
+                    prune: current.prune,
                 }));
                 let output = cairn_wallet_desktop::headless_frame(
                     &ctx,
@@ -822,8 +849,24 @@ mod tests {
         assert!(config.bind.ip().is_loopback());
         assert_eq!(config.network, Network::Regtest);
         assert!(!config.open_peers);
+        assert_eq!(config.prune, None);
         assert!(!app.services.wallet_sync);
         assert!(!app.services.mining);
+    }
+
+    #[test]
+    fn pruning_setup_validates_the_limit_and_restores_the_selected_profile() {
+        let mut app = fixture::example(Screen::Overview, egui::ThemePreference::Dark);
+        app.nodes.0[0].config.prune = Some(PruneLimit::from_mib(512).unwrap());
+        app.prepare_restart(0);
+        assert!(app.prune);
+        assert_eq!(app.prune_mib, "512");
+        app.password = Zeroizing::new("disposable-password".into());
+        assert_eq!(app.launch_config().unwrap().prune.unwrap().mib(), 512);
+        app.prune_mib = "0".into();
+        assert!(app.launch_config().is_err());
+        app.prune = false;
+        assert_eq!(app.launch_config().unwrap().prune, None);
     }
 
     #[test]

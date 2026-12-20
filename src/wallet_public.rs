@@ -260,6 +260,9 @@ impl PublicWallet {
                 .scan_batch(&self.headers, &mut usable, policy, &stop, 8)
             {
                 Ok(()) => self.ready = headers_ready && self.scan.history(&self.headers).is_ok(),
+                Err(error) if error.to_string() == "wallet-history-pruned" => {
+                    self.issue = Some("wallet-history-pruned");
+                }
                 Err(_) if headers_ready => self.issue = Some("wallet-filter-scan-unavailable"),
                 Err(_) => (), // A source can still be catching up to the verified branch.
             }

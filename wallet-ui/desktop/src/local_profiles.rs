@@ -71,6 +71,7 @@ impl LocalProfile {
                 bootstrap: Vec::new(),
                 wallet_ids: BTreeSet::new(),
                 open_peers: false,
+                prune: None,
             },
             &name,
         )
@@ -333,6 +334,7 @@ mod tests {
                 bootstrap: Vec::new(),
                 wallet_ids: BTreeSet::new(),
                 open_peers: false,
+                prune: None,
             },
             b"Disposable identity password",
         );

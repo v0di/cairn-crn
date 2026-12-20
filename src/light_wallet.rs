@@ -146,10 +146,23 @@ impl WalletScan {
                     .keys()
                     .any(|point| filter.matches_spend(&id, point));
             if hit {
+                let mut pruned = false;
                 let block = clients
                     .iter_mut()
-                    .find_map(|client| client.public_block(&id).ok())
-                    .ok_or("wallet-matched-block-unavailable")?;
+                    .find_map(|client| match client.public_block(&id) {
+                        Ok(block) => Some(block),
+                        Err(error) => {
+                            pruned |= error
+                                .downcast_ref::<crate::node::Rejection>()
+                                .is_some_and(|reason| reason.to_string() == "block-pruned");
+                            None
+                        }
+                    })
+                    .ok_or(if pruned {
+                        "wallet-history-pruned"
+                    } else {
+                        "wallet-matched-block-unavailable"
+                    })?;
                 headers.verify_body(&block)?;
                 self.apply(&block)?;
             }

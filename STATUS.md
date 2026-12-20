@@ -1,5 +1,7 @@
 # Cairn release status
 
+The 0.9.7 Node storage update introduces opt-in pruning and a configurable retained block budget. See [storage and recovery](STORAGE.md#optional-pruned-storage).
+
 The 0.9.6 Miner resumes from authenticated local header checkpoints and remembers desktop mining connections. See the [mining persistence record](docs/MINER_PERSISTENCE.md) for recovery, limits, and verification.
 
 The 0.9.5 client update shows wallet scan status and mining chain-check progress in their headers. The desktop unlock dialog uses the standard privacy backdrop without the custom OpenGL pass. See the [client stability record](docs/CLIENT_STATUS_VALIDATION.md).

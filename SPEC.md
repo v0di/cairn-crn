@@ -7,6 +7,7 @@ The [ledger protocol](PROTOCOL.md), [connection protocol](CONNECTION.md), and [t
 | Canonical identity, amount and signatures | `src/crypto.rs`, `src/transaction.rs`, `tests/conformance.rs` |
 | Exact issuance, deterministic difficulty and cumulative work | `src/ledger.rs`, `src/pow.rs`, `tests/chain.rs`, `tests/conformance.rs` |
 | Active UTXOs, undo, activity and full replay | `src/store.rs`, `src/chain_index.rs`, `tests/chain.rs`, `tests/network.rs` |
+| Optional body pruning | Fully validate every block, atomically enforce the retained-body budget, reopen and recover the pruned format, reorg across discarded blocks, and verify wallet and archival fallback on isolated nodes in `tests/network.rs`. |
 | Transport, authorization and peer discovery | `src/transport.rs`, `src/hybrid_tls.rs`, `src/discovery.rs`, `src/node.rs`, `tests/transport.rs`, `tests/kem.rs`, `tests/network.rs` |
 | Encryption and payment authorization | `src/wallet.rs`, `src/wallet_file.rs`, `src/payment.rs`, `src/wallet_client.rs`, `tests/chain.rs`, `tests/network.rs` |
 | Wallet clients | `wallet-ui/desktop`, `wallet-ui/android`, `clients/ios`, `mobile/rust` |

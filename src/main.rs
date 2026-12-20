@@ -44,15 +44,16 @@ const HELP: &str = "Cairn proof-of-work
   identity-create FILE
   identity-id FILE
   invitation ENDPOINT NODE_ID
-  serve DB BIND IDENTITY [--advertise ENDPOINT] [--peer INVITATION] [--allow-peer ID] [--allow-wallet ID]
-       [--open-peers] [--public-wallet] [--public-mining]
+  serve DB BIND IDENTITY [--advertise ENDPOINT] [--peer IP:PORT] [--allow-peer ID] [--allow-wallet ID]
+       [--open-peers] [--public-wallet] [--public-mining] [--prune-mib MIB]
   remote-status INVITATION IDENTITY
   remote-balance INVITATION IDENTITY ADDRESS
   remote-tx-status INVITATION IDENTITY TX_ID
   remote-submit INVITATION IDENTITY TX_FILE
   remote-pay INVITATION IDENTITY WALLET ADDRESS AMOUNT_GRAINS FEE_GRAINS TX_FILE
   remote-mine INVITATION IDENTITY REWARD_ADDRESS
-  genesis";
+  genesis
+  Use the standalone cairn-node CLI to create, check, recover or compact pruned databases.";
 
 fn main() -> std::process::ExitCode {
     match run(&env::args().skip(1).collect::<Vec<_>>()) {

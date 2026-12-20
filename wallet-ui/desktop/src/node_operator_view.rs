@@ -165,6 +165,9 @@ fn blockchain(app: &mut NodeApp, ui: &mut Ui, theme: Theme) {
             let message = match error.as_str() {
                 "unknown-active-height" => "The selected chain does not have that height.",
                 "block-body-unavailable" => "The selected node does not have that block body.",
+                "block-pruned" => {
+                    "This node discarded the block body. Use an archival node to inspect it."
+                }
                 _ => error,
             };
             style::card(ui, theme, 12, |ui| {
@@ -319,6 +322,7 @@ fn overview(app: &mut NodeApp, ui: &mut Ui, theme: Theme) {
         return;
     };
     let directory = node.config.directory.to_string_lossy().into_owned();
+    let prune = node.config.prune;
     let snapshot = Arc::clone(&node.snapshot);
     let phase = node.phase();
     let status = snapshot.status.as_deref();
@@ -362,6 +366,32 @@ fn overview(app: &mut NodeApp, ui: &mut Ui, theme: Theme) {
             "Chain database",
             &snapshot.bytes.map_or_else(|| "—".into(), bytes),
         );
+        row(
+            ui,
+            theme,
+            "Storage mode",
+            if prune.is_some() { "Pruned" } else { "Archive" },
+        );
+        if let Some(storage) = status.and_then(|status| status.pruned_storage) {
+            row(
+                ui,
+                theme,
+                "Retained block data",
+                &format!(
+                    "{} / {} MiB · {} discarded",
+                    bytes(storage.retained_bytes),
+                    storage.limit.mib(),
+                    storage.discarded_blocks
+                ),
+            );
+        } else if let Some(limit) = prune {
+            row(
+                ui,
+                theme,
+                "Retained block limit",
+                &format!("{} MiB", limit.mib()),
+            );
+        }
         if phase != Phase::Stopped {
             row(
                 ui,
@@ -644,6 +674,19 @@ fn profile_card(app: &mut NodeApp, ui: &mut Ui, theme: Theme) {
             ui.label("Network");
             operator_shell::network(ui, &mut app.network);
         });
+        style::toggle(ui, theme, &mut app.prune, "Pruned storage");
+        ui.add(
+            egui::Label::new(
+                RichText::new("Existing profiles keep their storage mode.").color(theme.quiet),
+            )
+            .wrap(),
+        );
+        if app.prune {
+            operator_shell::field(ui, "Retained block limit (MiB)", &mut app.prune_mib, "2048");
+            ui.add(egui::Label::new(RichText::new(
+                "Use a new folder or an existing pruned profile. Indexes use additional disk space.",
+            ).color(theme.quiet)).wrap());
+        }
         operator_shell::field(
             ui,
             "Profile folder",

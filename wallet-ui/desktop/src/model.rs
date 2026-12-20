@@ -776,6 +776,7 @@ mod tests {
                     bootstrap: Vec::new(),
                     wallet_ids: Default::default(),
                     open_peers: false,
+                    prune: None,
                 },
                 name: "Original client node".into(),
                 existing: false,

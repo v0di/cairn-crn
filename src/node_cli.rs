@@ -13,7 +13,7 @@ use std::{
 use crate::{
     Digest, Network, RunResult as Result,
     node::{self, Admission, Node, Peer, PublicServices},
-    store::Store,
+    store::{PruneLimit, Store},
     transport::Identity,
 };
 
@@ -60,12 +60,21 @@ pub fn serve(
     let mut advertise = None;
     let mut replace_peer = None;
     let mut services = PublicServices::default();
+    let mut prune = None;
     let mut options = options.iter().copied();
     while let Some(option) = options.next() {
         match option {
             "--open-peers" => admission.open_peers = true,
             "--public-wallet" => services.wallet_sync = true,
             "--public-mining" => services.mining = true,
+            "--prune-mib" if prune.is_none() => {
+                prune = Some(PruneLimit::from_mib(
+                    options
+                        .next()
+                        .ok_or("prune limit in MiB required")?
+                        .parse()?,
+                )?);
+            }
             "--advertise" if advertise.is_none() => {
                 advertise = Some(
                     options
@@ -102,6 +111,13 @@ pub fn serve(
     if outgoing.len() > 16 || admission.peers.len() > 256 || admission.wallets.len() > 256 {
         return Err("configured node limits exceeded".into());
     }
+    if let Some(endpoint) = replace_peer
+        && !outgoing
+            .iter()
+            .any(|peer| peer.endpoint == endpoint && peer.id == [0; 64])
+    {
+        return Err("use --peer IP:PORT with --replace-peer-trust IP:PORT".into());
+    }
     let identity = Arc::new(identity(network, identity_path)?);
     let listener = TcpListener::bind(bind.parse::<SocketAddr>()?)?;
     let local = listener.local_addr()?;
@@ -115,18 +131,20 @@ pub fn serve(
     if outgoing.iter().any(|peer| peer.id == identity.id()) {
         return Err("a node cannot follow its own identity".into());
     }
-    let node = Arc::new(Node::new(Store::open(
-        network,
-        Path::new(db),
-        crate::now(),
-    )?)?);
+    let mut store = Store::open(network, Path::new(db), crate::now())?;
+    if let Some(limit) = prune {
+        store.set_prune_limit(limit)?;
+    }
+    if let Some(storage) = store.pruned_storage() {
+        println!(
+            "storage=pruned limit_mib={} retained_bytes={} discarded_blocks={}",
+            storage.limit.mib(),
+            storage.retained_bytes,
+            storage.discarded_blocks
+        );
+    }
+    let node = Arc::new(Node::new(store)?);
     if let Some(endpoint) = replace_peer {
-        if !outgoing
-            .iter()
-            .any(|peer| peer.endpoint == endpoint && peer.id == [0; 64])
-        {
-            return Err("use --peer IP:PORT with --replace-peer-trust IP:PORT".into());
-        }
         node.replace_peer_trust(endpoint, &identity)?;
     }
     let stop = cancellation()?;

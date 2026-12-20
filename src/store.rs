@@ -6,8 +6,8 @@ use std::{
 };
 
 use redb::{
-    Database, Durability, ReadableDatabase, ReadableTable, ReadableTableMetadata, TableDefinition,
-    backends::FileBackend,
+    CompactionMode, Database, Durability, ReadableDatabase, ReadableTable, ReadableTableMetadata,
+    TableDefinition, backends::FileBackend,
 };
 
 use crate::{
@@ -20,6 +20,7 @@ use crate::{
 };
 
 const FORMAT: &[u8] = b"CRNDB002";
+const PRUNED_FORMAT: &[u8] = b"CRNDB003";
 const META: TableDefinition<u8, &[u8]> = TableDefinition::new("cairn_identity");
 const BLOCKS: TableDefinition<u64, &[u8]> = TableDefinition::new("cairn_blocks");
 const BLOCK_IDS: TableDefinition<Digest, u64> = TableDefinition::new("cairn_block_ids");
@@ -27,17 +28,72 @@ const FILTERS: TableDefinition<Digest, &[u8]> = TableDefinition::new("cairn_bloc
 const PEERS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("cairn_signed_peers");
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
+pub const MIB: u64 = 1_048_576;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PruneLimit(u64);
+
+impl PruneLimit {
+    pub fn from_mib(mib: u64) -> Result<Self> {
+        if mib == 0 {
+            return Err("The retained block limit must be at least 1 MiB.".into());
+        }
+        Ok(Self(
+            mib.checked_mul(MIB)
+                .ok_or("retained block limit overflow")?,
+        ))
+    }
+
+    pub fn mib(self) -> u64 {
+        self.0 / MIB
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PrunedStorage {
+    pub limit: PruneLimit,
+    pub discarded_blocks: u64,
+    pub retained_bytes: u64,
+}
+
+impl PrunedStorage {
+    fn encode(self) -> [u8; 24] {
+        let mut bytes = [0; 24];
+        bytes[..8].copy_from_slice(&self.limit.0.to_be_bytes());
+        bytes[8..16].copy_from_slice(&self.discarded_blocks.to_be_bytes());
+        bytes[16..].copy_from_slice(&self.retained_bytes.to_be_bytes());
+        bytes
+    }
+
+    fn decode(bytes: &[u8]) -> Result<Self> {
+        let mut read = crate::Reader(bytes);
+        let ceiling = u64::from_be_bytes(read.fixed()?);
+        let discarded_blocks = u64::from_be_bytes(read.fixed()?);
+        let retained_bytes = u64::from_be_bytes(read.fixed()?);
+        read.end()?;
+        if ceiling % MIB != 0 || ceiling < MIB || retained_bytes > ceiling {
+            return Err("archive-prune-state".into());
+        }
+        Ok(Self {
+            limit: PruneLimit(ceiling),
+            discarded_blocks,
+            retained_bytes,
+        })
+    }
+}
+
 pub struct Store {
     db: Arc<Database>,
     path: PathBuf,
     chain: Chain,
     next_sequence: u64,
+    pruned: Option<PrunedStorage>,
     failed: bool,
 }
 
-fn identity(network: Network) -> Vec<u8> {
+fn identity(network: Network, pruned: bool) -> Vec<u8> {
     [
-        FORMAT,
+        if pruned { PRUNED_FORMAT } else { FORMAT },
         &network.id().to_be_bytes(),
         &Block::genesis(network).header.id(),
     ]
@@ -51,16 +107,20 @@ fn committed_state(next_sequence: u64, tip: Digest) -> [u8; 72] {
     state
 }
 
-fn check_identity(read: &redb::ReadTransaction, network: Network) -> Result<()> {
+fn check_identity(read: &redb::ReadTransaction, network: Network) -> Result<bool> {
     let meta = read.open_table(META)?;
-    if meta.get(1)?.as_ref().map(|value| value.value()) != Some(identity(network).as_slice()) {
-        return Err(io::Error::new(
+    let stored = meta.get(1)?.ok_or("archive-identity")?;
+    if stored.value() == identity(network, false) {
+        Ok(false)
+    } else if stored.value() == identity(network, true) {
+        Ok(true)
+    } else {
+        Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "incompatible Cairn storage identity",
         )
-        .into());
+        .into())
     }
-    Ok(())
 }
 
 impl Store {
@@ -76,11 +136,23 @@ impl Store {
         let stored = meta.get(1)?.ok_or("archive-identity")?;
         [Network::Mainnet, Network::Testnet, Network::Regtest]
             .into_iter()
-            .find(|network| stored.value() == identity(*network))
+            .find(|network| {
+                [false, true]
+                    .into_iter()
+                    .any(|pruned| stored.value() == identity(*network, pruned))
+            })
             .ok_or_else(|| "archive-identity".into())
     }
 
     pub fn create(network: Network, path: &Path) -> Result<Self> {
+        Self::create_with_limit(network, path, None)
+    }
+
+    pub fn create_with_limit(
+        network: Network,
+        path: &Path,
+        limit: Option<PruneLimit>,
+    ) -> Result<Self> {
         let parent = path
             .parent()
             .filter(|path| !path.as_os_str().is_empty())
@@ -90,14 +162,19 @@ impl Store {
             .read(true)
             .write(true)
             .open(&staged.0)?;
-        drop(Self::initialise(network, &staged.0, file)?);
+        drop(Self::initialise(network, &staged.0, file, limit)?);
         fs::hard_link(&staged.0, path)?;
         drop(staged);
         sync_directory(parent)?;
         Self::open_archive(network, path)
     }
 
-    fn initialise(network: Network, path: &Path, file: fs::File) -> Result<Self> {
+    fn initialise(
+        network: Network,
+        path: &Path,
+        file: fs::File,
+        limit: Option<PruneLimit>,
+    ) -> Result<Self> {
         let db = Arc::new(
             Database::builder()
                 .set_cache_size(8 * 1024 * 1024)
@@ -106,10 +183,18 @@ impl Store {
         let mut write = db.begin_write()?;
         write.set_durability(Durability::Immediate)?;
         let chain = Chain::initialise(network, Arc::clone(&db), &write)?;
+        let pruned = limit.map(|limit| PrunedStorage {
+            limit,
+            discarded_blocks: 0,
+            retained_bytes: 0,
+        });
         {
             let mut meta = write.open_table(META)?;
-            meta.insert(1, identity(network).as_slice())?;
+            meta.insert(1, identity(network, pruned.is_some()).as_slice())?;
             meta.insert(2, committed_state(0, chain.tip().id()).as_slice())?;
+            if let Some(pruned) = pruned {
+                meta.insert(3, pruned.encode().as_slice())?;
+            }
         }
         write.open_table(BLOCKS)?;
         write.open_table(BLOCK_IDS)?;
@@ -119,6 +204,7 @@ impl Store {
             path: path.to_path_buf(),
             chain,
             next_sequence: 0,
+            pruned,
             failed: false,
         })
     }
@@ -147,6 +233,25 @@ impl Store {
         destination: &Path,
         clock: u64,
     ) -> Result<Digest> {
+        Self::recover_inner(network, source, destination, clock, false)
+    }
+
+    pub fn recover_pruned(
+        network: Network,
+        source: &Path,
+        destination: &Path,
+        clock: u64,
+    ) -> Result<Digest> {
+        Self::recover_inner(network, source, destination, clock, true)
+    }
+
+    fn recover_inner(
+        network: Network,
+        source: &Path,
+        destination: &Path,
+        clock: u64,
+        pruned: bool,
+    ) -> Result<Digest> {
         match fs::symlink_metadata(destination) {
             Ok(_) => {
                 return Err(io::Error::new(
@@ -160,7 +265,14 @@ impl Store {
         }
         // Read-only preflight refuses a database held by a live exclusive writer.
         match Database::builder().open_read_only(source) {
-            Ok(db) => check_identity(&db.begin_read()?, network)?,
+            Ok(db) => {
+                if check_identity(&db.begin_read()?, network)? != pruned {
+                    return Err(
+                        "Choose recover-db for an archive or recover-pruned-db for pruned storage."
+                            .into(),
+                    );
+                }
+            }
             Err(redb::DatabaseError::RepairAborted) => (),
             Err(error) => return Err(error.into()),
         }
@@ -179,7 +291,16 @@ impl Store {
             Ok(())
         })?;
         let verified = Self::open_archive(network, &staged.0)?;
-        verified.verify(clock)?;
+        if verified.pruned.is_some() != pruned {
+            return Err(
+                "Choose recover-db for an archive or recover-pruned-db for pruned storage.".into(),
+            );
+        }
+        if pruned {
+            verified.verify_retained(clock)?;
+        } else {
+            verified.verify(clock)?;
+        }
         let tip = verified.tip_id();
         drop(verified);
         fs::OpenOptions::new()
@@ -202,27 +323,36 @@ impl Store {
                 .open(path)?,
         );
         let read = db.begin_read()?;
-        check_identity(&read, network)?;
-        let (next_sequence, tip) = {
+        let is_pruned = check_identity(&read, network)?;
+        let (next_sequence, tip, pruned) = {
             let meta = read.open_table(META)?;
             let committed = meta.get(2)?.ok_or("archive-committed-state")?;
             let mut fields = crate::Reader(committed.value());
             let count = u64::from_be_bytes(fields.fixed()?);
             let tip = fields.fixed()?;
             fields.end()?;
+            let pruned = meta
+                .get(3)?
+                .map(|entry| PrunedStorage::decode(entry.value()))
+                .transpose()?;
+            if is_pruned != pruned.is_some() {
+                return Err("archive-prune-mode-mismatch".into());
+            }
+            let first = pruned.map_or(0, |state| state.discarded_blocks);
+            let retained = count.checked_sub(first).ok_or("archive-prune-sequence")?;
             let blocks = read.open_table(BLOCKS)?;
-            if blocks.len()? != count
+            if blocks.len()? != retained
                 || read.open_table(BLOCK_IDS)?.len()? != count
-                || blocks
-                    .last()?
-                    .map(|(index, _)| index.value().checked_add(1))
-                    != count.checked_sub(1).map(|_| Some(count))
+                || blocks.first()?.map(|(index, _)| index.value())
+                    != (retained != 0).then_some(first)
+                || blocks.last()?.map(|(index, _)| index.value()) != count.checked_sub(1)
+                || pruned.is_some_and(|state| (state.retained_bytes == 0) != (retained == 0))
             {
                 return Err(
                     io::Error::other("Cairn archive does not match its committed state").into(),
                 );
             }
-            (count, tip)
+            (count, tip, pruned)
         };
         drop(read);
         let chain = Chain::open(network, Arc::clone(&db), tip)?;
@@ -231,12 +361,16 @@ impl Store {
             path: path.to_path_buf(),
             chain,
             next_sequence,
+            pruned,
             failed: false,
         })
     }
 
     /// Re-execute all accepted blocks in arrival order against independently rebuilt indexes.
     pub fn verify(&self, clock: u64) -> Result<()> {
+        if self.pruned.is_some_and(|state| state.discarded_blocks != 0) {
+            return Err("Complete replay requires an archival peer. Use check-retained for a local pruned database.".into());
+        }
         let parent = self
             .path
             .parent()
@@ -247,7 +381,7 @@ impl Store {
             .read(true)
             .write(true)
             .open(&temporary.0)?;
-        let mut rebuilt = Self::initialise(self.chain.network(), &temporary.0, file)?;
+        let mut rebuilt = Self::initialise(self.chain.network(), &temporary.0, file, None)?;
         let original = self.db.begin_read()?;
         for record in original.open_table(BLOCKS)?.iter()? {
             let (key, value) = record?;
@@ -309,6 +443,103 @@ impl Store {
         &self.chain
     }
 
+    pub fn pruned_storage(&self) -> Option<PrunedStorage> {
+        self.pruned
+    }
+
+    pub fn set_prune_limit(&mut self, limit: PruneLimit) -> Result<()> {
+        let mut state = self.pruned.ok_or(
+            "This database is archival. Create a separate pruned database and synchronize it from genesis.",
+        )?;
+        if self.failed {
+            return Err("Cairn store must reopen after a write failure".into());
+        }
+        if limit == state.limit {
+            return Ok(());
+        }
+        state.limit = limit;
+        let result = (|| -> Result<()> {
+            let mut write = self.db.begin_write()?;
+            write.set_durability(Durability::Immediate)?;
+            prune_blocks(&mut write.open_table(BLOCKS)?, &mut state)?;
+            write
+                .open_table(META)?
+                .insert(3, state.encode().as_slice())?;
+            write.commit()?;
+            Ok(())
+        })();
+        if result.is_ok() {
+            self.pruned = Some(state);
+        } else {
+            self.failed = true;
+        }
+        result
+    }
+
+    /// Validate retained data. This cannot re-execute transactions in discarded blocks.
+    pub fn verify_retained(&self, clock: u64) -> Result<()> {
+        let Some(state) = self.pruned else {
+            return self.verify(clock);
+        };
+        if state.discarded_blocks == 0 {
+            self.verify(clock)?;
+        }
+        let read = self.db.begin_read()?;
+        let view = crate::chain_index::View::open(&read)?;
+        let index = read.open_table(BLOCK_IDS)?;
+        let blocks = read.open_table(BLOCKS)?;
+        if read.open_table(HEADERS)?.len()?
+            != self
+                .next_sequence
+                .checked_add(1)
+                .ok_or("archive-sequence")?
+            || read.open_table(UNDO)?.len()? != self.next_sequence
+        {
+            return Err("archive-prune-index-count".into());
+        }
+        let mut verifier = Verifier::new()?;
+        let mut bytes = 0u64;
+        for (offset, row) in blocks.iter()?.enumerate() {
+            let (sequence, raw) = row?;
+            let block = Block::decode(raw.value())?;
+            let id = block.header.id();
+            block.verify_commitment()?;
+            if sequence.value() != state.discarded_blocks + offset as u64
+                || index.get(id)?.map(|entry| entry.value()) != Some(sequence.value())
+                || view
+                    .header(&id)?
+                    .is_none_or(|(stored, _)| stored != block.header)
+                || block.header.network != self.chain.network()
+            {
+                return Err("archive-prune-block-index".into());
+            }
+            view.undo(&id)?;
+            verifier.verify(&block.header)?;
+            if self.block_filter(&id)? != Some(Filter::for_block(&block)?.encode()) {
+                return Err("archive-prune-filter-mismatch".into());
+            }
+            bytes = bytes
+                .checked_add(raw.value().len() as u64)
+                .ok_or("archive-prune-size")?;
+        }
+        if bytes != state.retained_bytes {
+            return Err("archive-prune-size".into());
+        }
+        Ok(())
+    }
+
+    pub fn compact_pruned(network: Network, path: &Path, clock: u64) -> Result<bool> {
+        let Self {
+            db, chain, pruned, ..
+        } = Self::open(network, path, clock)?;
+        if pruned.is_none() {
+            return Err("compact-pruned-db requires a pruned database".into());
+        }
+        drop(chain);
+        let mut db = Arc::try_unwrap(db).map_err(|_| "database has open users")?;
+        Ok(db.compact(CompactionMode::Balanced)?)
+    }
+
     pub fn accept(&mut self, block: Block, clock: u64) -> Result<bool> {
         self.accept_inner(block, clock, None)
     }
@@ -348,20 +579,41 @@ impl Store {
             .checked_add(1)
             .ok_or_else(|| io::Error::other("block sequence exhausted"))?;
         let state = committed_state(next, prepared.next_tip(self.tip_id()));
-        if let Err(error) = self.append(id, &raw, &filter, &state, &prepared) {
-            self.failed = true;
-            return Err(error);
-        }
+        self.pruned = match self.append(id, &raw, &filter, &state, &prepared) {
+            Ok(pruned) => pruned,
+            Err(error) => {
+                self.failed = true;
+                return Err(error);
+            }
+        };
         self.next_sequence = next;
         Ok(self.chain.update_tip(prepared))
     }
 
     pub fn block_bytes(&self, id: &Digest) -> Result<Option<Vec<u8>>> {
+        self.read_body(id, false)
+    }
+
+    pub(crate) fn required_block(&self, id: &Digest) -> Result<Vec<u8>> {
+        self.read_body(id, true)?
+            .ok_or_else(|| "block-unavailable".into())
+    }
+
+    fn read_body(&self, id: &Digest, require_body: bool) -> Result<Option<Vec<u8>>> {
         let read = self.db.begin_read()?;
         let index = read.open_table(BLOCK_IDS)?;
         let Some(sequence) = index.get(id)? else {
             return Ok(None);
         };
+        if self
+            .pruned
+            .is_some_and(|state| sequence.value() < state.discarded_blocks)
+        {
+            if require_body {
+                return Err("block-pruned".into());
+            }
+            return Ok(None);
+        }
         let table = read.open_table(BLOCKS)?;
         let entry = table
             .get(sequence.value())?
@@ -432,9 +684,10 @@ impl Store {
         filter: &[u8],
         state: &[u8; 72],
         prepared: &crate::ledger::PreparedBlock,
-    ) -> Result<()> {
+    ) -> Result<Option<PrunedStorage>> {
         let mut write = self.db.begin_write()?;
         write.set_durability(Durability::Immediate)?;
+        let mut pruned = self.pruned;
         {
             let mut blocks = write.open_table(BLOCKS)?;
             if blocks.insert(self.next_sequence, raw)?.is_some() {
@@ -443,6 +696,13 @@ impl Store {
                     "Cairn duplicate block sequence",
                 )
                 .into());
+            }
+            if let Some(state) = &mut pruned {
+                state.retained_bytes = state
+                    .retained_bytes
+                    .checked_add(raw.len() as u64)
+                    .ok_or("archive-prune-size")?;
+                prune_blocks(&mut blocks, state)?;
             }
         }
         if write
@@ -462,12 +722,36 @@ impl Store {
         {
             return Err("archive-duplicate-filter".into());
         }
-        write.open_table(META)?.insert(2, state.as_slice())?;
+        {
+            let mut meta = write.open_table(META)?;
+            meta.insert(2, state.as_slice())?;
+            if let Some(pruned) = pruned {
+                meta.insert(3, pruned.encode().as_slice())?;
+            }
+        }
         write.commit()?;
-        Ok(())
+        Ok(pruned)
     }
 
     pub fn tip_id(&self) -> Digest {
         self.chain.tip().id()
     }
+}
+
+fn prune_blocks(blocks: &mut redb::Table<'_, u64, &[u8]>, state: &mut PrunedStorage) -> Result<()> {
+    while state.retained_bytes > state.limit.0 {
+        let (sequence, raw) = blocks.pop_first()?.ok_or("archive-prune-sequence")?;
+        if sequence.value() != state.discarded_blocks {
+            return Err("archive-prune-sequence".into());
+        }
+        state.retained_bytes = state
+            .retained_bytes
+            .checked_sub(raw.value().len() as u64)
+            .ok_or("archive-prune-size")?;
+        state.discarded_blocks = state
+            .discarded_blocks
+            .checked_add(1)
+            .ok_or("archive-prune-sequence")?;
+    }
+    Ok(())
 }

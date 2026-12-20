@@ -840,6 +840,7 @@ impl Wallet {
                         Some("connected") if wallet_syncing(&self.node, self.locked()) => (
                             match self.node["walletSync"]["problem"].as_str() {
                                 Some("wallet-filter-quorum-unavailable") => "Waiting for nodes",
+                                Some("wallet-history-pruned") => "Archival node needed",
                                 Some(_) => "Scan paused",
                                 None => "Wallet syncing",
                             },
@@ -1166,6 +1167,9 @@ impl Wallet {
                 let label = match sync.get("problem").and_then(Value::as_str) {
                     Some("wallet-filter-quorum-unavailable") => {
                         "Waiting for a second wallet-sync node"
+                    }
+                    Some("wallet-history-pruned") => {
+                        "A historical block was pruned. Add an archival wallet-sync node to continue."
                     }
                     Some(_) => "Wallet scan interrupted. Retrying.",
                     None => "Verifying headers and scanning filters",

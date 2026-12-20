@@ -111,6 +111,7 @@ impl NodeOptions {
                 })
                 .collect::<Result<_, _>>()?,
             open_peers: self.open_peers,
+            prune: None,
         };
         Ok(Launch {
             config,

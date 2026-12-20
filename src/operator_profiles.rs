@@ -8,7 +8,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use super::Launch;
-use crate::{Network, RunResult, address_connection, node, wallet_file};
+use crate::{Network, RunResult, address_connection, node, store::PruneLimit, wallet_file};
 
 const MAX_BYTES: u64 = 1024 * 1024;
 const MAX_PROFILES: usize = 128;
@@ -30,6 +30,8 @@ struct Record {
     open_peers: bool,
     wallet_sync: bool,
     mining: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    prune_mib: Option<u64>,
 }
 
 impl Record {
@@ -51,6 +53,7 @@ impl Record {
                 advertise: self.advertise,
                 bootstrap,
                 open_peers: self.open_peers,
+                prune: self.prune_mib.map(PruneLimit::from_mib).transpose()?,
                 wallet_ids: Default::default(),
             },
             services: node::PublicServices {
@@ -83,6 +86,7 @@ impl From<LocalProfile> for Record {
             open_peers: launch.open_peers,
             wallet_sync: profile.services.wallet_sync,
             mining: profile.services.mining,
+            prune_mib: launch.prune.map(PruneLimit::mib),
         }
     }
 }
@@ -194,6 +198,7 @@ mod tests {
                     }],
                     wallet_ids: Default::default(),
                     open_peers: true,
+                    prune: None,
                 },
                 services: node::PublicServices {
                     wallet_sync: true,
@@ -217,6 +222,7 @@ mod tests {
             fs::create_dir(folder.join("two"))?;
             let mut update = profile("two");
             update.services.mining = true;
+            update.launch.prune = Some(PruneLimit::from_mib(256)?);
             catalog.remember(update)?;
             let profiles = catalog.load()?;
             assert_eq!(profiles.len(), 2);
@@ -226,6 +232,14 @@ mod tests {
                     .filter(|profile| profile.services.mining)
                     .count(),
                 1
+            );
+            assert_eq!(
+                profiles
+                    .iter()
+                    .find(|profile| profile.services.mining)
+                    .and_then(|profile| profile.launch.prune)
+                    .map(PruneLimit::mib),
+                Some(256)
             );
             fs::write(&path, b"[")?;
             assert!(catalog.load().is_err());

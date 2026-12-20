@@ -115,6 +115,7 @@ pub(super) fn example(screen: Screen, appearance: egui::ThemePreference) -> Node
                 peer,
                 started: Instant::now() - Duration::from_secs(384),
                 bootstrap_count: 2,
+                prune: None,
             })),
             status: Some(Arc::new(LocalStatus {
                 status: Status {
@@ -127,6 +128,7 @@ pub(super) fn example(screen: Screen, appearance: egui::ThemePreference) -> Node
                 peer_sessions: 3,
                 last_peer_check: None,
                 peer_issue: None,
+                pruned_storage: None,
             })),
             bytes: Some(18_874_368),
             traffic: cairn::traffic::Report {
@@ -152,6 +154,7 @@ pub(super) fn example(screen: Screen, appearance: egui::ThemePreference) -> Node
             bootstrap: Vec::new(),
             wallet_ids: Default::default(),
             open_peers: true,
+            prune: None,
         };
         app.nodes.0.push(NodeSession {
             config: config.clone(),

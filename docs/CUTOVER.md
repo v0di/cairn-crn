@@ -5,7 +5,7 @@ Cairn uses a separate chain identity, genesis, spending scheme, network transpor
 | Item | Scope |
 |---|---|
 | Supply and timing | Exact authorized cap is 37 million CRN. Mainnet and Testnet target five minutes. |
-| Chain archive | Store version 2 is archival. Pruned operation needs an explicit design and equivalent validation. |
+| Chain archive | Version 2 remains archival. Version 3 provides opt-in block pruning with the same block validation and undo rules. See [storage](../STORAGE.md). |
 | Mining | The built-in miner runs the specified memory-hard proof on CPU. The earlier GPU worker computed a different proof. |
 | Wallet files | The current encrypted envelope is compatible with the earlier isolated implementation of this protocol. Legacy spending keys do not transfer across formats or chains. |
 | Remote wallets | Both ends authenticate pinned identities. The node operator must authorize the wallet client's separate connection identity. |

@@ -6,6 +6,7 @@ The [local audit follow-up](docs/LOCAL_AUDIT_FOLLOWUP.md) records the latest evi
 |---|---|
 | Canonical protocol, genesis and exact issuance | `cargo test --locked --release --test conformance --test kem` |
 | Persistent chain state and rollback | `cargo test --locked --release --test chain`; run `tools/test-linux-vm.ps1` with `-TestDiskFull -TestStorageFaults` against a staged package |
+| Pruned storage | `cargo test --locked --release --test network pruned_node_`. Verify full initial sync, the on-disk budget, stop and restart, a deep reorg, repaired copy, compaction, wallet failure on an old match, and wallet and node fallback to archival history. |
 | Peer sync, trust and transaction relay | `cargo test --locked --release --test transport --test network`; use `tools/repeat-network.ps1` to record repeated disposable loopback workloads |
 | Native clients | Run each active Cargo package's tests and strict lint. Build and launch exact Windows, Android and iOS artifacts on qualified platforms |
 | Source and artifact delivery | Audit locked dependencies, check binary privacy and hashes, smoke-test packaged binaries and compare clean builds |

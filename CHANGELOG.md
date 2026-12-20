@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.9.7
+
+- Configure opt-in pruned storage for new Node profiles in the desktop app or CLI. Adjust the retained block budget when restarting an existing pruned node.
+- Keep full validation and reorganization data while discarding old block bodies. Inspect retained storage, recover a copy, and compact a stopped pruned database through the CLI.
+- Explain when a wallet scan needs an archival peer, and use a verified archival source for historical bodies when available.
+
 ## 0.9.6
 
 - Resume desktop and command-line mining from the latest locally saved verified headers. Recheck the connected node's active chain before requesting a template.

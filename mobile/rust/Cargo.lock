@@ -167,7 +167,7 @@ checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
 
 [[package]]
 name = "cairn"
-version = "0.9.6"
+version = "0.9.7"
 dependencies = [
  "aes-gcm-siv",
  "argon2",
@@ -194,7 +194,7 @@ dependencies = [
 
 [[package]]
 name = "cairn-mobile"
-version = "0.9.6"
+version = "0.9.7"
 dependencies = [
  "cairn",
  "getrandom",
