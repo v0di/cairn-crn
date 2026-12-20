@@ -82,9 +82,8 @@ const WALLET_CHANGE: u8 = 22;
 const WALLET_PENDING: u8 = 23;
 const COMPACT_FILTER_BATCH: u8 = 24;
 pub(crate) const FILTER_PAGE: usize = 8;
-const _: () = assert!(
-    1 + FILTER_PAGE * (4 + crate::compact_filter::MAX_BYTES) <= crate::transport::MAX_FRAME
-);
+const _: () =
+    assert!(FILTER_PAGE * (4 + crate::compact_filter::MAX_BYTES) < crate::transport::MAX_FRAME);
 const WALLET_WAIT: Duration = Duration::from_millis(500);
 const HEADER_PAGE: u8 = 64;
 const RECENT_FILTERS: usize = 64;
