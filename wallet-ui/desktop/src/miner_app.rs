@@ -606,7 +606,7 @@ fn main() -> eframe::Result<()> {
     if let Some(result) = fixture::run() {
         return result;
     }
-    let mut options = operator_shell::options();
+    let mut options = operator_shell::options(include_bytes!("../assets/cairn-miner.png"));
     options.viewport = options
         .viewport
         .with_inner_size([980.0, 690.0])

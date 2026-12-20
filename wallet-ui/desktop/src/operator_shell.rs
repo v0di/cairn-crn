@@ -2,8 +2,8 @@ use cairn::Network;
 use cairn::traffic::{Reading, Report};
 use eframe::egui::{self, Color32, RichText, Ui};
 
-pub fn options() -> eframe::NativeOptions {
-    let icon = image::load_from_memory(include_bytes!("../assets/cairn-app.png"))
+pub fn options(app_icon: &[u8]) -> eframe::NativeOptions {
+    let icon = image::load_from_memory(app_icon)
         .ok()
         .map(|image| image.into_rgba8())
         .map(|image| egui::IconData {

@@ -102,6 +102,7 @@ internal static class CairnSetupUpdate
         string result = "/S /NOUPDATE /COMPONENTS=" + mask;
         if (!ReadFlag("CAIRN_SETUP_MENU")) result += " /NOSTARTMENU";
         if (ReadFlag("CAIRN_SETUP_DESKTOP")) result += " /DESKTOPSHORTCUT";
+        else result += " /NODESKTOPSHORTCUT";
         if (!ReadFlag("CAIRN_SETUP_INTEGRATION")) result += " /NOINTEGRATION";
         string destination = Environment.GetEnvironmentVariable("CAIRN_SETUP_DESTINATION");
         if (!String.IsNullOrEmpty(destination))

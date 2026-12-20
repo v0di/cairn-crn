@@ -48,10 +48,24 @@ pwsh ./tools/package-windows-installer.ps1 -MakeNsis $MakeNsis -BinDirectory $Wi
 ```
 
 Setup offers separate Wallet, Node, Miner, and command-line tool choices. Start menu
-and desktop shortcuts are independent options for the chosen desktop apps. Setup
-installs into a per-user, versioned program folder by default. An explicitly chosen
-new folder is passed to the newer installer during an update. Previously installed
-app versions and wallet or node data stay in their own locations.
+and desktop shortcuts are independent options for the chosen desktop apps. Fresh
+installations default to the current user's `Programs\Cairn\Current` folder under
+`%LOCALAPPDATA%`. Setup looks for an existing registered Cairn installation and
+updates it in its original folder, with its existing component and shortcut
+choices selected. Close running Cairn apps before updating. Reopening the same
+Setup supports repairing that version or changing its installed components.
+
+If older Setup runs left several registered copies, Setup selects the newest
+verified installation. If versions match, it selects the first path in
+case-insensitive alphabetical order. Use `/D=` to target a different registered
+copy explicitly. Setup refuses downgrades and occupied folders it cannot identify.
+An older portable or unregistered copy has no version registration for a safe
+upgrade. Install it to a new folder or use Windows Setup for future updates.
+
+An update changes Setup-managed application files and keeps its Windows
+registration and shortcut locations. Wallets, node databases, settings and
+unrelated files are outside the replacement set. If an upgrade is interrupted,
+rerun Setup for that installation to recover the file transaction.
 
 Interactive Setup checks the latest stable GitHub release by default. If a newer
 version has the expected Windows attachment, Setup checks its size and GitHub’s
@@ -66,8 +80,21 @@ HTTPS certificate validation and release asset digest. The installer is unsigned
 Silent setup skips the network check. For controlled tests, use `/NOINTEGRATION`
 to skip shortcuts and Windows registration. `/COMPONENTS=` takes a mask with
 Wallet 1, Node 2, Miner 4 and CLI 8. Run `tools/test-windows-installer.ps1` with
-the exact installer and a disposable new directory to verify selective installation
-and removal. [NSIS command-line options](https://nsis.sourceforge.io/Which_command_line_parameters_can_be_used_to_configure_installers)
+the exact installer and a disposable directory to verify installation, repair,
+locked-file refusal, interrupted-update recovery and removal. For registered
+upgrade checks, build with `-InstallerFixture` and use
+`tools/test-windows-installer-legacy.ps1` with an older released installer and its
+`installer.json`. The fixture build uses separate registration and shortcuts
+and is for tests only. [NSIS command-line options](https://nsis.sourceforge.io/Which_command_line_parameters_can_be_used_to_configure_installers)
+
+New desktop Node setups enable authenticated peers, public wallet synchronization,
+and public mining. The default listener is loopback, so remote devices require
+an operator-selected listen address and a reachable network route. Starting
+a saved profile from its card restores that profile's service choices.
+
+To regenerate the platform icons from the Cairn mountain and bundled Phosphor
+Fill font, run `powershell.exe -File tools/build-app-icons.ps1 -Windres <path-to-windres>`
+on Windows. The app badges are Wallet, Network and CPU.
 
 ## Android
 

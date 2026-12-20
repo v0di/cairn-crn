@@ -46,7 +46,7 @@ fn capture(args: &[OsString]) -> eframe::Result<()> {
     if output.exists() || output.extension().is_none_or(|ext| ext != "png") {
         return Err(usage());
     }
-    let mut options = operator_shell::options();
+    let mut options = operator_shell::options(include_bytes!("../assets/cairn-miner.png"));
     options.viewport = options
         .viewport
         .with_inner_size(size)

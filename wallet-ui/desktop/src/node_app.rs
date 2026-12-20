@@ -87,8 +87,11 @@ impl Default for NodeApp {
             known_bootstrap: Vec::new(),
             password: Zeroizing::new(String::new()),
             reveal_password: false,
-            services: PublicServices::default(),
-            open_peers: false,
+            services: PublicServices {
+                wallet_sync: true,
+                mining: true,
+            },
+            open_peers: true,
             prune: false,
             prune_mib: "2048".into(),
             catalog: None,
@@ -562,7 +565,7 @@ impl eframe::App for NodeApp {
 }
 
 fn options() -> eframe::NativeOptions {
-    let mut options = operator_shell::options();
+    let mut options = operator_shell::options(include_bytes!("../assets/cairn-node.png"));
     options.viewport = options
         .viewport
         .with_inner_size([980.0, 690.0])
@@ -839,7 +842,7 @@ mod tests {
     }
 
     #[test]
-    fn setup_defaults_to_a_loopback_listener_with_public_roles_off() {
+    fn new_setup_enables_all_public_roles_on_the_loopback_listener() {
         let app = NodeApp {
             directory: "regtest".into(),
             password: Zeroizing::new("disposable-password".into()),
@@ -848,8 +851,20 @@ mod tests {
         let config = app.launch_config().unwrap();
         assert!(config.bind.ip().is_loopback());
         assert_eq!(config.network, Network::Regtest);
-        assert!(!config.open_peers);
+        assert!(config.open_peers);
         assert_eq!(config.prune, None);
+        assert!(app.services.wallet_sync);
+        assert!(app.services.mining);
+    }
+
+    #[test]
+    fn reopening_a_saved_node_restores_its_disabled_public_roles() {
+        let mut app = fixture::example(Screen::Overview, egui::ThemePreference::Dark);
+        let saved = &mut app.nodes.0[0];
+        saved.config.open_peers = false;
+        saved.services = PublicServices::default();
+        app.prepare_restart(0);
+        assert!(!app.open_peers);
         assert!(!app.services.wallet_sync);
         assert!(!app.services.mining);
     }

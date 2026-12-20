@@ -2393,8 +2393,8 @@ fn data_root() -> PathBuf {
 }
 
 fn app_icon() -> egui::IconData {
-    let tile = image::load_from_memory(include_bytes!("../assets/cairn-app.png"))
-        .expect("Bundled Cairn app icon")
+    let tile = image::load_from_memory(include_bytes!("../assets/cairn-wallet.png"))
+        .expect("Bundled Cairn Wallet icon")
         .into_rgba8();
     let (width, height) = tile.dimensions();
     egui::IconData {

@@ -1,5 +1,7 @@
 # Cairn release status
 
+Windows Setup now supports in-place upgrades and repair of registered installations. Wallet, Node, and Miner have distinct Phosphor badges. New desktop Node setups enable the three public services while retaining a loopback listener by default. See [build and installation](BUILD.md#windows-installer) for the behavior and regression commands.
+
 The 0.9.7 Node storage update introduces opt-in pruning and a configurable retained block budget. See [storage and recovery](STORAGE.md#optional-pruned-storage).
 
 The 0.9.6 Miner resumes from authenticated local header checkpoints and remembers desktop mining connections. See the [mining persistence record](docs/MINER_PERSISTENCE.md) for recovery, limits, and verification.

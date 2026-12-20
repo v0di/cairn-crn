@@ -2,7 +2,8 @@ param(
     [Parameter(Mandatory)][string]$MakeNsis,
     [Parameter(Mandatory)][string]$BinDirectory,
     [Parameter(Mandatory)][ValidatePattern('^[0-9a-f]{40}$')][string]$SourceRevision,
-    [Parameter(Mandatory)][string]$Destination
+    [Parameter(Mandatory)][string]$Destination,
+    [switch]$InstallerFixture
 )
 
 $ErrorActionPreference = 'Stop'
@@ -15,6 +16,7 @@ if ($LASTEXITCODE -or $compilerVersion -cne 'v3.13') {
 }
 $edition = Get-Content -LiteralPath (Join-Path $repo 'wallet-release.json') -Raw | ConvertFrom-Json
 if ($edition.version -cnotmatch '^[0-9]+\.[0-9]+\.[0-9]+$') { throw 'Invalid Cairn release version' }
+& (Join-Path $PSScriptRoot 'test-windows-app-icons.ps1') -BinDirectory $binaries
 
 $products = 'cairn.exe','cairn-node.exe','cairn-wallet.exe','cairn-miner.exe',
     'cairn-wallet-desktop.exe','cairn-node-desktop.exe','cairn-miner-desktop.exe'
@@ -56,6 +58,15 @@ $managedArgs = @('/nologo','/target:exe','/platform:x64','/optimize+','/warnaser
 & $managedCompiler @managedArgs
 if ($LASTEXITCODE -or !(Test-Path -LiteralPath $updater -PathType Leaf)) { throw 'Setup updater compilation failed' }
 & (Join-Path $PSScriptRoot 'test-windows-setup-update.ps1') -Executable $updater
+$fileInstaller = Join-Path $payload 'CairnInstallFiles.exe'
+$fixtureCompilerOptions = @()
+$fixtureSetupOptions = @()
+if ($InstallerFixture) {
+    $fixtureCompilerOptions += '/define:INSTALL_FIXTURE'
+    $fixtureSetupOptions += '/DCAIRN_INSTALL_FIXTURE'
+}
+& $managedCompiler /nologo /target:exe /platform:x64 /optimize+ /warnaserror+ @fixtureCompilerOptions "/out:$fileInstaller" (Join-Path $PSScriptRoot 'windows-install-files.cs')
+if ($LASTEXITCODE -or !(Test-Path -LiteralPath $fileInstaller -PathType Leaf)) { throw 'Setup file installer compilation failed' }
 $manifestPath = Join-Path $payload 'SHA256SUMS'
 Get-ChildItem -LiteralPath $payload -File | Sort-Object Name | ForEach-Object {
     "$((Get-FileHash -LiteralPath $_.FullName).Hash.ToLowerInvariant())  $($_.Name)"
@@ -63,9 +74,9 @@ Get-ChildItem -LiteralPath $payload -File | Sort-Object Name | ForEach-Object {
 & (Join-Path $PSScriptRoot 'privacy.ps1') -Path $payload | Out-Host
 
 $build = (Get-FileHash -LiteralPath $manifestPath).Hash.Substring(0,16).ToLowerInvariant()
-$name = "Cairn-$($edition.version)-windows-x64-unsigned-setup.exe"
+$name = if ($InstallerFixture) { 'Cairn-Windows-Setup-TEST-ONLY.exe' } else { "Cairn-$($edition.version)-windows-x64-unsigned-setup.exe" }
 $installer = Join-Path $output $name
-& $compiler /V2 /WX /NOCONFIG /INPUTCHARSET UTF8 "/DCAIRN_VERSION=$($edition.version)" "/DCAIRN_BUILD=$build" "/DCAIRN_PAYLOAD=$payload" "/DCAIRN_OUTPUT=$installer" (Join-Path $PSScriptRoot 'windows-installer.nsi')
+& $compiler /V2 /WX /NOCONFIG /INPUTCHARSET UTF8 @fixtureSetupOptions "/DCAIRN_VERSION=$($edition.version)" "/DCAIRN_BUILD=$build" "/DCAIRN_PAYLOAD=$payload" "/DCAIRN_OUTPUT=$installer" (Join-Path $PSScriptRoot 'windows-installer.nsi')
 if ($LASTEXITCODE -or !(Test-Path -LiteralPath $installer -PathType Leaf)) { throw 'NSIS installer compilation failed' }
 $digest = (Get-FileHash -LiteralPath $installer).Hash.ToLowerInvariant()
 Copy-Item -LiteralPath $manifestPath -Destination (Join-Path $output 'PAYLOAD-SHA256SUMS')
