@@ -1048,7 +1048,6 @@ private struct WorkspaceScreen: View {
                 }.disabled(wrongNetwork || model.loading)
             }
             issue
-            }
         }
     }
 

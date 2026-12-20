@@ -50,7 +50,7 @@ jobs:
       - shell: pwsh
         run: |
           $env:JAVA_HOME = $env:JAVA_HOME_21_X64
-          & (Join-Path $env:ANDROID_HOME 'cmdline-tools/latest/bin/sdkmanager.bat') 'platforms;android-37' 'build-tools;36.0.0' 'ndk;30.0.16248370'
+          & (Join-Path $env:ANDROID_HOME 'cmdline-tools/latest/bin/sdkmanager.bat') 'platforms;android-37.0' 'build-tools;36.0.0' 'ndk;30.0.16248370'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           ./tools/build-android.ps1 -Ndk (Join-Path $env:ANDROID_HOME 'ndk/30.0.16248370')
 
