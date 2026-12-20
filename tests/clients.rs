@@ -161,10 +161,13 @@ fn miner_restarts_at_the_verified_tip_and_recovers_from_reorg_and_cache_damage()
         original = append(&mut store, stable, 2..=4, [1; 64]);
         assert_eq!(store.tip_id(), original);
     }
-    let run = |initial, height, parent, expect_warning| {
+    let run = |initial, height, parent, expect_warning, disconnect_after_verification| {
         let mut first = None;
         let mut template = None;
         let mut warning = false;
+        let mut verified = 0;
+        let mut disconnected = false;
+        let mut retries = 0;
         let stop = AtomicBool::new(false);
         miner::mine_cached(
             miner::Config {
@@ -182,13 +185,27 @@ fn miner_restarts_at_the_verified_tip_and_recovers_from_reorg_and_cache_damage()
                         verified_height, ..
                     } => {
                         first.get_or_insert(verified_height);
+                        verified = verified_height;
+                        if disconnect_after_verification && !disconnected && verified == height {
+                            // The real node closes an unused mining session after 30 seconds.
+                            disconnected = true;
+                            thread::sleep(Duration::from_secs(32));
+                        }
                     }
                     Event::CheckpointWarning(_) => warning = true,
                     Event::Template(details) => {
                         template = Some((details.header.height, details.header.parent))
                     }
                     Event::Hashing { .. } => return false,
-                    Event::Waiting(error) => panic!("expected a verified mining job: {error}"),
+                    Event::Waiting(error) => {
+                        assert_eq!(verified, height, "retry before verifying the expected tip");
+                        assert_eq!(error, "no-template-for-verified-tip");
+                        retries += 1;
+                        assert_eq!(
+                            retries, 1,
+                            "reconnection did not recover the mining session"
+                        );
+                    }
                     _ => {}
                 }
                 true
@@ -200,16 +217,19 @@ fn miner_restarts_at_the_verified_tip_and_recovers_from_reorg_and_cache_damage()
         assert_eq!(first, Some(initial));
         assert_eq!(template, Some((height + 1, parent)));
         assert_eq!(warning, expect_warning);
+        if disconnect_after_verification {
+            assert_eq!(retries, 1);
+        }
         println!(
-            "Miner verified {initial} at startup, matched active tip {height}, warning={warning}"
+            "Miner verified {initial} at startup, matched active tip {height}, warning={warning}, retries={retries}"
         );
     };
 
     let mut server =
         RunningNode::start_with_services(launch.clone(), password, false, services).unwrap();
     assert_eq!(server.advertised_peer(), pinned);
-    run(0, 4u32, original, false);
-    run(4, 4, original, false);
+    run(0, 4u32, original, false, false);
+    run(4, 4, original, false, false);
     server.stop().unwrap();
     drop(server);
 
@@ -221,8 +241,8 @@ fn miner_restarts_at_the_verified_tip_and_recovers_from_reorg_and_cache_damage()
         assert_eq!(store.tip_id(), fork);
     }
     let mut server = RunningNode::start_with_services(launch, password, false, services).unwrap();
-    run(4, 5, fork, false);
-    run(5, 5, fork, false);
+    run(4, 5, fork, false, true);
+    run(5, 5, fork, false, false);
 
     let directory = root.join("regtest");
     let cache = directory.join("verified-headers.cache");
@@ -264,11 +284,11 @@ fn miner_restarts_at_the_verified_tip_and_recovers_from_reorg_and_cache_damage()
 
     bytes[12] ^= 1;
     std::fs::write(&cache, &bytes).unwrap();
-    run(0, 5, fork, true);
-    run(5, 5, fork, false);
+    run(0, 5, fork, true, false);
+    run(5, 5, fork, false, false);
     std::fs::write(&cache, &bytes[..20]).unwrap();
-    run(0, 5, fork, true);
-    run(5, 5, fork, false);
+    run(0, 5, fork, true, false);
+    run(5, 5, fork, false, false);
     server.stop().unwrap();
 }
 
