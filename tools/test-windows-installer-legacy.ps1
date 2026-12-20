@@ -7,6 +7,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $fixture = Get-Item -LiteralPath $FixtureInstaller
 if ($fixture.Name -cne 'Cairn-Windows-Setup-TEST-ONLY.exe') { throw 'A test-only installer is required' }
+$next = Get-Content -LiteralPath (Join-Path $fixture.DirectoryName 'installer.json') -Raw | ConvertFrom-Json
 $previous = Get-Content -LiteralPath $LegacyMetadata -Raw | ConvertFrom-Json
 $legacy = (Resolve-Path -LiteralPath $LegacyInstaller).Path
 if ($previous.payloadId -cnotmatch '^[0-9a-f]{16}$' -or $previous.version -cnotmatch '^\d+\.\d+\.\d+$' -or
@@ -55,8 +56,11 @@ try {
     # No directory or component options. Setup must use the prior registered path and choices.
     if ((Run-Setup $fixture.FullName '/S') -ne 0) { throw 'Automatic legacy upgrade failed' }
     $reg = Get-ItemProperty -LiteralPath $key
-    if ($reg.InstallLocation -cne $install -or $reg.DisplayVersion -eq $previous.version -or
+    if ($reg.InstallLocation -cne $install -or $reg.DisplayVersion -cne $next.version -or
         @(Get-ChildItem -LiteralPath $uninstall).Count -ne 1) { throw 'Setup did not update the existing Windows registration' }
+    if ((Get-Content -LiteralPath (Join-Path $install 'Cairn.build') -Raw) -cne $next.payloadId) {
+        throw 'Setup did not install the new payload'
+    }
     if ((Get-FileHash -LiteralPath $wallet).Hash -eq $oldSum) { throw 'Legacy executable was not replaced' }
     $manifestLine = Get-Content -LiteralPath (Join-Path $install 'SHA256SUMS') |
         Where-Object { $_ -match '^[0-9a-f]{64}  cairn-wallet-desktop\.exe$' }
@@ -79,7 +83,12 @@ try {
     'Passed automatic legacy discovery, upgrade at the original Unicode path, exact payload checks, retained choices, registration and shortcut cleanup.'
 } finally {
     # Only fixture names are eligible for cleanup. The install and sentinel remain as evidence.
-    foreach ($path in $menuLink, $desktopLink, $menuDir, $programs, $desktop, $key, $uninstall, $fixtureHome) {
+    foreach ($path in $menuLink, $desktopLink, $key) {
         if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -ErrorAction Stop }
+    }
+    foreach ($path in $menuDir, $programs, $desktop, $uninstall, $fixtureHome) {
+        if ((Test-Path -LiteralPath $path) -and !@(Get-ChildItem -LiteralPath $path -Force).Count) {
+            Remove-Item -LiteralPath $path -ErrorAction Stop
+        }
     }
 }
