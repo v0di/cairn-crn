@@ -139,7 +139,7 @@ impl Wallet {
                 let phase = super::node_view::sync_label(&self.node);
                 if phase == Some("Peers checked") {
                     ui.label("Connected peers offered no further blocks.");
-                } else if phase.is_none() {
+                } else if phase.is_none() && !self.node["walletSync"].is_object() {
                     ui.label("Synchronization information is unavailable.");
                 }
                 if let Some(progress) = self.node["chain"]["sync"]["lastProgress"].as_u64() {

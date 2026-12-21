@@ -103,6 +103,7 @@ pub struct LocalStatus {
     pub pending: usize,
     pub chain_work: String,
     pub next_block_work: String,
+    pub peer_count: usize,
     pub peer_sessions: usize,
     pub last_peer_check: Option<u64>,
     pub peer_issue: Option<String>,
@@ -212,7 +213,7 @@ pub struct Node {
     peer_issue: Mutex<Option<(SocketAddr, String)>>,
     state: Mutex<State>,
     proofs: Mutex<Verifier>,
-    peer_sessions: AtomicUsize,
+    active_peers: Mutex<BTreeMap<Digest, usize>>,
     last_peer_check: AtomicU64,
     wallet_sessions: AtomicUsize,
     mining_sessions: AtomicUsize,
@@ -224,11 +225,6 @@ pub struct Node {
 struct PeerSession<'a>(&'a AtomicUsize);
 
 impl<'a> PeerSession<'a> {
-    fn new(count: &'a AtomicUsize) -> Self {
-        count.fetch_add(1, Ordering::Relaxed);
-        Self(count)
-    }
-
     fn bounded(count: &'a AtomicUsize, max: usize) -> Result<Self> {
         count
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |active| {
@@ -242,6 +238,35 @@ impl<'a> PeerSession<'a> {
 impl Drop for PeerSession<'_> {
     fn drop(&mut self) {
         self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+struct ActivePeer<'a> {
+    peers: &'a Mutex<BTreeMap<Digest, usize>>,
+    id: Digest,
+}
+
+impl<'a> ActivePeer<'a> {
+    fn new(peers: &'a Mutex<BTreeMap<Digest, usize>>, id: Digest) -> Self {
+        *peers
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .entry(id)
+            .or_default() += 1;
+        Self { peers, id }
+    }
+}
+
+impl Drop for ActivePeer<'_> {
+    fn drop(&mut self) {
+        let mut peers = self.peers.lock().unwrap_or_else(|error| error.into_inner());
+        if let std::collections::btree_map::Entry::Occupied(mut entry) = peers.entry(self.id) {
+            if *entry.get() == 1 {
+                entry.remove();
+            } else {
+                *entry.get_mut() -= 1;
+            }
+        }
     }
 }
 
@@ -412,7 +437,7 @@ impl Node {
             peer_trust,
             peer_issue: Mutex::new(None),
             proofs: Mutex::new(store.take_verifier()?),
-            peer_sessions: AtomicUsize::new(0),
+            active_peers: Mutex::new(BTreeMap::new()),
             last_peer_check: AtomicU64::new(0),
             wallet_sessions: AtomicUsize::new(0),
             mining_sessions: AtomicUsize::new(0),
@@ -443,6 +468,13 @@ impl Node {
     }
 
     pub(crate) fn local_status(&self) -> Result<LocalStatus> {
+        let (peer_count, peer_sessions) = {
+            let peers = self
+                .active_peers
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            (peers.len(), peers.values().sum())
+        };
         let state = try_lock(&self.state)?;
         let chain = state.store.chain();
         let tip = chain.tip();
@@ -452,7 +484,8 @@ impl Node {
             pending: state.pool.entries.len(),
             chain_work: chain.chainwork().to_string(),
             next_block_work: crate::pow::work(&target)?.to_string(),
-            peer_sessions: self.peer_sessions.load(Ordering::Relaxed),
+            peer_count,
+            peer_sessions,
             last_peer_check: std::num::NonZeroU64::new(
                 self.last_peer_check.load(Ordering::Relaxed),
             )
@@ -777,7 +810,7 @@ impl Node {
                 }
             }
             if let Ok(mut client) = dial {
-                let _session = PeerSession::new(&self.peer_sessions);
+                let _session = ActivePeer::new(&self.active_peers, client.endpoint_id());
                 let mut discover_at = std::time::Instant::now();
                 while !stop.load(Ordering::Relaxed) {
                     // Introduce reachable peers before a catch-up round occupies the connection.
@@ -1096,9 +1129,10 @@ impl Node {
                                 return;
                             };
                             let service = channel.service();
+                            let _peer = (service == Service::Peer)
+                                .then(|| ActivePeer::new(&node.active_peers, *channel.peer()));
                             let session = match service {
-                                Service::Peer => Ok(Some(PeerSession::new(&node.peer_sessions))),
-                                Service::Wallet => Ok(None),
+                                Service::Peer | Service::Wallet => Ok(None),
                                 Service::WalletSync => {
                                     PeerSession::bounded(&node.wallet_sessions, 4).map(Some)
                                 }
@@ -2761,7 +2795,8 @@ mod tests {
                 let connected = introduced
                     && wait(|| {
                         nodes[1..].iter().all(|(node, _, _, _, _)| {
-                            node.local_status().unwrap().peer_sessions >= 2
+                            let status = node.local_status().unwrap();
+                            status.peer_count == 1 && status.peer_sessions >= 2
                         })
                     });
                 for (_, _, _, _, stop) in &nodes[1..] {

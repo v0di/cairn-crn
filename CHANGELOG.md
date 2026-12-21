@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.9.12
+
+- Keep wallet verification and scanning on the branch available from connected nodes when an encrypted checkpoint contains previously verified work. Remain read-only until a source serves the winning verified chain.
+- Reuse healthy WalletSync sessions during discovery, wait for changes on the active source, and scan larger bounded batches during background catch-up.
+- Prefer responsive mining providers reporting the independently verified tip. Try another provider when a template is unavailable or invalid.
+- Count each authenticated node identity once in the Node app, including when both inbound and outbound sessions are open.
+
 ## 0.9.11
 
 - Enable Miner and public Wallet discovery by default. Nodes share signed mining and wallet services over the same scoped network paths used for P2P discovery.

@@ -101,6 +101,62 @@ fn miner_reports_verified_height_and_template_before_hashing() {
 }
 
 #[test]
+fn miner_uses_the_provider_on_the_verified_tip_even_when_listed_second() {
+    use cairn::miner::{self, Event};
+
+    let profile = Profile::new();
+    let network = Network::Regtest;
+    let launch = |name: &str| Launch {
+        network,
+        directory: profile.0.join(name),
+        bind: "127.0.0.1:0".parse().unwrap(),
+        advertise: None,
+        bootstrap: Vec::new(),
+        wallet_ids: Default::default(),
+        open_peers: false,
+        prune: None,
+    };
+    let services = node::PublicServices {
+        mining: true,
+        wallet_sync: false,
+    };
+    let mut behind =
+        RunningNode::start_with_services(launch("behind"), b"behind fixture", true, services)
+            .unwrap();
+    let mut current =
+        RunningNode::start_with_services(launch("current"), b"current fixture", true, services)
+            .unwrap();
+    current.mine([5; 64], 1, 64).unwrap();
+    wait_until(|| current.status().is_ok_and(|status| status.height > 0));
+    current.stop_mining().unwrap();
+    let expected = current.status().unwrap();
+    let endpoints = [behind.advertised_peer(), current.advertised_peer()];
+    let mut chosen = None;
+    miner::mine(
+        miner::Config {
+            network,
+            endpoints: &endpoints,
+            discover: false,
+            reward: [6; 64],
+            workers: 1,
+            memory_kib: MEMORY_KIB,
+        },
+        &AtomicBool::new(false),
+        |event| {
+            if let Event::Template(template) = event {
+                chosen = Some((template.source, template.header.parent));
+                return false;
+            }
+            true
+        },
+    )
+    .unwrap();
+    assert_eq!(chosen, Some((endpoints[1], expected.tip)));
+    current.stop().unwrap();
+    behind.stop().unwrap();
+}
+
+#[test]
 fn miner_restarts_at_the_verified_tip_and_recovers_from_reorg_and_cache_damage() {
     use cairn::miner::{self, Event};
 
@@ -822,6 +878,131 @@ fn shared_client_connects_mines_and_sends_with_an_independent_identity() {
     drop(reopened);
     let mut reopened = Workspace::open(&profile.0, network.name()).unwrap();
     assert!(reopened.execute(json!({"op":"unlock"}), password).unwrap()["cachedView"].is_null());
+}
+
+#[test]
+fn unlocking_against_a_rebuilt_node_keeps_live_progress_and_previous_work_separate() {
+    let profile = Profile::new();
+    let network = Network::Regtest;
+    let mut launch = Launch {
+        network,
+        directory: profile.0.join("node"),
+        bind: "127.0.0.1:0".parse().unwrap(),
+        advertise: None,
+        bootstrap: vec![],
+        wallet_ids: Default::default(),
+        open_peers: true,
+        prune: None,
+    };
+    let services = node::PublicServices {
+        wallet_sync: true,
+        mining: false,
+    };
+    let password = b"disposable rebuilt node";
+    let wallet_password = b"disposable rebuilt node wallet";
+    let mut server =
+        RunningNode::start_with_services(launch.clone(), password, true, services).unwrap();
+    let peer = server.advertised_peer();
+    launch.bind = peer.endpoint;
+    let mut wallet = Workspace::open(&profile.0, network.name()).unwrap();
+    wallet
+        .execute(
+            json!({
+                "op":"connect-node", "mode":"trusted", "name":"Rebuilt node",
+                "address":peer.endpoint.to_string(), "fingerprint":hex::encode(peer.id)
+            }),
+            &[],
+        )
+        .unwrap();
+    wallet
+        .execute(
+            json!({"op":"create-wallet","name":"Fixture"}),
+            wallet_password,
+        )
+        .unwrap();
+    let opened = wallet
+        .execute(json!({"op":"unlock"}), wallet_password)
+        .unwrap();
+    let address = opened["address"].as_str().unwrap();
+    let owner = crypto::decode_address(network, address).unwrap();
+    server.mine(owner, 1, 64).unwrap();
+    wait_until(|| server.status().is_ok_and(|status| status.height >= 6));
+    server.stop_mining().unwrap();
+    let old = server.status().unwrap();
+    let refresh = json!({"op":"refresh","wallet":true,"follow":true});
+    wait_until(|| {
+        wallet.execute(refresh.clone(), &[]).unwrap()["node"]["walletSync"]["complete"] == true
+    });
+    assert_eq!(server.local_status().unwrap().peer_count, 0);
+    drop(wallet);
+    server.stop().unwrap();
+    drop(server);
+
+    let database = launch.directory.join("chain.redb");
+    let previous = profile.0.join("previous-chain.redb");
+    std::fs::rename(&database, &previous).unwrap();
+    let mut rebuilt =
+        RunningNode::start_with_services(launch.clone(), password, true, services).unwrap();
+    assert_eq!(rebuilt.advertised_peer(), peer);
+    assert_eq!(rebuilt.status().unwrap().height, 0);
+
+    let mut wallet = Workspace::open(&profile.0, network.name()).unwrap();
+    let locked = wallet.execute(refresh.clone(), &[]).unwrap();
+    assert_eq!(locked["node"]["walletSync"]["verifiedHeight"], 0);
+    assert!(locked["view"].is_null());
+    let opened = wallet
+        .execute(json!({"op":"unlock"}), wallet_password)
+        .unwrap();
+    assert_eq!(opened["cachedView"]["height"], old.height);
+    let empty = wallet.execute(refresh.clone(), &[]).unwrap();
+    assert_eq!(empty["node"]["walletSync"]["verifiedHeight"], 0);
+    assert_eq!(empty["node"]["walletSync"]["scannedHeight"], 0);
+    assert_eq!(
+        empty["node"]["walletSync"]["previousVerifiedHeight"],
+        old.height
+    );
+    assert_eq!(empty["node"]["walletSync"]["problem"], "wallet-node-behind");
+    assert!(empty["view"].is_null());
+    assert!(
+        wallet
+            .execute(
+                json!({"op":"prepare","address":address,"amount":"1","fee":"1000"}),
+                &[]
+            )
+            .is_err()
+    );
+
+    // The replacement has a different first block and remains below the saved work.
+    rebuilt.mine([7; 64], 1, 64).unwrap();
+    wait_until(|| rebuilt.status().is_ok_and(|status| status.height >= 2));
+    rebuilt.stop_mining().unwrap();
+    let lower = rebuilt.status().unwrap().height;
+    assert!(lower < old.height);
+    wait_until(|| {
+        let view = wallet.execute(refresh.clone(), &[]).unwrap();
+        assert!(view["view"].is_null());
+        view["node"]["walletSync"]["scannedHeight"] == lower
+    });
+    drop(wallet);
+    rebuilt.stop().unwrap();
+    drop(rebuilt);
+    std::fs::rename(&database, profile.0.join("replacement-chain.redb")).unwrap();
+    std::fs::rename(&previous, &database).unwrap();
+
+    let mut original = RunningNode::start_with_services(launch, password, true, services).unwrap();
+    let mut wallet = Workspace::open(&profile.0, network.name()).unwrap();
+    wallet
+        .execute(json!({"op":"unlock"}), wallet_password)
+        .unwrap();
+    let resumed = wallet.execute(refresh, &[]).unwrap();
+    assert_eq!(resumed["node"]["walletSync"]["verifiedHeight"], old.height);
+    assert_eq!(resumed["node"]["walletSync"]["scannedHeight"], old.height);
+    assert_eq!(resumed["node"]["walletSync"]["complete"], true);
+    assert_eq!(
+        resumed["view"]["balance"]["confirmed"],
+        (5_000_000_000u64 * u64::from(old.height)).to_string()
+    );
+    original.stop().unwrap();
 }
 
 #[test]

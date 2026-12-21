@@ -70,6 +70,20 @@ impl HeaderChain {
             > other.entries[other.active.last().expect("genesis header")].work
     }
 
+    pub(crate) fn extension_from_tip(&self, client: &mut Client) -> crate::RunResult<Vec<Header>> {
+        let page = self.request_page(client, None)?;
+        Ok(
+            if page
+                .first()
+                .is_some_and(|head| self.active.last() == Some(&head.parent))
+            {
+                page
+            } else {
+                Vec::new()
+            },
+        )
+    }
+
     pub fn contains(&self, id: &Digest) -> bool {
         self.entries.contains_key(id)
     }

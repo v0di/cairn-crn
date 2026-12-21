@@ -2,7 +2,7 @@
 
 ## Rebuilt nodes and wallet heights
 
-The node chain height is reported by the active endpoint. The wallet verified height is the tip of the wallet’s independently validated chain, which may come from an authenticated local checkpoint. If the active node reports an earlier block on that chain, the wallet shows that the node is catching up and withholds a live wallet view and payment authorization. A lower verified remote height cannot erase a stronger verified chain. A valid shorter chain can replace it if it has greater cumulative work. Reusing an address with a new identity still requires explicit trust confirmation.
+The node chain height is reported by the active endpoint. Wallet verified and scanned heights describe the synchronization in progress. If the connected node is rebuilt, unlocking keeps the existing scan and separately retains the checkpoint’s stronger verified work. A replacement branch can verify and scan from genesis while the app displays its last authenticated balance as cached. A deep fork can be checked separately if it fills the side-header budget. The wallet remains read-only until a reachable source serves the strongest verified tip, or a replacement becomes stronger by cumulative work. Reusing an address with a new identity still requires explicit trust confirmation.
 
 ## Locked wallet scan
 
@@ -48,7 +48,7 @@ Windows packaging also requires the native tests and release build in `wallet-ui
 
 The wallet saves its last successfully synchronized balance with the chain height and time. It can show that balance after password verification while offline or catching up. The display labels the balance and leaves the pending amount unavailable until a live update. Reviewing and signing a payment still use the existing live wallet checks.
 
-During catch-up, the wallet scans up to eight blocks from its currently verified branch each refresh, while more header batches are still outstanding. Trusted mode uses the configured node. Public mode still requires the existing two-node filter policy. A chain switch rolls back scan progress for displaced blocks, even when a filter source is temporarily unavailable. A live balance, history, pending activity, and payment preparation require the winning peer tip to be verified and fully scanned.
+The initial wallet refresh checks up to 16 headers per source and scans up to eight blocks. Continued foreground catch-up can check up to 48 headers per source and scan up to 24 blocks in a round, using the same eight-filter page and request limits. Connected sessions are reused while looking for additional sources. The wallet waits for changes on the source serving the verified tip. Trusted mode uses the configured node. Public mode still requires the existing two-node filter policy. A chain switch rolls back scan progress for displaced blocks, even when a filter source is temporarily unavailable. A live balance, history, pending activity, and payment preparation require the winning peer tip to be verified and fully scanned.
 
 The catch-up regression in `tests/clients.rs` checks that a trusted wallet reaches 16 verified headers and 8 scanned blocks on its first refresh before the peer tip. Public mode verifies 16 headers and scans zero blocks with one source and advances its first scan batch when two nodes are available. It checks that partial refreshes withhold the live wallet view, then verifies the final balance and payment confirmation.
 

@@ -218,7 +218,7 @@ pub(super) fn chain(node: &RunningNode) -> Option<Value> {
     let local = node.local_status().ok()?;
     Some(json!({
         "height":local.status.height,"tip":hex::encode(local.status.tip),
-        "connections":local.peer_sessions,"lastPeerCheck":local.last_peer_check,
+        "connections":local.peer_count,"lastPeerCheck":local.last_peer_check,
         "mempool":local.pending,"nextBlockWork":local.next_block_work,"chainWork":local.chain_work,
         "bytes":node.directory().join("chain.redb").metadata().ok().map(|metadata|metadata.len())
     }))

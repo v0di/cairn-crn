@@ -962,8 +962,12 @@ private struct WorkspaceScreen: View {
                    let verified = sync["verifiedHeight"] as? Int, let scanned = sync["scannedHeight"] as? Int {
                     Text("Wallet verified height \(verified) · Scanned \(scanned)")
                         .font(.footnote).foregroundStyle(colors.quiet)
+                    if let previous = sync["previousVerifiedHeight"] as? Int {
+                        Text("Previously verified height \(previous)")
+                            .font(.footnote).foregroundStyle(colors.quiet)
+                    }
                     if sync["problem"] as? String == "wallet-node-behind" {
-                        Text("The node is catching up to the wallet’s verified chain. Payments are paused.")
+                        Text("Waiting for a node with the previously verified chain work. Payments are paused.")
                             .font(.footnote).foregroundStyle(colors.warning)
                     }
                 }

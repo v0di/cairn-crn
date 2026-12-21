@@ -304,7 +304,10 @@ fn round(
     let mut synced = Vec::new();
     let nodes = sessions.len();
     for (index, (peer, mut client)) in sessions.drain(..).enumerate() {
-        let reported_height = client.status().ok().map(|status| status.height);
+        let status_started = Instant::now();
+        let status = client.status().ok();
+        let status_elapsed = status_started.elapsed();
+        let reported_height = status.map(|status| status.height);
         let mut cursor = None;
         let mut pending = std::collections::VecDeque::new();
         loop {
@@ -322,7 +325,12 @@ fn round(
                     persist(checkpoint, headers, false, report);
                 }
                 Ok(None) => {
-                    synced.push((peer, client));
+                    synced.push((
+                        peer,
+                        client,
+                        status.map(|status| status.tip),
+                        status_elapsed,
+                    ));
                     break;
                 }
                 Err(_) => break,
@@ -338,9 +346,12 @@ fn round(
         return Ok(None);
     }
     let tip = headers.tip().id();
+    // Status is a scheduling hint only. A faster endpoint cannot change
+    // the independently verified best tip or relax template checks.
+    synced.sort_by_key(|(_, _, advertised, duration)| (*advertised != Some(tip), *duration));
     let template = synced
         .iter_mut()
-        .find_map(|(peer, client)| {
+        .find_map(|(peer, client, _, _)| {
             let started = Instant::now();
             let template = client.mining_template().ok()?;
             if template.header.parent != tip
@@ -366,7 +377,10 @@ fn round(
     }))) {
         return Ok(None);
     }
-    let mut clients = synced;
+    let mut clients: Vec<_> = synced
+        .into_iter()
+        .map(|(peer, client, _, _)| (peer, client))
+        .collect();
     let batch = u64::from(config.workers) * 16;
     let mut first = 0u64;
     let mut discover_at = Instant::now() + Duration::from_secs(30);

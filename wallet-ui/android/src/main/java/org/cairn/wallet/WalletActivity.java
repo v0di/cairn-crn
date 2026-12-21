@@ -1633,10 +1633,12 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
         if(walletSync!=null){
             String progress="Wallet verified height · "+heightLabelValue(walletSync.optLong("verifiedHeight"))+
                 "\nWallet scanned height · "+heightLabelValue(walletSync.optLong("scannedHeight"));
+            if(!walletSync.isNull("previousVerifiedHeight"))
+                progress+="\nPreviously verified height · "+heightLabelValue(walletSync.optLong("previousVerifiedHeight"));
             if(walletSync.optString("problem").equals("wallet-filter-quorum-unavailable"))
                 progress+="\nWaiting for a second wallet-sync node";
             if(walletSync.optString("problem").equals("wallet-node-behind"))
-                progress+="\nThe node is catching up to the wallet’s verified chain. Payments are paused.";
+                progress+="\nWaiting for a node with the previously verified chain work. Payments are paused.";
             if(walletSync.optString("problem").equals("wallet-history-pruned"))
                 progress+="\nA historical block was pruned. Add an archival wallet-sync node to continue.";
             return "Node chain · "+heightLabel(chain)+"\n"+progress;

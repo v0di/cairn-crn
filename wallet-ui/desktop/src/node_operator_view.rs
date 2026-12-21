@@ -432,7 +432,7 @@ fn card_metrics(ui: &mut Ui, theme: Theme, snapshot: &Snapshot) {
         |status| {
             format!(
                 "Height {}  ·  Peers {}  ·  Pending {}",
-                status.status.height, status.peer_sessions, status.pending
+                status.status.height, status.peer_count, status.pending
             )
         },
     );

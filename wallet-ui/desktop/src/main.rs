@@ -1183,6 +1183,7 @@ impl Wallet {
             for (label, key) in [
                 ("Wallet verified height", "verifiedHeight"),
                 ("Wallet scanned height", "scannedHeight"),
+                ("Previously verified height", "previousVerifiedHeight"),
             ] {
                 if let Some(height) = sync.get(key).and_then(Value::as_u64) {
                     self.data_row(ui, theme, label, &height.to_string(), true);
@@ -1194,7 +1195,7 @@ impl Wallet {
                         "Waiting for a second wallet-sync node"
                     }
                     Some("wallet-node-behind") => {
-                        "The node is catching up to the wallet’s verified chain. Payments are paused."
+                        "Waiting for a node with the previously verified chain work. Payments are paused."
                     }
                     Some("wallet-history-pruned") => {
                         "A historical block was pruned. Add an archival wallet-sync node to continue."
@@ -2006,11 +2007,13 @@ fn wallet_sync_details(node: &Value) -> String {
         && node["walletSync"]["problem"] == "wallet-node-behind"
         && let (Some(height), Some(verified)) = (
             node["chain"]["height"].as_u64(),
-            node["walletSync"]["verifiedHeight"].as_u64(),
+            node["walletSync"]["previousVerifiedHeight"]
+                .as_u64()
+                .or_else(|| node["walletSync"]["verifiedHeight"].as_u64()),
         )
     {
         return format!(
-            "Node height {height} · Wallet verified {verified}\nOpen synchronization details"
+            "Node height {height} · Previously verified {verified}\nOpen synchronization details"
         );
     }
     if node["state"] == "connected"
@@ -2754,7 +2757,9 @@ mod interface_tests {
         assert!(wallet_sync_details(&node).contains("Scanned 42 / 61 verified"));
         node["chain"]["height"] = json!(0);
         node["walletSync"]["problem"] = json!("wallet-node-behind");
-        assert!(wallet_sync_details(&node).contains("Node height 0 · Wallet verified 61"));
+        node["walletSync"]["verifiedHeight"] = json!(0);
+        node["walletSync"]["previousVerifiedHeight"] = json!(61);
+        assert!(wallet_sync_details(&node).contains("Node height 0 · Previously verified 61"));
         node["state"] = json!("disconnected");
         assert_eq!(wallet_sync_details(&node), "Chain synchronization details");
         node["walletSync"]["complete"] = json!(true);

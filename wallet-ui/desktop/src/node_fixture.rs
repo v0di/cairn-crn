@@ -125,6 +125,7 @@ pub(super) fn example(screen: Screen, appearance: egui::ThemePreference) -> Node
                 pending: 7,
                 chain_work: "49840".into(),
                 next_block_work: "256".into(),
+                peer_count: 3,
                 peer_sessions: 3,
                 last_peer_check: None,
                 peer_issue: None,

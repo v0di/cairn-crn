@@ -58,13 +58,15 @@ pub(super) struct PublicWallet {
     identity: ScanIdentity,
     pub(super) headers: HeaderChain,
     pub(super) scan: WalletScan,
+    retained_headers: Option<HeaderChain>,
+    checkpoint_probes: BTreeSet<Digest>,
     restored_scan: Option<WalletScan>,
     saved_scan: Option<Digest>,
     complete_scan_attempted: bool,
     scan_checkpoint_after: Option<Instant>,
     cursors: BTreeMap<Digest, Digest>,
     pages: BTreeMap<Digest, VecDeque<Header>>,
-    checkpoint_height: u32,
+    saved_header: Option<(u32, Digest)>,
     checkpoint_after: Option<Instant>,
     pub(super) draft: Option<LocalDraft>,
     ready: bool,
@@ -122,13 +124,15 @@ impl PublicWallet {
             identity,
             headers,
             scan,
+            retained_headers: None,
+            checkpoint_probes: BTreeSet::new(),
             restored_scan: None,
             saved_scan: None,
             complete_scan_attempted: false,
             scan_checkpoint_after: None,
             cursors: BTreeMap::new(),
             pages: BTreeMap::new(),
-            checkpoint_height: 0,
+            saved_header: None,
             checkpoint_after: None,
             draft: None,
             ready: false,
@@ -170,16 +174,11 @@ impl PublicWallet {
         if let Ok(headers) = HeaderChain::restore_wallet_checkpoint(network, cache) {
             let cached_height = headers.tip().height;
             let cached_tip = *headers.head_id(cached_height).expect("cached tip");
+            self.saved_header = Some((cached_height, cached_tip));
             if headers.has_more_work_than(&self.headers) {
-                self.headers = headers;
-                self.scan.rewind(&self.headers);
-                self.cursors.clear();
-                self.pages.clear();
-                self.ready = false;
-                self.wait_revision = None;
-            }
-            if self.headers.head_id(cached_height) == Some(&cached_tip) {
-                self.checkpoint_height = cached_height;
+                // Keep previous verified work without moving the live scan to a
+                // branch the connected endpoints have not shown that they serve.
+                self.retained_headers = Some(headers);
             }
         }
         if let Ok(bytes) = cache.scan()
@@ -189,8 +188,41 @@ impl PublicWallet {
             self.saved_scan = Some(scan.scanned_tip());
             if scan.scanned_height() > self.scan.scanned_height() {
                 self.restored_scan = Some(scan);
-                self.ready = false;
             }
+        }
+    }
+
+    fn resume_checkpoint(&mut self, peer: Peer, remote: Status, client: &mut Client) {
+        let Some(retained) = &mut self.retained_headers else {
+            return;
+        };
+        if self.headers.has_more_work_than(retained) {
+            self.retained_headers = None;
+            return;
+        }
+        if remote.height < retained.tip().height {
+            return;
+        }
+        let mut page = Vec::new();
+        if !retained.contains_at(&remote.tip, remote.height) {
+            if !self.checkpoint_probes.insert(peer.id) {
+                return;
+            }
+            page = retained.extension_from_tip(client).unwrap_or_default();
+            let Some(first) = page.first() else { return };
+            if retained.accept(first.clone(), crate::now()).is_err() {
+                return;
+            }
+        }
+        let Some(headers) = self.retained_headers.take() else {
+            return;
+        };
+        self.headers = headers;
+        self.scan.rewind(&self.headers);
+        self.cursors.clear();
+        self.pages.clear();
+        if !page.is_empty() {
+            self.pages.insert(peer.id, page.into());
         }
     }
 
@@ -234,6 +266,9 @@ impl PublicWallet {
         wait: bool,
         opened: bool,
     ) -> RunResult<(Peer, Status, Sessions)> {
+        let burst = wait && self.catching_up() && self.headers.tip().height > 0;
+        let header_limit = if burst { 48 } else { 16 };
+        let filter_limit = crate::node::FILTER_PAGE as u32 * if burst { 3 } else { 1 };
         let wait = wait && self.ready && (!opened || self.wallet_ready);
         self.ready = false;
         self.wallet_ready = false;
@@ -258,31 +293,34 @@ impl PublicWallet {
                 .copied()
                 .collect();
             self.next_seed = (self.next_seed + count) % self.peers.len();
-            let connected = self.discovery.resolve(
-                &seeds,
-                &self.peers,
-                self.mode == Mode::Public,
-                &stop,
-                Some(traffic),
-            );
-            match connected {
-                Ok(mut connected) => {
-                    // Keep an established, independently pinned session when space permits.
-                    for (peer, client) in sessions {
-                        if connected.len() == service_discovery::MAX_CONNECTIONS {
-                            break;
-                        }
-                        if !connected
-                            .iter()
-                            .any(|(item, _)| item.id == peer.id || item.endpoint == peer.endpoint)
-                        {
-                            connected.push((peer, client));
+            if blocked && sessions.len() == service_discovery::MAX_CONNECTIONS {
+                // A full set can still be the wrong set, such as when all
+                // current sources pruned a matched block.
+                if let Ok(new) = self.discovery.resolve(
+                    &seeds,
+                    &self.peers,
+                    self.mode == Mode::Public,
+                    &stop,
+                    Some(traffic),
+                ) {
+                    for (peer, client) in new {
+                        if !sessions.iter().any(|(active, _)| {
+                            active.id == peer.id || active.endpoint == peer.endpoint
+                        }) {
+                            sessions.pop();
+                            sessions.insert(1, (peer, client));
                         }
                     }
-                    sessions = connected;
                 }
-                Err(error) if sessions.is_empty() => return Err(error),
-                Err(_) => (),
+            } else {
+                self.discovery.extend(
+                    &mut sessions,
+                    &seeds,
+                    &self.peers,
+                    self.mode == Mode::Public,
+                    &stop,
+                    Some(traffic),
+                )?;
             }
         }
         let mut usable = Vec::new();
@@ -294,6 +332,9 @@ impl PublicWallet {
             .retain(|id, _| sessions.iter().any(|(peer, _)| peer.id == *id));
         self.pages
             .retain(|id, _| sessions.iter().any(|(peer, _)| peer.id == *id));
+        self.checkpoint_probes
+            .retain(|id| sessions.iter().any(|(peer, _)| peer.id == *id));
+        let mut fork_budget = false;
         for (index, (peer, mut client)) in sessions.into_iter().enumerate() {
             let known = if wait && index == 0 {
                 self.wait_revision
@@ -310,13 +351,14 @@ impl PublicWallet {
                 },
             };
             reachable.get_or_insert((peer, remote));
+            self.resume_checkpoint(peer, remote, &mut client);
             let cursor = self.cursors.get(&peer.id).copied();
             let page = if self.headers.contains_at(&remote.tip, remote.height) {
                 Ok(None)
             } else {
                 let pending = self.pages.entry(peer.id).or_default();
                 self.headers
-                    .synchronize_page(&mut client, cursor, &stop, pending, 16)
+                    .synchronize_page(&mut client, cursor, &stop, pending, header_limit)
             };
             match page {
                 Ok(Some(last)) => {
@@ -327,7 +369,8 @@ impl PublicWallet {
                     self.pages.remove(&peer.id);
                     completed = true;
                 }
-                Err(_) => {
+                Err(error) => {
+                    fork_budget |= error.to_string() == "header-fork-budget";
                     self.cursors.remove(&peer.id);
                     self.pages.remove(&peer.id);
                     continue;
@@ -347,17 +390,45 @@ impl PublicWallet {
             .map(|(peer, status, _)| (peer, status))
             .or(reachable)
             .ok_or("wallet-public-unavailable")?;
+        if self
+            .retained_headers
+            .as_ref()
+            .is_some_and(|retained| self.headers.has_more_work_than(retained))
+        {
+            self.retained_headers = None;
+        }
+        if fork_budget && matches_winner.is_none() && self.retained_headers.is_none() {
+            // A deep replacement may need more headers than the shared side
+            // branch budget. Verify it separately and keep the old work floor.
+            let fresh = HeaderChain::new(self.headers.tip().network)?;
+            self.retained_headers = Some(std::mem::replace(&mut self.headers, fresh));
+            self.cursors.clear();
+            self.pages.clear();
+            let fresh_scan = WalletScan::new(self.headers.tip().network, [self.identity.owner]);
+            let previous = std::mem::replace(&mut self.scan, fresh_scan);
+            if self
+                .restored_scan
+                .as_ref()
+                .is_none_or(|cached| cached.scanned_height() < previous.scanned_height())
+            {
+                self.restored_scan = Some(previous);
+            }
+            return Ok((
+                peer,
+                remote,
+                reports.into_iter().map(|(p, _, _)| p).zip(usable).collect(),
+            ));
+        }
         self.live = reports.iter().any(|(_, _, revision)| revision.is_some());
         let policy = match self.mode {
             Mode::Trusted => FilterPolicy::TrustConfiguredNode,
             _ => FilterPolicy::RequireTwoNodes,
         };
         let headers_ready = completed && self.cursors.is_empty();
-        if self
-            .restored_scan
-            .as_ref()
-            .is_some_and(|scan| headers_ready || self.headers.tip().height >= scan.scanned_height())
-            && let Some(mut scan) = self.restored_scan.take()
+        if self.restored_scan.as_ref().is_some_and(|scan| {
+            self.headers.head_id(scan.scanned_height()) == Some(&scan.scanned_tip())
+                || (headers_ready && self.retained_headers.is_none())
+        }) && let Some(mut scan) = self.restored_scan.take()
         {
             self.scan.rewind(&self.headers);
             scan.rewind(&self.headers);
@@ -365,26 +436,36 @@ impl PublicWallet {
                 self.scan = scan;
             }
         }
-        if matches_winner.is_none() && self.node_behind(remote) {
-            self.scan.rewind(&self.headers);
-            self.issue = Some("wallet-node-behind");
-        } else if usable.len() < minimum {
+        let serving_prefix = matches_winner.is_none() && self.node_behind(remote);
+        if usable.len() < minimum {
             self.scan.rewind(&self.headers);
             self.issue = Some("wallet-filter-quorum-unavailable");
-        } else if headers_ready && matches_winner.is_none() {
+        } else if headers_ready && matches_winner.is_none() && !serving_prefix {
             self.scan.rewind(&self.headers);
             self.issue = Some("wallet-verified-tip-unavailable");
-        } else if self.restored_scan.is_none() {
+        } else {
             // The active verified prefix is safe to scan while later headers are pending.
             // Balances and payment operations still wait for the checked, fully scanned tip.
-            match self.scan.scan_batch(
-                &self.headers,
-                &mut usable,
-                policy,
-                &stop,
-                crate::node::FILTER_PAGE as u32,
-            ) {
-                Ok(()) => self.ready = headers_ready && self.scan.history(&self.headers).is_ok(),
+            self.scan.rewind(&self.headers);
+            let limit = if serving_prefix {
+                filter_limit.min(remote.height.saturating_sub(self.scan.scanned_height()))
+            } else {
+                filter_limit
+            };
+            match self
+                .scan
+                .scan_batch(&self.headers, &mut usable, policy, &stop, limit)
+            {
+                Ok(()) if serving_prefix && self.scan.scanned_height() >= remote.height => {
+                    self.issue = Some("wallet-node-behind");
+                }
+                Ok(()) if headers_ready && self.scan.history(&self.headers).is_ok() => {
+                    self.ready = self.retained_headers.is_none() && matches_winner.is_some();
+                    if self.retained_headers.is_some() {
+                        self.issue = Some("wallet-node-behind");
+                    }
+                }
+                Ok(()) => (),
                 Err(error) if error.to_string() == "wallet-history-pruned" => {
                     self.issue = Some("wallet-history-pruned");
                 }
@@ -392,22 +473,21 @@ impl PublicWallet {
                 Err(_) => (), // A source can still be catching up to the verified branch.
             }
         }
-        self.wait_revision = reports
-            .first()
-            .and_then(|(peer, _, rev)| rev.map(|rev| (peer.id, rev)));
+        self.wait_revision =
+            matches_winner.and_then(|(peer, _, rev)| rev.map(|rev| (peer.id, rev)));
         if self.ready && opened {
             self.update_pending(&reports, &mut usable, minimum);
             self.wallet_ready = true;
         }
-        Ok((
-            peer,
-            remote,
-            reports
-                .into_iter()
-                .map(|(peer, _, _)| peer)
-                .zip(usable)
-                .collect(),
-        ))
+        let mut sessions: Sessions = reports
+            .into_iter()
+            .map(|(peer, _, _)| peer)
+            .zip(usable)
+            .collect();
+        if let Some(active) = sessions.iter().position(|(source, _)| *source == peer) {
+            sessions.swap(0, active);
+        }
+        Ok((peer, remote, sessions))
     }
 
     fn update_pending(
@@ -520,30 +600,36 @@ impl PublicWallet {
     pub(super) fn remember_checkpoint(&mut self, cache: &WalletCache, remote: Status) {
         let tip = self.headers.tip();
         let height = tip.height.min(CHECKPOINT_HEIGHT_LIMIT);
-        if height <= self.checkpoint_height
+        let checkpoint_height = self
+            .saved_header
+            .filter(|(height, id)| self.headers.head_id(*height) == Some(id))
+            .map_or(0, |(height, _)| height);
+        if self.retained_headers.is_some()
+            || height <= checkpoint_height
             || self
                 .checkpoint_after
                 .is_some_and(|after| Instant::now() < after)
         {
             return;
         }
-        let gain = height - self.checkpoint_height;
+        let gain = height - checkpoint_height;
         let at_peer_tip = remote.tip == tip.id();
         // Space out large writes during catch-up and ordinary refreshes.
-        if gain < (self.checkpoint_height / 4).max(128)
-            && !(at_peer_tip && (self.checkpoint_height == 0 || gain >= 64))
+        if gain < (checkpoint_height / 4).max(128)
+            && !(at_peer_tip && (checkpoint_height == 0 || gain >= 64))
         {
             return;
         }
         self.checkpoint_after = Some(Instant::now() + Duration::from_secs(60));
         if self.headers.save_wallet_checkpoint(cache).is_ok() {
-            self.checkpoint_height = height;
+            self.saved_header = self.headers.head_id(height).map(|id| (height, *id));
         }
     }
 
     pub(super) fn remember_scan(&mut self, cache: &WalletCache, flush: bool) {
         let tip = self.scan.scanned_tip();
-        if self.restored_scan.is_some()
+        if self.retained_headers.is_some()
+            || self.restored_scan.is_some()
             || self.saved_scan == Some(tip)
             || (self.saved_scan.is_none() && self.scan.scanned_height() == 0)
         {
@@ -580,13 +666,18 @@ impl PublicWallet {
     pub(super) fn progress(&self, remote: Status) -> Value {
         let complete =
             self.ready && self.headers.head_id(self.headers.tip().height) == Some(&remote.tip);
-        let issue = if self.node_behind(remote) {
-            Some("wallet-node-behind")
-        } else {
-            self.issue
-        };
-        json!({"verifiedHeight":self.headers.tip().height,"scannedHeight":self.scan.scanned_height(),
-            "complete":complete,"liveUpdates":self.live,"problem":issue})
+        let verified = self.headers.tip().height;
+        let scanned = self.scan.scanned_height();
+        let prefix = self.node_behind(remote);
+        let previous = self
+            .retained_headers
+            .as_ref()
+            .map(|chain| chain.tip().height)
+            .or_else(|| prefix.then_some(verified));
+        json!({"verifiedHeight":if prefix { remote.height } else { verified },
+            "scannedHeight":if prefix { scanned.min(remote.height) } else { scanned },
+            "previousVerifiedHeight":previous,"complete":complete,
+            "liveUpdates":self.live,"problem":self.issue})
     }
 
     pub(super) fn view(&self, address: &str, pending: Option<&Transaction>) -> RunResult<Value> {
