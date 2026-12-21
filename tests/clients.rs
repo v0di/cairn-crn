@@ -521,7 +521,9 @@ fn trusted_wallet_uses_saved_fallback_and_keeps_the_preferred_node() {
         .execute(json!({"op":"refresh","wallet":true}), &[])
         .unwrap();
     assert_eq!(update["node"]["chain"]["height"], 0);
-    assert_eq!(update["node"]["walletSync"]["verifiedHeight"], 1);
+    assert_eq!(update["node"]["walletSync"]["verifiedHeight"], 0);
+    assert_eq!(update["node"]["walletSync"]["scannedHeight"], 0);
+    assert_eq!(update["node"]["walletSync"]["previousVerifiedHeight"], 1);
     assert_eq!(
         update["node"]["walletSync"]["problem"],
         "wallet-node-behind"
@@ -1317,7 +1319,8 @@ fn public_wallet_verifies_and_reserves_payments_without_an_authorized_identity()
     assert!(reopened.execute(json!({"op":"unlock"}), password).unwrap()["cachedView"].is_object());
     let cold = reopened.execute(refresh.clone(), &[]).unwrap();
     assert_eq!(cold["node"]["walletSync"]["verifiedHeight"], 16);
-    assert_eq!(cold["node"]["walletSync"]["scannedHeight"], 0);
+    assert_eq!(cold["node"]["walletSync"]["scannedHeight"], 8);
+    assert!(cold["node"]["walletSync"]["previousVerifiedHeight"].is_null());
     assert!(cold["view"].is_null());
     wait_until(|| {
         reopened.execute(refresh.clone(), &[]).unwrap()["view"]["balance"]
