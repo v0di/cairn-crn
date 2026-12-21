@@ -432,17 +432,27 @@ fn scoped_service_discovery_respects_chain_role_and_opt_out() {
             discovered(Service::WalletSync, true)
                 .is_ok_and(|peers| peers == [seed.peer, wallet.peer])
         });
-        assert_eq!(discovered(Service::Mining, false).unwrap(), [seed.peer]);
-        assert_eq!(discovered(Service::WalletSync, false).unwrap(), [seed.peer]);
+        // The previous probe sockets can briefly count against the per-host limit
+        // until the server reaps them. Keep the exact opt-out assertion on success.
+        for service in [Service::Mining, Service::WalletSync] {
+            await_result("opt-out uses the configured seed only", || {
+                discovered(service, false).is_ok_and(|peers| {
+                    assert_eq!(peers, [seed.peer]);
+                    true
+                })
+            });
+        }
         let requested = if network == Network::Mainnet {
             Network::Testnet
         } else {
             Network::Mainnet
         };
-        assert_eq!(
-            cairn::miner::probe_endpoint(requested, miner.peer.endpoint).unwrap(),
-            miner.peer
-        );
+        await_result("mining endpoint proves its actual network", || {
+            cairn::miner::probe_endpoint(requested, miner.peer.endpoint).is_ok_and(|peer| {
+                assert_eq!(peer, miner.peer);
+                true
+            })
+        });
         assert!(
             cairn::service_discovery::connect(
                 requested,
