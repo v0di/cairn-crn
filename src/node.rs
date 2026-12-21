@@ -223,6 +223,11 @@ pub struct Node {
 
 struct PeerSession<'a>(&'a AtomicUsize);
 
+struct OutboundWorker<'scope> {
+    task: thread::ScopedJoinHandle<'scope, ()>,
+    socket: Arc<Mutex<Option<TcpStream>>>,
+}
+
 impl<'a> PeerSession<'a> {
     fn new(count: &'a AtomicUsize) -> Self {
         count.fetch_add(1, Ordering::Relaxed);
@@ -602,7 +607,7 @@ impl Node {
     }
 
     pub fn follow(&self, peer: Peer, identity: &Identity, stop: &AtomicBool) {
-        self.follow_advertised(peer, identity, None, None, stop);
+        self.follow_advertised(peer, identity, None, None, stop, &Mutex::new(None));
     }
 
     pub fn follow_network(
@@ -651,11 +656,11 @@ impl Node {
     ) -> Result<()> {
         let service_endpoint = listen.reported();
         thread::scope(|scope| {
+            let mut running = BTreeMap::<Peer, OutboundWorker<'_>>::new();
             let result = (|| {
-                let mut running = BTreeMap::<Peer, thread::ScopedJoinHandle<'_, ()>>::new();
                 let mut renew_at = 0;
                 while !stop.load(Ordering::Relaxed) {
-                    running.retain(|_, worker| !worker.is_finished());
+                    running.retain(|_, worker| !worker.task.is_finished());
                     let time = now()?;
                     if (public.wallet_sync || public.mining)
                         && discovery::permitted(identity.network(), service_endpoint)
@@ -706,12 +711,21 @@ impl Node {
                             continue;
                         }
                         *group += 1;
-                        let worker = thread::Builder::new()
+                        let socket = Arc::new(Mutex::new(None));
+                        let outgoing = Arc::clone(&socket);
+                        let task = thread::Builder::new()
                             .name("cairn-peer".into())
                             .spawn_scoped(scope, move || {
-                                self.follow_advertised(peer, identity, Some(listen), expires, stop)
+                                self.follow_advertised(
+                                    peer,
+                                    identity,
+                                    Some(listen),
+                                    expires,
+                                    stop,
+                                    &outgoing,
+                                )
                             })?;
-                        running.insert(peer, worker);
+                        running.insert(peer, OutboundWorker { task, socket });
                     }
                     pause(stop, Duration::from_secs(1));
                 }
@@ -719,6 +733,13 @@ impl Node {
             })();
             if result.is_err() {
                 stop.store(true, Ordering::Relaxed);
+            }
+            for worker in running.values() {
+                if let Ok(mut socket) = worker.socket.lock()
+                    && let Some(socket) = socket.take()
+                {
+                    let _ = socket.shutdown(Shutdown::Both);
+                }
             }
             result
         })
@@ -731,6 +752,7 @@ impl Node {
         listen: Option<PeerListener>,
         expires: Option<u64>,
         stop: &AtomicBool,
+        outgoing: &Mutex<Option<TcpStream>>,
     ) {
         let mut delay = 1;
         let mut last_issue = String::new();
@@ -742,7 +764,14 @@ impl Node {
                 if expires.is_some() && !discovery::reachable_scope(peer.network, peer.endpoint) {
                     Err("peer-announcement-route".into())
                 } else {
-                    self.dial_peer(peer, identity, expires.is_none())
+                    self.dial_peer(peer, identity, expires.is_none(), |stream| {
+                        let mut slot = outgoing.lock().map_err(|_| "peer-socket-lock")?;
+                        if stop.load(Ordering::Relaxed) {
+                            return Err("peer-stop".into());
+                        }
+                        *slot = Some(stream.try_clone()?);
+                        Ok(())
+                    })
                 };
             if expires.is_none() {
                 match &dial {
@@ -793,6 +822,9 @@ impl Node {
                     pause(stop, Duration::from_millis(750));
                 }
             }
+            if let Ok(mut socket) = outgoing.lock() {
+                *socket = None;
+            }
             let mut byte = [0; 1];
             let _ = getrandom::getrandom(&mut byte);
             pause(
@@ -803,7 +835,13 @@ impl Node {
         }
     }
 
-    fn dial_peer(&self, peer: Peer, identity: &Identity, configured: bool) -> Result<Client> {
+    fn dial_peer(
+        &self,
+        peer: Peer,
+        identity: &Identity,
+        configured: bool,
+        register: impl FnOnce(&TcpStream) -> Result<()>,
+    ) -> Result<Client> {
         if peer.network != identity.network() {
             return Err("connection-identity-network".into());
         }
@@ -815,12 +853,13 @@ impl Node {
         if expected.is_none() && !configured {
             return Err("connection-server-pin".into());
         }
-        let client = Client::dial(
+        let client = Client::dial_registered(
             peer.endpoint,
             identity,
             Service::Peer,
             expected,
             Some(&self.traffic),
+            register,
         )?;
         let id = client.endpoint_id();
         if id == identity.id() {
@@ -1968,9 +2007,21 @@ impl Client {
         expected: Option<Digest>,
         traffic: Option<&Traffic>,
     ) -> Result<Self> {
+        Self::dial_registered(endpoint, identity, service, expected, traffic, |_| Ok(()))
+    }
+
+    fn dial_registered(
+        endpoint: SocketAddr,
+        identity: &Identity,
+        service: Service,
+        expected: Option<Digest>,
+        traffic: Option<&Traffic>,
+        register: impl FnOnce(&TcpStream) -> Result<()>,
+    ) -> Result<Self> {
         let socket = TcpStream::connect_timeout(&endpoint, CONNECT_TIME).map_err(|error| {
             io::Error::new(error.kind(), format!("connection-unreachable: {error}"))
         })?;
+        register(&socket)?;
         let meter = traffic.map(|traffic| traffic.meter(Some(endpoint)));
         let channel =
             Connector::new()?.connect_expected(socket, service, identity, expected, meter)?;
@@ -2498,6 +2549,70 @@ pub fn parse_invitation(text: &str) -> Result<Peer> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stopping_the_peer_manager_cancels_an_inflight_discovery_request() {
+        let network = Network::Regtest;
+        let path = std::env::temp_dir().join(format!(
+            "cairn-outgoing-stop-{}-{}.redb",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let node = Node::new(Store::create(network, &path).unwrap()).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let server_id = Identity::generate(network).unwrap();
+        let client_id = Identity::generate(network).unwrap();
+        let peer = Peer {
+            network,
+            endpoint: listener.local_addr().unwrap(),
+            id: server_id.id(),
+        };
+        let (received, wait) = std::sync::mpsc::channel();
+        let stop = AtomicBool::new(false);
+        let elapsed = thread::scope(|scope| {
+            scope.spawn(|| {
+                let mut conn = Listener::new()
+                    .unwrap()
+                    .accept(listener.accept().unwrap().0, &server_id, |role, _| {
+                        role == Service::Peer
+                    })
+                    .unwrap();
+                assert_eq!(conn.receive().unwrap()[0], ADVERTISE);
+                received.send(()).unwrap();
+                // A healthy transport can stall while servicing this request.
+                assert!(conn.receive().is_err());
+            });
+            let client_node = &node;
+            let client_key = &client_id;
+            let stopping = &stop;
+            let manager = scope.spawn(move || {
+                // A separate listen port represents the in-process node's endpoint.
+                client_node
+                    .follow_network(
+                        &[peer],
+                        client_key,
+                        "127.0.0.1:1".parse().unwrap(),
+                        stopping,
+                    )
+                    .unwrap();
+            });
+            let started = wait.recv_timeout(Duration::from_secs(15));
+            let start = Instant::now();
+            stop.store(true, Ordering::Relaxed);
+            manager.join().unwrap();
+            started.unwrap();
+            start.elapsed()
+        });
+        drop(node);
+        std::fs::remove_file(path).unwrap();
+        assert!(
+            elapsed < Duration::from_secs(5),
+            "stopping took {elapsed:?}"
+        );
+    }
 
     #[test]
     fn wildcard_listener_announces_the_session_address_without_changing_its_bind() {

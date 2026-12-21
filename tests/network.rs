@@ -770,21 +770,22 @@ fn five_nodes_sync_mine_relay_and_reorganize_over_authenticated_transport() {
             .authorize_payment(&mut source_wallet, &outbox)
             .is_err()
     );
-    stale
-        .review_payment(&mut source_wallet, &destination, amount, fee)
+    retry_state_contention(|| stale.review_payment(&mut source_wallet, &destination, amount, fee))
         .unwrap();
-    session
-        .review_payment(&mut source_wallet, &destination, amount, fee)
-        .unwrap();
+    retry_state_contention(|| {
+        session.review_payment(&mut source_wallet, &destination, amount, fee)
+    })
+    .unwrap();
     assert!(
         session
             .authorize_payment(&mut source_wallet, &existing)
             .is_err()
     );
     assert_eq!(std::fs::read(&existing).unwrap(), b"unchanged");
-    let review = session
-        .review_payment(&mut source_wallet, &destination, amount, fee)
-        .unwrap();
+    let review = retry_state_contention(|| {
+        session.review_payment(&mut source_wallet, &destination, amount, fee)
+    })
+    .unwrap();
     assert_eq!(review.total, 500_000_990);
     assert_eq!(review.input_count, 1);
     let draft = session
