@@ -58,6 +58,8 @@ The versioned scan checkpoint stores up to 64 MiB of active scan state, includin
 
 First progress and the first completed scan are saved promptly. During continued progress, writes are spaced at least 15 seconds apart, with a final save when the wallet locks, switches context, or closes normally. An interrupted process may repeat work performed since the last committed write. Missing, invalid, incompatible, or oversized scan files fall back to scanning from genesis. Slow or unavailable storage leaves the active in-memory scan usable. Wallet backups remain sufficient to recover funds. The scan cache is replaceable local data.
 
+On clean lock or exit, a fully scanned replacement chain flushes its verified header checkpoint when the previous checkpoint is on a displaced branch. A lower-work branch observed during a node rebuild cannot overwrite that checkpoint.
+
 In the isolated Regtest fixture, the wallet returned the last saved balance when it unlocked with the node stopped. A wrong password and a truncated balance file yielded no cached view. The restarted wallet reached the connected node's verified height in the first refresh with an authenticated checkpoint. Damaging its authentication tag restarted verification, which reached height 16 in the first refresh. A partial scan yielded no live wallet view in either case.
 
 Run `RUST_TEST_THREADS=1 cargo test --release --locked --test clients` to repeat the checks. The initial public-wallet fixture timed out while other builds were active. The focused retry with the wait location reported passed.

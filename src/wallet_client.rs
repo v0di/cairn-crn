@@ -1518,6 +1518,7 @@ impl Workspace {
         self.cancel_review();
         if let Some(scan) = &mut self.public_wallet {
             if let Some(wallet) = &self.selected {
+                scan.flush_replaced_checkpoint(&wallet.cache);
                 scan.remember_scan(&wallet.cache, true);
             }
             scan.lock();
@@ -1530,6 +1531,7 @@ impl Workspace {
             && public.identity().wallet == wallet.id
             && public.identity().reference == wallet.reference
         {
+            public.flush_replaced_checkpoint(&wallet.cache);
             public.remember_scan(&wallet.cache, true);
         }
     }
