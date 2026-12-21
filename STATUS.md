@@ -1,5 +1,7 @@
 # Cairn release status
 
+The 0.9.11 update enables signed service discovery by default in Miner and CLI Wallet, extends discovery to scoped local paths, and lets desktop Miner identify a manually entered endpoint’s network. See [automatic discovery](docs/INDEPENDENT_SERVICES.md#automatic-peer-discovery) for scope, trust, and failover.
+
 The 0.9.10 update addresses bootstrap-dependent local peering and misleading wallet heights when a node is rebuilt. The [operator guide](docs/INDEPENDENT_SERVICES.md#automatic-peer-discovery) covers scoped announcement exchange and [wallet synchronization](docs/LIVE_WALLET_VALIDATION.md#rebuilt-nodes-and-wallet-heights) covers the verified checkpoint behavior.
 
 The 0.9.9 wallet update batches compact filters and keeps verified public-chain scanning active on locked Public and Trusted connections. [Wallet synchronization](docs/LIVE_WALLET_VALIDATION.md#locked-wallet-scan) describes the lock boundary and the restart behavior.

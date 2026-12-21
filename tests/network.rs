@@ -292,10 +292,7 @@ fn public_jobs_scan_and_submit_across_isolated_nodes() {
             .is_ok_and(|status| status.tip == block.header.id())
     });
     headers.synchronize(&mut wallet, &stop).unwrap();
-    let mut wallets = [
-        wallet,
-        Client::connect_public(follower.peer, Service::WalletSync).unwrap(),
-    ];
+    let mut wallets = vec![wallet];
     let mut scan = WalletScan::new(network, [reward]);
     assert!(
         scan.synchronize(
@@ -307,6 +304,14 @@ fn public_jobs_scan_and_submit_across_isolated_nodes() {
         .is_err()
     );
     assert!(scan.balance(&headers).is_err());
+    drop(wallets);
+    let mut wallets: Vec<_> =
+        cairn::service_discovery::connect(network, &[seed.peer], Service::WalletSync, true, &stop)
+            .unwrap()
+            .into_iter()
+            .map(|(_, client)| client)
+            .collect();
+    assert_eq!(wallets.len(), 2);
     let scan_start = Instant::now();
     scan.synchronize(&headers, &mut wallets, FilterPolicy::RequireTwoNodes, &stop)
         .unwrap();
@@ -358,8 +363,100 @@ fn public_jobs_scan_and_submit_across_isolated_nodes() {
         started.elapsed().as_millis()
     );
     assert!(!scratch.0.join("wallet.cpw").exists());
+    let mut accepted = 0;
+    let mut found_both = false;
+    let mut kept_follower = false;
+    let mut failure = None;
+    cairn::miner::mine(
+        cairn::miner::Config {
+            network,
+            endpoints: &[seed.peer],
+            discover: true,
+            reward,
+            workers: 1,
+            memory_kib: pow::MEMORY_KIB,
+        },
+        &stop,
+        |event| match event {
+            cairn::miner::Event::Hashing { peers, .. } => {
+                found_both |= accepted == 0 && peers == 2;
+                kept_follower |= accepted == 1 && peers == 1;
+                true
+            }
+            cairn::miner::Event::Accepted { .. } => {
+                accepted += 1;
+                if accepted == 1 {
+                    assert!(seed.stop());
+                }
+                accepted < 2
+            }
+            cairn::miner::Event::Waiting(error) => {
+                failure = Some(error);
+                false
+            }
+            _ => true,
+        },
+    )
+    .unwrap();
+    assert_eq!(failure, None);
+    assert_eq!(accepted, 2);
+    assert!(found_both && kept_follower);
     assert!(follower.stop());
-    assert!(seed.stop());
+}
+
+#[test]
+fn scoped_service_discovery_respects_chain_role_and_opt_out() {
+    for network in [Network::Mainnet, Network::Testnet, Network::Regtest] {
+        let scratch = Scratch::new();
+        let key = Identity::generate(network).unwrap();
+        let mut seed = Process::start_with_public(&scratch.0.join("node-0.redb"), &key, None, "wm");
+        let mut miner =
+            Process::start_with_public(&scratch.0.join("node-1.redb"), &key, Some(seed.peer), "m");
+        let mut wallet =
+            Process::start_with_public(&scratch.0.join("node-2.redb"), &key, Some(seed.peer), "w");
+        let stop = AtomicBool::new(false);
+        let discovered = |service, enabled| {
+            cairn::service_discovery::connect(network, &[seed.peer], service, enabled, &stop).map(
+                |sessions| {
+                    sessions
+                        .into_iter()
+                        .map(|(peer, _)| peer)
+                        .collect::<Vec<_>>()
+                },
+            )
+        };
+        await_result("scoped mining offer on selected chain", || {
+            discovered(Service::Mining, true).is_ok_and(|peers| peers == [seed.peer, miner.peer])
+        });
+        await_result("scoped wallet offer on selected chain", || {
+            discovered(Service::WalletSync, true)
+                .is_ok_and(|peers| peers == [seed.peer, wallet.peer])
+        });
+        assert_eq!(discovered(Service::Mining, false).unwrap(), [seed.peer]);
+        assert_eq!(discovered(Service::WalletSync, false).unwrap(), [seed.peer]);
+        let requested = if network == Network::Mainnet {
+            Network::Testnet
+        } else {
+            Network::Mainnet
+        };
+        assert_eq!(
+            cairn::miner::probe_endpoint(requested, miner.peer.endpoint).unwrap(),
+            miner.peer
+        );
+        assert!(
+            cairn::service_discovery::connect(
+                requested,
+                &[seed.peer],
+                Service::Mining,
+                true,
+                &stop
+            )
+            .is_err()
+        );
+        assert!(wallet.stop());
+        assert!(miner.stop());
+        assert!(seed.stop());
+    }
 }
 
 #[test]

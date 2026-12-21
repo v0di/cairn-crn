@@ -71,6 +71,7 @@ pub(super) struct PublicWallet {
     wallet_ready: bool,
     issue: Option<&'static str>,
     sessions: Sessions,
+    discovery: service_discovery::Resolver,
     discover_after: Option<Instant>,
     next_seed: usize,
     scan_trust: Option<Digest>,
@@ -134,6 +135,7 @@ impl PublicWallet {
             wallet_ready: false,
             issue: None,
             sessions: Vec::new(),
+            discovery: service_discovery::Resolver::new(network, Service::WalletSync),
             discover_after: None,
             next_seed: 0,
             scan_trust,
@@ -256,11 +258,9 @@ impl PublicWallet {
                 .copied()
                 .collect();
             self.next_seed = (self.next_seed + count) % self.peers.len();
-            let connected = service_discovery::connect_pinned(
-                self.headers.tip().network,
+            let connected = self.discovery.resolve(
                 &seeds,
                 &self.peers,
-                Service::WalletSync,
                 self.mode == Mode::Public,
                 &stop,
                 Some(traffic),

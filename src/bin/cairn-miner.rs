@@ -10,13 +10,15 @@ use std::{
 };
 
 use cairn::{
-    Network, RunResult, address_connection, crypto, miner, pow, service_discovery::MAX_CONNECTIONS,
+    Network, RunResult, address_connection, crypto, miner, pow,
+    service_discovery::{DEFAULT_DISCOVERY, MAX_CONNECTIONS},
     transport::Service,
 };
 
 const HELP: &str = "Cairn Miner
   cairn-miner --network NETWORK --reward ADDRESS --node IP:PORT [--node IP:PORT ...]
-              [--trust-on-first-use] [--discover] [--workers N] [--memory-mib N] [--once]
+              [--trust-on-first-use] [--no-discover] [--workers N] [--memory-mib N] [--once]
+  Signed discovery is enabled by default on the selected network.
   Use --replace-node-trust IP:PORT to explicitly accept a changed node identity.
   Verified headers are cached per network. Use --state-dir DIR for an isolated cache.
   Available networks are mainnet, testnet and regtest. Use Ctrl+C to stop.
@@ -43,7 +45,7 @@ fn run(args: &[&str]) -> RunResult<()> {
     let mut endpoints = Vec::new();
     let mut workers = 1;
     let mut memory = None;
-    let mut discover = false;
+    let mut discover = DEFAULT_DISCOVERY;
     let mut once = false;
     let mut first_use = false;
     let mut replace = None;
@@ -80,6 +82,7 @@ fn run(args: &[&str]) -> RunResult<()> {
                 )
             }
             "--discover" => discover = true,
+            "--no-discover" => discover = false,
             "--once" => once = true,
             _ => return Err("unknown or repeated argument. See --help.".into()),
         }

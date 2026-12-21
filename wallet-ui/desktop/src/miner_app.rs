@@ -19,7 +19,7 @@ use cairn::{
     miner_profiles::{self, Profiles},
     node::{Client, Peer},
     pow,
-    service_discovery::MAX_CONNECTIONS,
+    service_discovery::{DEFAULT_DISCOVERY, MAX_CONNECTIONS},
     traffic::{Sampler, Traffic},
     transport::Service,
 };
@@ -53,6 +53,7 @@ struct MinerApp {
     node_input: String,
     node_connect: Option<Receiver<Result<EndpointReview, String>>>,
     node_trust: Option<(Peer, Option<Digest>)>,
+    node_saved_on: Option<Network>,
     reward: String,
     cpu_capacity: u16,
     workers: u16,
@@ -77,13 +78,14 @@ impl Default for MinerApp {
             node_input: String::new(),
             node_connect: None,
             node_trust: None,
+            node_saved_on: None,
             reward: String::new(),
             cpu_capacity: thread::available_parallelism()
                 .map_or(1, usize::from)
                 .min(64) as u16,
             workers: 1,
             memory_mib: pow::MEMORY_KIB / 1024,
-            discover: false,
+            discover: DEFAULT_DISCOVERY,
             appearance: egui::ThemePreference::System,
             tests: Vec::new(),
             node_results: Vec::new(),
@@ -285,10 +287,11 @@ impl MinerApp {
         let mut app = Self::default();
         match state_root {
             Ok(root) => {
-                match Profiles::new(&root).load() {
-                    Ok((network, endpoints)) => {
+                match Profiles::new(&root).settings() {
+                    Ok((network, endpoints, discover)) => {
                         app.network = network;
                         app.endpoints = endpoints;
+                        app.discover = discover;
                     }
                     Err(_) => app.error = "Could not read saved mining connections.".into(),
                 }
@@ -307,6 +310,8 @@ impl MinerApp {
         self.last_session = Snapshot::default();
         self.node_input.clear();
         self.node_trust = None;
+        self.node_connect = None;
+        self.node_saved_on = None;
         Ok(())
     }
 
@@ -321,9 +326,6 @@ impl MinerApp {
     }
 
     fn add_node(&mut self, peer: Peer) -> RunResult<()> {
-        if peer.network != self.network {
-            return Err("Choose a node on the current network.".into());
-        }
         if let Some(root) = &self.state_root {
             self.endpoints = Profiles::new(root).add(peer)?;
         } else {
@@ -331,6 +333,15 @@ impl MinerApp {
             self.endpoints.push(peer);
         }
         self.node_input.clear();
+        self.node_saved_on = (peer.network != self.network).then_some(peer.network);
+        Ok(())
+    }
+
+    fn set_discovery(&mut self, enabled: bool) -> RunResult<()> {
+        if let Some(root) = &self.state_root {
+            Profiles::new(root).set_discovery(enabled)?;
+        }
+        self.discover = enabled;
         Ok(())
     }
 
@@ -338,21 +349,27 @@ impl MinerApp {
         if self.node_connect.is_some() || self.job.is_some() {
             return Ok(());
         }
-        let requested = address_connection::target(self.network, &self.node_input)?;
+        let requested =
+            address_connection::target(self.network, &self.node_input).or_else(|error| {
+                if self.discover
+                    && self.network == Network::Regtest
+                    && !self.node_input.starts_with("cairn:")
+                {
+                    address_connection::target(Network::Testnet, &self.node_input)
+                } else {
+                    Err(error)
+                }
+            })?;
+        let detect_network = self.discover;
         if self
             .endpoints
             .iter()
-            .filter(|p| p.network == self.network)
-            .count()
-            >= MAX_CONNECTIONS
-            || self
-                .endpoints
-                .iter()
-                .any(|p| p.network == requested.network && p.endpoint == requested.endpoint)
+            .any(|p| p.network == requested.network && p.endpoint == requested.endpoint)
         {
             return Err("Remove the existing entry before adding this address again.".into());
         }
         let reviewed = self.node_trust.take();
+        self.node_saved_on = None;
         let (send, receive) = mpsc::sync_channel(1);
         let ctx = ctx.clone();
         thread::Builder::new()
@@ -362,10 +379,7 @@ impl MinerApp {
                     let book = address_connection::user_book()?;
                     if confirm {
                         let (peer, previous) = reviewed
-                            .filter(|(peer, _)| {
-                                peer.endpoint == requested.endpoint
-                                    && peer.network == requested.network
-                            })
+                            .filter(|(peer, _)| peer.endpoint == requested.endpoint)
                             .ok_or("node-trust-review-expired")?;
                         Client::connect_public(peer, Service::Mining)?.status()?;
                         book.remember(peer, previous)?;
@@ -384,13 +398,23 @@ impl MinerApp {
                                 error.to_string().as_str(),
                                 "connection-first-use-confirmation-required"
                                     | "connection-server-pin"
-                            ) =>
+                            ) || (detect_network
+                                && error.to_string() == "connection-network") =>
                         {
-                            let peer = Client::probe_public(
-                                requested.network,
-                                requested.endpoint,
-                                Service::Mining,
-                            )?;
+                            let peer = if detect_network && requested.id == [0; 64] {
+                                miner::probe_endpoint(requested.network, requested.endpoint)?
+                            } else {
+                                Client::probe_public(
+                                    requested.network,
+                                    requested.endpoint,
+                                    Service::Mining,
+                                )?
+                            };
+                            let previous = if peer.network == requested.network {
+                                previous
+                            } else {
+                                book.pin(peer.network, peer.endpoint)?
+                            };
                             Ok(EndpointReview::Confirm { peer, previous })
                         }
                         Err(error) => Err(error),
@@ -511,13 +535,10 @@ impl MinerApp {
                             .add_node(peer)
                             .err()
                             .map_or_else(String::new, |error| error.to_string()),
-                        Ok(EndpointReview::Confirm { peer, previous })
-                            if peer.network == self.network =>
-                        {
+                        Ok(EndpointReview::Confirm { peer, previous }) => {
                             self.node_trust = Some((peer, previous));
                             String::new()
                         }
-                        Ok(_) => String::new(),
                         Err(error) => error,
                     };
                 }

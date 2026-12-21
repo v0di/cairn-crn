@@ -307,10 +307,15 @@ fn miner_profiles_reopen_offline_and_preserve_other_networks_and_pins() {
     let test = connection(Network::Testnet, 13);
     let saved = Profiles::new(&profile.0);
     assert_eq!(saved.load().unwrap(), (Network::Regtest, Vec::new()));
+    let path = profile.0.join("connections.json");
+    std::fs::write(&path, br#"{"network":"regtest","nodes":[]}"#).unwrap();
+    assert!(saved.settings().unwrap().2);
+    saved.set_discovery(false).unwrap();
     saved.select_network(Network::Testnet).unwrap();
     saved.add(test).unwrap();
     saved.add(main).unwrap();
     let reopened = Profiles::new(&profile.0);
+    assert!(!reopened.settings().unwrap().2);
     assert_eq!(
         reopened.load().unwrap(),
         (Network::Testnet, vec![test, main])
@@ -319,7 +324,6 @@ fn miner_profiles_reopen_offline_and_preserve_other_networks_and_pins() {
     assert!(reopened.add(connection(Network::Regtest, 0)).is_err());
     assert_eq!(reopened.remove(test).unwrap(), [main]);
     assert_eq!(saved.load().unwrap(), (Network::Testnet, vec![main]));
-    let path = profile.0.join("connections.json");
     std::fs::write(&path, b"{").unwrap();
     assert!(reopened.load().is_err());
     assert!(reopened.add(test).is_err());

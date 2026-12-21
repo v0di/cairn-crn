@@ -1,7 +1,7 @@
 //! Signed capability advertisements. Authentication conveys no consensus authority.
 
 use std::{
-    collections::{BTreeSet, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     net::SocketAddr,
     sync::atomic::{AtomicBool, Ordering},
 };
@@ -20,6 +20,7 @@ const VALIDITY: u64 = 30 * 60;
 pub(crate) const RECORD_BYTES: usize = PREFIX + 4627;
 pub(crate) const MAX_RECORDS: u8 = 32;
 pub const MAX_CONNECTIONS: usize = 4;
+pub const DEFAULT_DISCOVERY: bool = true;
 
 #[derive(Clone, Copy, Debug)]
 pub struct ServiceRecord {
@@ -38,86 +39,157 @@ pub fn connect(
     discover: bool,
     stop: &AtomicBool,
 ) -> RunResult<Vec<(Peer, Client)>> {
-    connect_metered(network, configured, service, discover, stop, None)
+    Resolver::new(network, service).resolve(configured, configured, discover, stop, None)
 }
 
-pub(crate) fn connect_metered(
+/// Session-local signed referrals let clients continue after a bootstrap drops.
+/// They never become first-contact pins or cross the selected chain or service.
+pub(crate) struct Resolver {
     network: Network,
-    configured: &[Peer],
     service: Service,
-    discover: bool,
-    stop: &AtomicBool,
-    traffic: Option<&Traffic>,
-) -> RunResult<Vec<(Peer, Client)>> {
-    connect_pinned(
-        network, configured, configured, service, discover, stop, traffic,
-    )
+    offers: BTreeMap<Peer, ServiceRecord>,
 }
 
-pub(crate) fn connect_pinned(
-    network: Network,
-    configured: &[Peer],
-    pins: &[Peer],
-    service: Service,
-    discover: bool,
-    stop: &AtomicBool,
-    traffic: Option<&Traffic>,
-) -> RunResult<Vec<(Peer, Client)>> {
-    if configured.is_empty()
-        || configured.len() > MAX_CONNECTIONS
-        || configured.iter().any(|peer| peer.network != network)
-    {
-        return Err("service-seed-count-or-network".into());
+impl Resolver {
+    pub(crate) fn new(network: Network, service: Service) -> Self {
+        Self {
+            network,
+            service,
+            offers: BTreeMap::new(),
+        }
     }
-    let mut pending: VecDeque<_> = configured.iter().map(|peer| (*peer, false)).collect();
-    let mut seen = BTreeSet::new();
-    let mut groups = BTreeSet::new();
-    let mut sessions = Vec::new();
-    let mut failure = None;
-    for _ in 0..12 {
-        if stop.load(Ordering::Relaxed) {
-            return Err("connection-cancelled".into());
-        }
-        let Some((peer, learned)) = pending.pop_front() else {
-            break;
-        };
-        let group = discovery::address_group(peer.endpoint.ip());
-        if !seen.insert(peer.id)
-            || (learned && network != Network::Regtest && groups.contains(&group))
+
+    pub(crate) fn resolve(
+        &mut self,
+        configured: &[Peer],
+        pins: &[Peer],
+        discover: bool,
+        stop: &AtomicBool,
+        traffic: Option<&Traffic>,
+    ) -> RunResult<Vec<(Peer, Client)>> {
+        let mut sessions = Vec::new();
+        self.extend(&mut sessions, configured, pins, discover, stop, traffic)?;
+        Ok(sessions)
+    }
+
+    pub(crate) fn extend(
+        &mut self,
+        sessions: &mut Vec<(Peer, Client)>,
+        configured: &[Peer],
+        pins: &[Peer],
+        discover: bool,
+        stop: &AtomicBool,
+        traffic: Option<&Traffic>,
+    ) -> RunResult<()> {
+        if configured.is_empty()
+            || configured.len() > MAX_CONNECTIONS
+            || configured.iter().any(|peer| peer.network != self.network)
         {
-            continue;
+            return Err("service-seed-count-or-network".into());
         }
-        match Client::connect_public_metered(peer, service, traffic) {
-            Ok(mut client) => {
-                if discover && let Ok(records) = client.discovered_services(crate::now()) {
-                    pending.extend(records.into_iter().filter_map(|record| {
-                        let offered = match service {
-                            Service::WalletSync => record.services.wallet_sync,
-                            Service::Mining => record.services.mining,
-                            _ => false,
-                        };
-                        (offered
-                            && !pins.iter().any(|pin| {
-                                pin.endpoint == record.peer.endpoint && pin.id != record.peer.id
-                            }))
-                        .then_some((record.peer, true))
-                    }));
+        let now = crate::now();
+        self.offers.retain(|_, offer| offer.expires > now);
+        if discover {
+            for (_, client) in sessions.iter_mut() {
+                if stop.load(Ordering::Relaxed) {
+                    return Err("connection-cancelled".into());
                 }
-                groups.insert(group);
-                sessions.push((peer, client));
-                if sessions.len() == MAX_CONNECTIONS {
-                    break;
+                if let Ok(records) = client.discovered_services(crate::now()) {
+                    for record in records {
+                        self.remember(record, pins);
+                    }
                 }
             }
-            Err(error) => failure = Some(error),
         }
+        let mut pending: VecDeque<_> = configured.iter().map(|peer| (*peer, false)).collect();
+        if discover {
+            pending.extend(self.offers.keys().map(|peer| (*peer, true)));
+        }
+        let mut attempted = BTreeSet::new();
+        let mut groups: BTreeSet<_> = sessions
+            .iter()
+            .map(|(peer, _)| discovery::address_group(peer.endpoint.ip()))
+            .collect();
+        let mut failure = None;
+        let mut attempts = 0;
+        while let Some((peer, learned)) = pending.pop_front() {
+            if stop.load(Ordering::Relaxed) {
+                return Err("connection-cancelled".into());
+            }
+            if attempts == 12 || sessions.len() == MAX_CONNECTIONS {
+                break;
+            }
+            let group = discovery::address_group(peer.endpoint.ip());
+            if !attempted.insert(peer)
+                || sessions
+                    .iter()
+                    .any(|(active, _)| active.id == peer.id || active.endpoint == peer.endpoint)
+                || (learned
+                    && (!self.allowed(peer, pins)
+                        || self
+                            .offers
+                            .get(&peer)
+                            .is_none_or(|offer| offer.expires <= crate::now())
+                        || (discovery::scope(self.network, peer.endpoint)
+                            == Some(discovery::Scope::Global)
+                            && groups.contains(&group))
+                        || !discovery::reachable_scope(self.network, peer.endpoint)))
+            {
+                continue;
+            }
+            attempts += 1;
+            match Client::connect_public_metered(peer, self.service, traffic) {
+                Ok(mut client) => {
+                    if discover && let Ok(records) = client.discovered_services(crate::now()) {
+                        for record in records {
+                            if self.remember(record, pins) {
+                                pending.push_back((record.peer, true));
+                            }
+                        }
+                    }
+                    groups.insert(group);
+                    sessions.push((peer, client));
+                    if sessions.len() == MAX_CONNECTIONS {
+                        break;
+                    }
+                }
+                Err(error) => failure = Some(error),
+            }
+        }
+        if sessions.is_empty() {
+            return Err(failure.unwrap_or_else(|| "no-service-available".into()));
+        }
+        Ok(())
     }
-    if sessions.is_empty() {
-        return Err(failure.unwrap_or_else(|| "no-service-available".into()));
-    }
-    Ok(sessions)
-}
 
+    fn allowed(&self, peer: Peer, pins: &[Peer]) -> bool {
+        peer.network == self.network
+            && !pins
+                .iter()
+                .any(|pin| pin.endpoint == peer.endpoint && pin.id != peer.id)
+    }
+
+    fn remember(&mut self, record: ServiceRecord, pins: &[Peer]) -> bool {
+        let offered = match self.service {
+            Service::WalletSync => record.services.wallet_sync,
+            Service::Mining => record.services.mining,
+            _ => false,
+        };
+        if !offered || !self.allowed(record.peer, pins) || record.expires <= crate::now() {
+            return false;
+        }
+        if let Some(stored) = self.offers.get_mut(&record.peer) {
+            if record.issued > stored.issued {
+                *stored = record;
+            }
+        } else if self.offers.len() < usize::from(MAX_RECORDS) {
+            self.offers.insert(record.peer, record);
+        } else {
+            return false;
+        }
+        true
+    }
+}
 pub(crate) fn advertise(
     identity: &Identity,
     endpoint: SocketAddr,
@@ -126,7 +198,7 @@ pub(crate) fn advertise(
 ) -> RunResult<Vec<u8>> {
     let flags = u8::from(services.wallet_sync) | (u8::from(services.mining) << 1);
     let network = identity.network();
-    if flags == 0 || !discovery::permitted(network, endpoint) {
+    if flags == 0 || discovery::scope(network, endpoint).is_none() {
         return Err("service-advertisement-endpoint".into());
     }
     let expiry = clock.checked_add(VALIDITY).ok_or("advertisement-clock")?;
@@ -172,7 +244,7 @@ pub(crate) fn fields(
         || issued > clock.saturating_add(120)
         || expires <= clock
         || issued.checked_add(VALIDITY) != Some(expires)
-        || !discovery::permitted(network, endpoint)
+        || discovery::scope(network, endpoint).is_none()
     {
         return Err("service-advertisement-fields".into());
     }
@@ -198,4 +270,47 @@ pub(crate) fn fields(
         key,
         signature,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn learned_offers_cannot_override_pins_or_survive_expiry() {
+        let clock = crate::now();
+        let chain = Network::Testnet;
+        let key = Identity::generate(chain).unwrap();
+        let endpoint = "192.168.10.2:41000".parse().unwrap();
+        let raw = advertise(
+            &key,
+            endpoint,
+            PublicServices {
+                wallet_sync: false,
+                mining: true,
+            },
+            clock,
+        )
+        .unwrap();
+        let record = verify(chain, &raw, clock).unwrap();
+        assert!(verify(Network::Mainnet, &raw, clock).is_err());
+        assert!(verify(chain, &raw, clock + VALIDITY).is_err());
+        let mut miner = Resolver::new(chain, Service::Mining);
+        let mut wallet = Resolver::new(chain, Service::WalletSync);
+        let pinned = Peer {
+            id: [3; 64],
+            ..record.peer
+        };
+        assert!(!miner.remember(record, &[pinned]));
+        assert!(!wallet.remember(record, &[]));
+        assert!(!miner.remember(
+            ServiceRecord {
+                expires: clock,
+                ..record
+            },
+            &[]
+        ));
+        assert!(miner.remember(record, &[record.peer]));
+        assert_eq!(miner.offers.len(), 1);
+    }
 }

@@ -216,7 +216,7 @@ pub struct Node {
     last_peer_check: AtomicU64,
     wallet_sessions: AtomicUsize,
     mining_sessions: AtomicUsize,
-    service_catalog: Mutex<BTreeMap<Digest, (ServiceRecord, Vec<u8>)>>,
+    service_catalog: Mutex<BTreeMap<Peer, (ServiceRecord, Vec<u8>)>>,
     recent_filters: Mutex<VecDeque<(Digest, Arc<[u8]>)>>,
     traffic: Traffic,
 }
@@ -659,13 +659,10 @@ impl Node {
                     running.retain(|_, worker| !worker.is_finished());
                     let time = now()?;
                     if (public.wallet_sync || public.mining)
-                        && discovery::permitted(identity.network(), service_endpoint)
+                        && discovery::scope(identity.network(), service_endpoint).is_some()
                         && time >= renew_at
                     {
-                        let raw =
-                            service_discovery::advertise(identity, service_endpoint, public, time)?;
-                        let record = service_discovery::verify(identity.network(), &raw, time)?;
-                        self.remember_services(record, &raw, time)?;
+                        self.advertised_services(identity, service_endpoint, public, time)?;
                         renew_at = time.saturating_add(600);
                     }
                     let learned: Vec<_> = self
@@ -714,7 +711,7 @@ impl Node {
                                 self.follow_advertised(
                                     peer,
                                     identity,
-                                    Some(listen),
+                                    Some((listen, public)),
                                     expires,
                                     stop,
                                     Some(outgoing),
@@ -738,7 +735,7 @@ impl Node {
         &self,
         peer: Peer,
         identity: &Identity,
-        listen: Option<PeerListener>,
+        listen: Option<(PeerListener, PublicServices)>,
         expires: Option<u64>,
         stop: &AtomicBool,
         cancel: Option<Arc<AtomicBool>>,
@@ -875,27 +872,24 @@ impl Node {
         &self,
         client: &mut Client,
         identity: &Identity,
-        listen: Option<PeerListener>,
+        listen: Option<(PeerListener, PublicServices)>,
     ) -> Result<()> {
         let time = now()?;
         let path = client.channel.peer_path()?;
-        if let Some(endpoint) =
-            listen.and_then(|listen| listen.advertised(identity.network(), path))
+        if let Some((listen, services)) = listen
+            && let Some(endpoint) = listen.advertised(identity.network(), path)
         {
             let raw = discovery::announce(identity, endpoint, time)?;
             // Some NAT configurations yield a different observed IP. Those peers can still sync.
             let _ = client.checked(ADVERTISE, &raw);
-        }
-        let service = try_lock(&self.service_catalog)?
-            .get(&identity.id())
-            .filter(|(record, _)| record.expires > time)
-            .map(|(_, bytes)| bytes.clone());
-        if let Some(bytes) = service {
-            let _ = client.checked(ADVERTISE_SERVICE, &bytes);
+            if services.wallet_sync || services.mining {
+                let bytes = self.advertised_services(identity, endpoint, services, time)?;
+                let _ = client.checked(ADVERTISE_SERVICE, &bytes);
+            }
         }
         if let Ok(records) = client.raw_service_catalog() {
             for bytes in records.as_chunks::<{ service_discovery::RECORD_BYTES }>().0 {
-                let _ = self.learn_services(identity.network(), bytes, time, None);
+                let _ = self.learn_services(identity.network(), bytes, time, path, None);
             }
         }
         let raw = client.checked(PEERS, &[])?;
@@ -932,47 +926,110 @@ impl Node {
         self.lock()?.record_peers(new, time)
     }
 
+    fn advertised_services(
+        &self,
+        identity: &Identity,
+        endpoint: SocketAddr,
+        public: PublicServices,
+        time: u64,
+    ) -> Result<Vec<u8>> {
+        let peer = Peer {
+            network: identity.network(),
+            endpoint,
+            id: identity.id(),
+        };
+        if let Some(bytes) = self
+            .service_catalog
+            .lock()
+            .map_err(|_| "service-catalog-lock")?
+            .get(&peer)
+            .filter(|(record, _)| record.issued.saturating_add(600) > time)
+            .map(|(_, bytes)| bytes.clone())
+        {
+            return Ok(bytes);
+        }
+        let bytes = service_discovery::advertise(identity, endpoint, public, time)?;
+        let record = service_discovery::verify(peer.network, &bytes, time)?;
+        // A full relay catalog must not prevent the node from publishing its own offer.
+        self.remember_services(record, &bytes, time, true)?;
+        Ok(bytes)
+    }
+
     fn learn_services(
         &self,
         network: Network,
         raw: &[u8],
         time: u64,
-        direct: Option<(&Digest, IpAddr)>,
+        path: discovery::Path,
+        direct: Option<&Digest>,
     ) -> Result<()> {
         let (fields, _, _) = service_discovery::fields(network, raw, time)?;
-        if direct.is_some_and(|(id, ip)| {
-            fields.peer.id != *id || fields.peer.endpoint.ip() != ip.to_canonical()
-        }) {
+        if direct
+            .is_some_and(|id| fields.peer.id != *id || fields.peer.endpoint.ip() != path.remote)
+        {
             return Err("service-advertisement-observation".into());
         }
+        if !path.carries(network, fields.peer.endpoint) {
+            return Err("service-advertisement-scope".into());
+        }
         if try_lock(&self.service_catalog)?
-            .get(&fields.peer.id)
+            .get(&fields.peer)
             .is_some_and(|(known, _)| known.issued >= fields.issued)
         {
             return Ok(());
         }
         let record = service_discovery::verify(network, raw, time)?;
-        self.remember_services(record, raw, time)
+        self.remember_services(record, raw, time, false)
     }
 
-    fn remember_services(&self, record: ServiceRecord, raw: &[u8], time: u64) -> Result<()> {
+    fn remember_services(
+        &self,
+        record: ServiceRecord,
+        raw: &[u8],
+        time: u64,
+        local: bool,
+    ) -> Result<()> {
         let mut catalog = self
             .service_catalog
             .lock()
             .map_err(|_| "service-catalog-lock")?;
         catalog.retain(|_, (item, _)| item.expires > time);
         if catalog
-            .get(&record.peer.id)
+            .get(&record.peer)
             .is_some_and(|(known, _)| known.issued >= record.issued)
         {
             return Ok(());
         }
-        if catalog.len() >= usize::from(service_discovery::MAX_RECORDS)
-            && !catalog.contains_key(&record.peer.id)
+        if !local
+            && record.peer.network != Network::Regtest
+            && !catalog.contains_key(&record.peer)
+            && discovery::scope(record.peer.network, record.peer.endpoint)
+                != Some(discovery::Scope::Global)
+            && catalog
+                .keys()
+                .filter(|peer| {
+                    discovery::scope(peer.network, peer.endpoint) != Some(discovery::Scope::Global)
+                })
+                .count()
+                >= SCOPED_PEER_RECORDS
         {
-            return Err("service-catalog-full".into());
+            return Ok(());
         }
-        catalog.insert(record.peer.id, (record, raw.to_vec()));
+        if catalog.len() >= usize::from(service_discovery::MAX_RECORDS)
+            && !catalog.contains_key(&record.peer)
+        {
+            if !local {
+                return Ok(());
+            }
+            if let Some(oldest) = catalog
+                .iter()
+                .min_by_key(|(peer, (offer, _))| (peer.id == record.peer.id, offer.issued))
+                .map(|(peer, _)| *peer)
+            {
+                catalog.remove(&oldest);
+            }
+        }
+        catalog.insert(record.peer, (record, raw.to_vec()));
         Ok(())
     }
 
@@ -1134,7 +1191,9 @@ impl Node {
             let time = now()?;
             let catalog = try_lock(&self.service_catalog)?;
             let mut response = vec![OK, 0];
-            for (_, bytes) in catalog.values().filter(|(record, _)| record.expires > time) {
+            for (_, bytes) in catalog.values().filter(|(record, _)| {
+                record.expires > time && path.carries(record.peer.network, record.peer.endpoint)
+            }) {
                 response.extend_from_slice(bytes);
                 response[1] += 1;
             }
@@ -1144,7 +1203,7 @@ impl Node {
             && service == Service::Peer
         {
             let network = try_lock(&self.state)?.store.chain().network();
-            self.learn_services(network, payload, now()?, Some((peer, path.remote)))?;
+            self.learn_services(network, payload, now()?, path, Some(peer))?;
             return Ok(vec![OK]);
         }
         if matches!(service, Service::WalletSync | Service::Mining) {
@@ -2171,11 +2230,16 @@ impl Client {
     }
 
     pub fn discovered_services(&mut self, clock: u64) -> Result<Vec<ServiceRecord>> {
+        let path = self.channel.peer_path()?;
         let bytes = self.raw_service_catalog()?;
         let records = bytes.as_chunks::<{ service_discovery::RECORD_BYTES }>().0;
         Ok(records
             .iter()
-            .filter_map(|raw| service_discovery::verify(self.network, raw, clock).ok())
+            .filter_map(|raw| {
+                let record = service_discovery::verify(self.network, raw, clock).ok()?;
+                path.carries(self.network, record.peer.endpoint)
+                    .then_some(record)
+            })
             .collect())
     }
 

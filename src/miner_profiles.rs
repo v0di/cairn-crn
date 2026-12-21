@@ -10,7 +10,9 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Network, RunResult, address_connection, node::Peer, service_discovery::MAX_CONNECTIONS,
+    Network, RunResult, address_connection,
+    node::Peer,
+    service_discovery::{DEFAULT_DISCOVERY, MAX_CONNECTIONS},
     wallet_file,
 };
 
@@ -30,6 +32,12 @@ struct Entry {
 struct Record {
     network: String,
     nodes: Vec<Entry>,
+    #[serde(default = "default_discovery")]
+    discover: bool,
+}
+
+fn default_discovery() -> bool {
+    DEFAULT_DISCOVERY
 }
 
 pub struct Profiles(PathBuf);
@@ -40,10 +48,14 @@ impl Profiles {
     }
 
     pub fn load(&self) -> RunResult<(Network, Vec<Peer>)> {
+        self.settings().map(|(network, peers, _)| (network, peers))
+    }
+
+    pub fn settings(&self) -> RunResult<(Network, Vec<Peer>, bool)> {
         let metadata = match fs::symlink_metadata(&self.0) {
             Ok(metadata) => metadata,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                return Ok((Network::Regtest, Vec::new()));
+                return Ok((Network::Regtest, Vec::new(), DEFAULT_DISCOVERY));
             }
             Err(error) => return Err(error.into()),
         };
@@ -74,11 +86,11 @@ impl Profiles {
             validate_add(&peers, peer)?;
             peers.push(peer);
         }
-        Ok((Network::named(&record.network)?, peers))
+        Ok((Network::named(&record.network)?, peers, record.discover))
     }
 
     pub fn add(&self, peer: Peer) -> RunResult<Vec<Peer>> {
-        self.update(|_, peers| {
+        self.update(|_, peers, _| {
             validate_add(peers, peer)?;
             peers.push(peer);
             Ok(())
@@ -86,30 +98,39 @@ impl Profiles {
     }
 
     pub fn remove(&self, peer: Peer) -> RunResult<Vec<Peer>> {
-        self.update(|_, peers| {
+        self.update(|_, peers, _| {
             peers.retain(|item| *item != peer);
             Ok(())
         })
     }
 
     pub fn select_network(&self, network: Network) -> RunResult<Vec<Peer>> {
-        self.update(|current, _| {
+        self.update(|current, _, _| {
             *current = network;
             Ok(())
         })
     }
 
+    pub fn set_discovery(&self, enabled: bool) -> RunResult<()> {
+        self.update(|_, _, discover| {
+            *discover = enabled;
+            Ok(())
+        })?;
+        Ok(())
+    }
+
     fn update(
         &self,
-        edit: impl FnOnce(&mut Network, &mut Vec<Peer>) -> RunResult<()>,
+        edit: impl FnOnce(&mut Network, &mut Vec<Peer>, &mut bool) -> RunResult<()>,
     ) -> RunResult<Vec<Peer>> {
         let parent = self.0.parent().ok_or("mining connections directory")?;
         fs::create_dir_all(parent)?;
         let _lock = wallet_file::mutation_lock(&self.0)?;
-        let (mut network, mut peers) = self.load()?;
-        edit(&mut network, &mut peers)?;
+        let (mut network, mut peers, mut discover) = self.settings()?;
+        edit(&mut network, &mut peers, &mut discover)?;
         let bytes = serde_json::to_vec_pretty(&Record {
             network: network.name().into(),
+            discover,
             nodes: peers
                 .iter()
                 .map(|peer| Entry {

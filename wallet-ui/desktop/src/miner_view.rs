@@ -517,11 +517,14 @@ fn connections(app: &mut MinerApp, ui: &mut Ui, theme: Theme, snapshot: &Snapsho
                     network_name(peer.network),
                     peer.endpoint
                 ));
-                ui.label(if previous.is_some() {
+                ui.label(if previous.is_some_and(|id| id != peer.id) {
                     "The key changed. Verify the new identity with the operator before trusting it."
                 } else {
                     "The node proved possession of its key. Cairn cannot verify the operator."
                 });
+                if peer.network != app.network {
+                    ui.label("Save it for that network. The active mining network stays selected.");
+                }
             }
             let label = if trust { "Trust this node" } else { "Connect" };
             if style::action(ui, theme, label, Some(Icon::Plus), true, vec2(0., 35.)).clicked()
@@ -532,13 +535,23 @@ fn connections(app: &mut MinerApp, ui: &mut Ui, theme: Theme, snapshot: &Snapsho
                     .err()
                     .map_or_else(String::new, |error| error.to_string());
             }
-            style::toggle(
+            let mut discover = app.discover;
+            style::toggle(ui, theme, &mut discover, "Discover additional signed nodes");
+            if discover != app.discover
+                && let Err(error) = app.set_discovery(discover)
+            {
+                app.error = error.to_string();
+            }
+        });
+        if let Some(network) = app.node_saved_on {
+            style::signal(
                 ui,
                 theme,
-                &mut app.discover,
-                "Discover additional signed nodes",
+                &format!("Node saved for {}", network_name(network)),
+                theme.green,
+                13.,
             );
-        });
+        }
         if active {
             ui.label(
                 RichText::new(format!(

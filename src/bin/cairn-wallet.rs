@@ -27,12 +27,13 @@ const HELP: &str = "Cairn Wallet
   cairn-wallet --network NETWORK create WALLET
   cairn-wallet --network NETWORK restore|backup SOURCE DESTINATION
   cairn-wallet --network NETWORK address WALLET
-  cairn-wallet --network NETWORK [--node NODE ...] [--discover] balance|history WALLET
-  cairn-wallet --network NETWORK [--node NODE ...] [--discover] sign WALLET RECIPIENT AMOUNT_GRAINS FEE_GRAINS OUTBOX
-  cairn-wallet --network NETWORK [--node NODE ...] [--discover] broadcast OUTBOX
+  cairn-wallet --network NETWORK [--node NODE ...] [--no-discover] balance|history WALLET
+  cairn-wallet --network NETWORK [--node NODE ...] [--no-discover] sign WALLET RECIPIENT AMOUNT_GRAINS FEE_GRAINS OUTBOX
+  cairn-wallet --network NETWORK [--node NODE ...] [--no-discover] broadcast OUTBOX
   Use --node IP:PORT and --trust-on-first-use for a new address.
   Use --replace-node-trust IP:PORT to explicitly accept a changed node identity.
-  A scan checks filters across two nodes by default. Use --trust-configured-node with one personal node.";
+  A scan discovers signed nodes and checks filters across two nodes by default.
+  Use --trust-configured-node to restrict scanning to one personal node.";
 
 fn main() -> ExitCode {
     let args: Vec<_> = std::env::args().skip(1).collect();
@@ -56,7 +57,7 @@ fn run(args: &[&str]) -> RunResult<()> {
     let network = Network::named(name)?;
     let mut tail = tail;
     let mut nodes = Vec::new();
-    let mut discover = false;
+    let mut discover = None;
     let mut trusted = false;
     let mut first_use = false;
     let mut replace = None;
@@ -75,7 +76,11 @@ fn run(args: &[&str]) -> RunResult<()> {
                 rest
             }
             ["--discover", rest @ ..] => {
-                discover = true;
+                discover = Some(true);
+                rest
+            }
+            ["--no-discover", rest @ ..] => {
+                discover = Some(false);
                 rest
             }
             ["--trust-configured-node", rest @ ..] => {
@@ -85,7 +90,7 @@ fn run(args: &[&str]) -> RunResult<()> {
             _ => break,
         };
     }
-    if trusted && (discover || nodes.len() != 1) {
+    if trusted && (discover == Some(true) || nodes.len() != 1) {
         return Err(
             "single-node trust requires exactly one configured node and discovery disabled".into(),
         );
@@ -132,11 +137,16 @@ fn run(args: &[&str]) -> RunResult<()> {
     let stop = Arc::new(AtomicBool::new(false));
     let signal = Arc::clone(&stop);
     ctrlc::set_handler(move || signal.store(true, Ordering::Relaxed))?;
-    let mut clients: Vec<Client> =
-        service_discovery::connect(network, &nodes, Service::WalletSync, discover, &stop)?
-            .into_iter()
-            .map(|(_, client)| client)
-            .collect();
+    let mut clients: Vec<Client> = service_discovery::connect(
+        network,
+        &nodes,
+        Service::WalletSync,
+        discover.unwrap_or(!trusted),
+        &stop,
+    )?
+    .into_iter()
+    .map(|(_, client)| client)
+    .collect();
     if let ["broadcast", source] = tail {
         let mut bytes = Vec::new();
         std::fs::File::open(source)?

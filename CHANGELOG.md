@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.9.11
+
+- Enable Miner and public Wallet discovery by default. Nodes share signed mining and wallet services over the same scoped network paths used for P2P discovery.
+- Keep usable signed referrals during the connection session so Miner and Wallet can continue through a bootstrap outage. Preserve configured identity pins and provide an opt-out.
+- Identify the network of an entered Miner endpoint and save it under the verified network after review.
+
 ## 0.9.10
 
 - Discover reachable peers automatically through shared local and overlay-network bootstrap connections. Exchange signed endpoints before chain catch-up and keep scoped addresses out of public peer inventories.

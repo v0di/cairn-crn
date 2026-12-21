@@ -135,16 +135,6 @@ pub(crate) fn decode_endpoint(reader: &mut Reader<'_>) -> Result<SocketAddr> {
     Ok(SocketAddr::new(ip, u16::from_be_bytes(reader.fixed()?)))
 }
 
-pub(crate) fn permitted(network: Network, address: SocketAddr) -> bool {
-    // Wallet and miner service offers retain their public-only address policy.
-    scope(network, address)
-        == Some(if network == Network::Regtest {
-            Scope::Loopback
-        } else {
-            Scope::Global
-        })
-}
-
 pub(crate) fn scope(network: Network, address: SocketAddr) -> Option<Scope> {
     if address.port() == 0
         || matches!(address, SocketAddr::V6(v6) if v6.scope_id() != 0 || v6.flowinfo() != 0 || v6.ip().to_ipv4_mapped().is_some())
@@ -279,7 +269,6 @@ mod tests {
             assert_eq!(scope(network, address.parse().unwrap()), None);
         }
         let private = "192.168.10.4:4000".parse().unwrap();
-        assert!(!permitted(network, private));
         assert_eq!(scope(Network::Regtest, private), None);
     }
 }

@@ -2,6 +2,7 @@
 
 use std::{
     io,
+    net::SocketAddr,
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, AtomicU64, Ordering},
     thread,
@@ -12,7 +13,7 @@ use crate::{
     Digest, Network, RunResult, address_connection,
     header_chain::{CHECKPOINT_HEIGHT_LIMIT, HeaderChain},
     miner_cache::HeaderCache,
-    node::Peer,
+    node::{Client, Peer},
     pow, service_discovery,
     traffic::Traffic,
     transport::Service,
@@ -25,6 +26,27 @@ pub struct Config<'a> {
     pub reward: Digest,
     pub workers: u16,
     pub memory_kib: u32,
+}
+
+/// Identify the network of one user-supplied endpoint. A mismatch allows a
+/// probe of the other known networks. The result still requires normal trust.
+pub fn probe_endpoint(preferred: Network, endpoint: SocketAddr) -> RunResult<Peer> {
+    let mut candidates = [Network::Mainnet, Network::Testnet, Network::Regtest];
+    if let Some(index) = candidates.iter().position(|network| *network == preferred) {
+        candidates.swap(0, index);
+    }
+    let mut failure = None;
+    for network in candidates {
+        if address_connection::endpoint(network, &endpoint.to_string()).is_err() {
+            continue;
+        }
+        match Client::probe_public(network, endpoint, Service::Mining) {
+            Ok(peer) => return Ok(peer),
+            Err(error) if error.to_string() == "connection-network" => failure = Some(error),
+            Err(error) => return Err(error),
+        }
+    }
+    Err(failure.unwrap_or_else(|| "connection-endpoint-network".into()))
 }
 
 #[derive(Debug)]
@@ -214,6 +236,7 @@ fn mine_inner(
         running
     };
     let mut backoff = 1u16;
+    let mut discovery = service_discovery::Resolver::new(config.network, Service::Mining);
     let result = 'mining: loop {
         if stop.load(Ordering::Relaxed) {
             break Ok(());
@@ -228,6 +251,7 @@ fn mine_inner(
             &mut report,
             traffic,
             &mut checkpoint,
+            &mut discovery,
         );
         persist(&mut checkpoint, &headers, false, &mut report);
         match result {
@@ -268,11 +292,11 @@ fn round(
     report: &mut impl FnMut(Event) -> bool,
     traffic: Option<&Traffic>,
     checkpoint: &mut Option<Checkpoint>,
+    discovery: &mut service_discovery::Resolver,
 ) -> RunResult<Option<(u32, Digest)>> {
-    let mut sessions = service_discovery::connect_metered(
-        config.network,
+    let mut sessions = discovery.resolve(
         config.endpoints,
-        Service::Mining,
+        config.endpoints,
         config.discover,
         stop,
         traffic,
@@ -345,6 +369,7 @@ fn round(
     let mut clients = synced;
     let batch = u64::from(config.workers) * 16;
     let mut first = 0u64;
+    let mut discover_at = Instant::now() + Duration::from_secs(30);
     if !report(Event::Hashing {
         height: block.header.height,
         peers: clients.len(),
@@ -399,10 +424,9 @@ fn round(
                 }
             }
             if !accepted {
-                let mut fresh = service_discovery::connect_metered(
-                    config.network,
+                let mut fresh = discovery.resolve(
                     config.endpoints,
-                    Service::Mining,
+                    config.endpoints,
                     config.discover,
                     stop,
                     traffic,
@@ -430,6 +454,29 @@ fn round(
         });
         if clients.is_empty() || headers.tip().id() != tip {
             return Ok(None);
+        }
+        if config.discover
+            && clients.len() < service_discovery::MAX_CONNECTIONS
+            && Instant::now() >= discover_at
+        {
+            let before = clients.len();
+            discovery.extend(
+                &mut clients,
+                config.endpoints,
+                config.endpoints,
+                true,
+                stop,
+                traffic,
+            )?;
+            discover_at = Instant::now() + Duration::from_secs(30);
+            if clients.len() != before
+                && !report(Event::Hashing {
+                    height: block.header.height,
+                    peers: clients.len(),
+                })
+            {
+                return Ok(None);
+            }
         }
         first = last.checked_add(1).ok_or("mining-nonce-range")?;
     }
