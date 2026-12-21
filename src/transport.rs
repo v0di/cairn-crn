@@ -224,6 +224,7 @@ impl Listener {
             socket,
             ServerConnection::new(Arc::clone(&self.0))?.into(),
             meter,
+            None,
         )?;
         let exporter = tls.exporter()?;
         let address_mode = tls.conn.alpn_protocol() == Some(ADDRESS_ALPN);
@@ -319,6 +320,18 @@ impl Connector {
         expected_peer: Option<Digest>,
         meter: Option<Meter>,
     ) -> Result<Channel> {
+        self.connect_cancellable(socket, service, identity, expected_peer, meter, None)
+    }
+
+    pub(crate) fn connect_cancellable(
+        &self,
+        socket: TcpStream,
+        service: Service,
+        identity: &Identity,
+        expected_peer: Option<Digest>,
+        meter: Option<Meter>,
+        cancel: Option<Arc<AtomicBool>>,
+    ) -> Result<Channel> {
         if expected_peer.is_none() && service == Service::Wallet {
             return Err("connection-authorization".into());
         }
@@ -327,6 +340,7 @@ impl Connector {
             socket,
             ClientConnection::new(Arc::clone(&self.0), name)?.into(),
             meter,
+            cancel,
         )?;
         let exporter = tls.exporter()?;
         let address_mode = tls.conn.alpn_protocol() == Some(ADDRESS_ALPN);
@@ -456,10 +470,16 @@ struct Tls {
 }
 
 impl Tls {
-    fn establish(stream: TcpStream, mut conn: Connection, meter: Option<Meter>) -> Result<Self> {
+    fn establish(
+        stream: TcpStream,
+        mut conn: Connection,
+        meter: Option<Meter>,
+        cancel: Option<Arc<AtomicBool>>,
+    ) -> Result<Self> {
         stream.set_nonblocking(false)?;
         stream.set_nodelay(true)?;
         let mut socket = BudgetSocket::new(stream, meter);
+        socket.cancel = cancel;
         conn.set_buffer_limit(Some(64 * 1024));
         while conn.is_handshaking() {
             conn.complete_io(&mut socket)?;
@@ -559,6 +579,7 @@ struct BudgetSocket {
     read: usize,
     write: usize,
     meter: Option<Meter>,
+    cancel: Option<Arc<AtomicBool>>,
 }
 
 impl BudgetSocket {
@@ -569,6 +590,7 @@ impl BudgetSocket {
             read: HANDSHAKE_BYTES,
             write: HANDSHAKE_BYTES,
             meter,
+            cancel: None,
         }
     }
 
@@ -594,7 +616,12 @@ impl BudgetSocket {
     fn wait_for_frame(&self, start_wait: Duration, stop: Option<&AtomicBool>) -> io::Result<()> {
         let deadline = Instant::now() + start_wait;
         let mut pending = [0];
-        while !stop.is_some_and(|stop| stop.load(Ordering::Relaxed)) {
+        while !stop.is_some_and(|stop| stop.load(Ordering::Relaxed))
+            && !self
+                .cancel
+                .as_ref()
+                .is_some_and(|stop| stop.load(Ordering::Relaxed))
+        {
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
                 return Err(io::ErrorKind::TimedOut.into());
@@ -614,14 +641,49 @@ impl BudgetSocket {
         }
         Err(io::ErrorKind::ConnectionAborted.into())
     }
+
+    fn poll_io(
+        &self,
+        remaining: usize,
+        mut io: impl FnMut(&TcpStream, Duration) -> io::Result<usize>,
+    ) -> io::Result<usize> {
+        loop {
+            if self
+                .cancel
+                .as_ref()
+                .is_some_and(|stop| stop.load(Ordering::Relaxed))
+            {
+                return Err(io::ErrorKind::ConnectionAborted.into());
+            }
+            let timeout = self.timeout(remaining)?;
+            let timeout = if self.cancel.is_some() {
+                timeout.min(IDLE_CANCEL_POLL)
+            } else {
+                timeout
+            };
+            match io(&self.stream, timeout) {
+                Err(error)
+                    if self.cancel.is_some()
+                        && matches!(
+                            error.kind(),
+                            io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                        ) =>
+                {
+                    continue;
+                }
+                outcome => return outcome,
+            }
+        }
+    }
 }
 
 impl Read for BudgetSocket {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        self.stream
-            .set_read_timeout(Some(self.timeout(self.read)?))?;
         let length = buffer.len().min(self.read);
-        let got = self.stream.read(&mut buffer[..length])?;
+        let got = self.poll_io(self.read, |mut stream, timeout| {
+            stream.set_read_timeout(Some(timeout))?;
+            stream.read(&mut buffer[..length])
+        })?;
         self.read -= got;
         if let Some(meter) = &self.meter {
             meter.read(got);
@@ -632,9 +694,11 @@ impl Read for BudgetSocket {
 
 impl Write for BudgetSocket {
     fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
-        self.stream
-            .set_write_timeout(Some(self.timeout(self.write)?))?;
-        let written = self.stream.write(&buffer[..buffer.len().min(self.write)])?;
+        let length = buffer.len().min(self.write);
+        let written = self.poll_io(self.write, |mut stream, timeout| {
+            stream.set_write_timeout(Some(timeout))?;
+            stream.write(&buffer[..length])
+        })?;
         self.write -= written;
         if let Some(meter) = &self.meter {
             meter.write(written);

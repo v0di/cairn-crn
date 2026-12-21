@@ -3,7 +3,7 @@
 ## 0.9.10
 
 - Discover reachable peers automatically through shared local and overlay-network bootstrap connections. Exchange signed endpoints before chain catch-up and keep scoped addresses out of public peer inventories.
-- Close active outgoing peer sockets when stopping a node so shutdown can interrupt an in-flight discovery request.
+- Cancel outgoing peer I/O when stopping a node so shutdown can interrupt an in-flight discovery request.
 - Show the connected node’s chain height separately from the wallet’s verified height. A rebuilt node on an earlier verified block shows a catch-up warning and payments remain paused until a usable source serves the verified tip.
 
 ## 0.9.9
