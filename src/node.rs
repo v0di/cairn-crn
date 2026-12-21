@@ -2795,8 +2795,9 @@ mod tests {
                 let connected = introduced
                     && wait(|| {
                         nodes[1..].iter().all(|(node, _, _, _, _)| {
-                            let status = node.local_status().unwrap();
-                            status.peer_count == 1 && status.peer_sessions >= 2
+                            node.local_status().is_ok_and(|status| {
+                                status.peer_count == 1 && status.peer_sessions >= 2
+                            })
                         })
                     });
                 for (_, _, _, _, stop) in &nodes[1..] {
