@@ -535,10 +535,12 @@ impl Wallet {
             self.last_input = Instant::now();
         }
         self.watch_wallet_state(ctx);
+        let payment_status = (self.page == Page::Result && !self.locked())
+            .then(|| self.forms.outgoing["txid"].as_str())
+            .flatten();
         if self.service.is_some()
             && !self.lock_pending
-            && self.watch_scope.is_none()
-            && !self.watch_pending
+            && (payment_status.is_some() || (self.watch_scope.is_none() && !self.watch_pending))
             && self.busy.is_none()
             && !self.refresh_pending
             && Instant::now() >= self.next_refresh
@@ -546,11 +548,7 @@ impl Wallet {
         {
             self.next_refresh = Instant::now() + Duration::from_secs(6);
 
-            let result_id = self.forms.outgoing["txid"].as_str();
-            let (kind, command) = if self.page == Page::Result
-                && !self.locked()
-                && let Some(id) = result_id
-            {
+            let (kind, command) = if let Some(id) = payment_status {
                 (
                     "payment-status",
                     Command::Call(
@@ -1581,6 +1579,7 @@ impl Wallet {
                 let date = date(row["time"].as_u64(), true).unwrap_or_else(|| {
                     row["height"]
                         .as_u64()
+                        .filter(|height| *height > 0)
                         .map(|v| format!("Block {v}"))
                         .unwrap_or_else(|| "—".into())
                 });
@@ -2547,6 +2546,47 @@ use cairn_wallet_desktop::headless_frame;
 
 #[cfg(test)]
 mod interface_tests {
+    #[test]
+    fn restored_payment_offers_retry_before_a_status_reply() {
+        let ctx = egui::Context::default();
+        let mut app = Wallet::new(&ctx, PathBuf::new());
+        let theme = Theme::new(false);
+        app.profile = json!({"uncertain":"saved-payment","locked":false});
+        app.forms.outgoing = json!({"txid":"earlier-payment","state":"confirmed"});
+        app.page = Page::Details;
+        let _ = crate::headless_frame(&ctx, egui::RawInput::default(), |ui| {
+            app.send_details(ui, theme);
+        });
+        assert!(app.page == Page::Result);
+        assert_eq!(app.forms.outgoing["txid"], "saved-payment");
+        assert_eq!(app.forms.outgoing["state"], "unknown");
+        assert_eq!(app.forms.outgoing["uncertain"], true);
+
+        let shows_retry = |app: &mut Wallet| {
+            crate::headless_frame(&ctx, egui::RawInput::default(), |ui| {
+                app.result(ui, theme);
+            })
+            .shapes
+            .iter()
+            .any(|shape| {
+                matches!(&shape.shape, egui::Shape::Text(text)
+                    if text.galley.text() == "Retry same transaction")
+            })
+        };
+        assert!(shows_retry(&mut app));
+        app.apply_route_reply(
+            "payment-status",
+            json!({"txid":"earlier-payment","state":"confirmed","confirmations":4}),
+        );
+        assert!(shows_retry(&mut app));
+        app.apply_route_reply(
+            "payment-status",
+            json!({"txid":"saved-payment","state":"confirmed","confirmations":1}),
+        );
+        assert!(!shows_retry(&mut app));
+        assert!(app.profile["uncertain"].is_null());
+    }
+
     #[test]
     #[ignore = "local render measurement"]
     fn activity_render_measurement() {

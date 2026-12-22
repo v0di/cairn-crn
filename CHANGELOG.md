@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.9.13
+
+- Restore **Retry same transaction** when reopening an unresolved payment in the desktop Wallet. The wallet retries the original signed payment by transaction ID.
+- Check payment status while background wallet synchronization runs. Keep the result tied to the selected wallet and transaction.
+- Show a dash in the date column for unconfirmed desktop Activity rows without a timestamp.
+
 ## 0.9.12
 
 - Keep wallet verification and scanning on the branch available from connected nodes when an encrypted checkpoint contains previously verified work. Remain read-only until a source serves the winning verified chain.

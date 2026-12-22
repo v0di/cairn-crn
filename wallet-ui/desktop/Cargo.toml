@@ -1,6 +1,6 @@
 [package]
 name = "cairn-wallet-desktop"
-version = "0.9.12"
+version = "0.9.13"
 edition = "2024"
 rust-version = "1.100"
 license = "MIT"

@@ -1311,8 +1311,13 @@ impl Wallet {
 
     pub(super) fn send_details(&mut self, ui: &mut Ui, t: Theme) {
         if self.profile["uncertain"].is_string() {
-            if self.forms.outgoing.is_null() {
-                self.forms.outgoing = json!({"txid":self.profile["uncertain"],"uncertain":true});
+            if self.forms.outgoing["txid"] != self.profile["uncertain"] {
+                self.forms.outgoing = json!({
+                    "txid": self.profile["uncertain"],
+                    "uncertain": true,
+                    "state": "unknown",
+                });
+                self.next_refresh = Instant::now();
             }
             self.page = Page::Result;
             return;
