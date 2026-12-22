@@ -1,5 +1,7 @@
 # Cairn release status
 
+The current validation workflow runs a bounded network endurance check against the active protocol, adds Linux storage fault checks, and exercises the privacy scanner on Windows. See [verification entry points](BUILD.md#peer-stability-and-storage-faults) for local commands and the workload that replaces the retired peer-stability script.
+
 The 0.9.12 update separates live wallet progress from previously verified chain work, keeps healthy synchronization sessions, ranks mining providers by tip and response time, and reports distinct P2P peers. See [wallet synchronization](docs/LIVE_WALLET_VALIDATION.md#rebuilt-nodes-and-wallet-heights).
 
 The 0.9.11 update enables signed service discovery by default in Miner and CLI Wallet, extends discovery to scoped local paths, and lets desktop Miner identify a manually entered endpoint’s network. See [automatic discovery](docs/INDEPENDENT_SERVICES.md#automatic-peer-discovery) for scope, trust, and failover.

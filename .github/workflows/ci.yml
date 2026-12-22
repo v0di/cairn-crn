@@ -4,6 +4,8 @@ on:
   push:
   pull_request:
   workflow_dispatch:
+  schedule:
+    - cron: '23 4 * * 2'
 
 permissions:
   contents: read
@@ -34,9 +36,42 @@ jobs:
       - run: cargo test --release --locked --all-targets --all-features
         env:
           RUST_TEST_THREADS: '1'
+      - if: runner.os == 'Linux'
+        name: Exercise sustained synchronization and peer recovery
+        run: cargo test --release --locked --test clients sustained_authenticated_sync_and_reconnect -- --exact --ignored --nocapture
+        env:
+          CAIRN_ENDURANCE_SECONDS: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '120' || '45' }}
       - run: cargo test --release --locked --manifest-path wallet-ui/desktop/Cargo.toml
       - run: cargo test --release --locked --manifest-path mobile/rust/Cargo.toml
       - run: cargo build --release --locked --manifest-path wallet-ui/desktop/Cargo.toml
+      - if: runner.os == 'Linux'
+        name: Verify archive recovery on disposable storage
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --release --locked --bin cairn
+          fixtures="$(mktemp -d)"
+          mounted=0
+          created=0
+          cleanup() {
+            if ((mounted)); then sudo umount /cairn-full; fi
+            if ((created)); then sudo rmdir /cairn-full; fi
+            rm -f -- "$fixtures/cairn"
+            rmdir -- "$fixtures"
+          }
+          trap cleanup EXIT
+          chmod 755 "$fixtures"
+          install -m 755 target/release/cairn "$fixtures/cairn"
+          sudo mkdir -m 755 /cairn-full
+          created=1
+          sudo mount -t tmpfs -o size=8m,mode=1777 tmpfs /cairn-full
+          mounted=1
+          sudo -u nobody sh tools/test-storage-faults-linux.sh "$fixtures/cairn" recover-db
+          sudo -u nobody sh tools/test-disk-full-linux.sh "$fixtures/cairn" recover-db
+      - if: runner.os == 'Windows'
+        name: Verify privacy scanner against release fixtures
+        shell: pwsh
+        run: ./tools/test-privacy.ps1 -RunDirectory (Join-Path $env:RUNNER_TEMP 'cairn-privacy-fixtures')
 
   android:
     runs-on: windows-latest

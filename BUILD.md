@@ -2,7 +2,19 @@
 
 ## Current verification entry points
 
-Use the commands in this guide with the current `cairn` and standalone Node, Wallet, and Miner binaries. Older records still refer to pre-cutover profile and gateway commands. `test-37m-reset.ps1`, `test-address-listener.ps1`, `test-peer-churn.ps1`, `test-peer-stability.ps1`, `test-profile-migration.ps1`, and `measure-sync.ps1` are historical fixtures for those earlier binaries. For the current protocol, use the chain, network and transport test targets, `verify-networks.ps1`, and `repeat-network.ps1`.
+Use the commands in this guide with the current `cairn` and standalone Node, Wallet, and Miner binaries. Older records still refer to pre-cutover profile and gateway commands. `test-37m-reset.ps1`, `test-address-listener.ps1`, `test-peer-churn.ps1`, `test-profile-migration.ps1`, and `measure-sync.ps1` describe earlier binaries. For the current protocol, use the chain, network and transport test targets, `verify-networks.ps1`, and `repeat-network.ps1`.
+
+### Peer stability and storage faults
+
+Run the bounded authenticated workload from the current source:
+
+```sh
+cargo test --release --locked --test clients sustained_authenticated_sync_and_reconnect -- --exact --ignored --nocapture
+```
+
+The workload samples two nodes throughout three periods of synchronization, checks the wallet against independently calculated rewards, restarts a follower on its saved profile, and replays both archives. It defaults to 90 seconds of observation and accepts `CAIRN_ENDURANCE_SECONDS` from 30 through 300. On Windows, use `tools/repeat-network.ps1 -Scenario Endurance -NetworkTest CLIENT_TEST_EXECUTABLE -Repeats 1 -Evidence NEW_EVIDENCE_FILE` to collect process resource peaks and the fixture's relay, wallet scan, restart and storage readings. This workload replaces the peer-stability script for retired gateway commands. Its original script and results remain available in Git history.
+
+GitHub Actions runs a 45-second workload on Linux for ordinary changes and a 120-second workload on scheduled or manual runs. The Linux job also runs the read-only, truncated data, link and disk-exhaustion checks in disposable storage. The Windows job exercises the release privacy fixtures.
 
 Install Rust with rustup. The repository pins Rust 1.100.0. Cargo uses the committed lockfiles.
 

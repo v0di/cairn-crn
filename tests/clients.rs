@@ -1,6 +1,8 @@
 use cairn::{
     Network, crypto,
+    header_chain::HeaderChain,
     ledger::Block,
+    light_wallet::{FilterPolicy, WalletScan},
     node,
     operator::{Launch, RunningNode},
     pow::{self, MEMORY_KIB},
@@ -32,6 +34,174 @@ impl Drop for Profile {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
+}
+
+#[test]
+#[ignore = "bounded multi-node endurance workload"]
+fn sustained_authenticated_sync_and_reconnect() {
+    let seconds = std::env::var("CAIRN_ENDURANCE_SECONDS").map_or(90, |value| {
+        value.parse::<u64>().expect("endurance duration")
+    });
+    assert!((30..=300).contains(&seconds));
+    let profile = Profile::new();
+    let network = Network::Regtest;
+    let config = |name: &str, bootstrap| Launch {
+        network,
+        directory: profile.0.join(name),
+        bind: "127.0.0.1:0".parse().unwrap(),
+        advertise: None,
+        bootstrap,
+        wallet_ids: Default::default(),
+        open_peers: true,
+        prune: None,
+    };
+    let services = node::PublicServices {
+        wallet_sync: true,
+        mining: true,
+    };
+    let password = b"disposable endurance node";
+    let mut source =
+        RunningNode::start_with_services(config("source", vec![]), password, true, services)
+            .unwrap();
+    let source_peer = source.advertised_peer();
+    let mut follower_config = config("follower", vec![source_peer]);
+    let mut follower =
+        RunningNode::start_with_services(follower_config.clone(), password, true, services)
+            .unwrap();
+    follower_config.bind = follower.listen();
+    let follower_peer = follower.advertised_peer();
+    wait_until(|| {
+        source
+            .local_status()
+            .is_ok_and(|status| status.peer_count == 1)
+            && follower
+                .local_status()
+                .is_ok_and(|status| status.peer_count == 1)
+    });
+
+    let owner = [17; 64];
+    let stop = AtomicBool::new(false);
+    let mut headers = HeaderChain::new(network).unwrap();
+    let mut scan = WalletScan::new(network, [owner]);
+    let wallet_client =
+        |peer| node::Client::connect_public(peer, cairn::transport::Service::WalletSync);
+    let mut clients = [wallet_client(follower_peer).unwrap()];
+    let started = Instant::now();
+    let mut expected = source.status().unwrap();
+    let mut samples = 0;
+    let mut reconnect_ms = 0;
+    let mut sync_ms = Vec::new();
+    let mut scans_ms = Vec::new();
+    for phase in 0..3 {
+        if phase == 1 {
+            let before = Instant::now();
+            assert_eq!(clients[0].status().unwrap(), expected);
+            // Drop the client before stopping its disposable node.
+            drop(clients);
+            follower.stop().unwrap();
+            drop(follower);
+            wait_until(|| {
+                source
+                    .local_status()
+                    .is_ok_and(|status| status.peer_count == 0)
+            });
+            follower = RunningNode::start_with_services(
+                follower_config.clone(),
+                password,
+                false,
+                services,
+            )
+            .unwrap();
+            assert_eq!(follower.advertised_peer(), follower_peer);
+            wait_until(|| {
+                source
+                    .local_status()
+                    .is_ok_and(|status| status.peer_count == 1)
+                    && follower
+                        .local_status()
+                        .is_ok_and(|status| status.peer_count == 1)
+            });
+            reconnect_ms = before.elapsed().as_millis();
+            clients = [wallet_client(follower_peer).unwrap()];
+        }
+        let height = expected.height;
+        source.mine(owner, 1, 64).unwrap();
+        wait_until(|| source.status().is_ok_and(|status| status.height > height));
+        source.stop_mining().unwrap();
+        expected = source.status().unwrap();
+        let before = Instant::now();
+        wait_until(|| follower.status().is_ok_and(|status| status == expected));
+        sync_ms.push(before.elapsed().as_millis());
+        let before = Instant::now();
+        headers.synchronize(&mut clients[0], &stop).unwrap();
+        scan.synchronize(
+            &headers,
+            &mut clients,
+            FilterPolicy::TrustConfiguredNode,
+            &stop,
+        )
+        .unwrap();
+        scans_ms.push(before.elapsed().as_millis());
+        let balance = scan.balance(&headers).unwrap();
+        assert_eq!(balance.status, expected);
+        assert_eq!(
+            balance.spendable + balance.immature,
+            u64::from(expected.height) * 5_000_000_000
+        );
+        let deadline = started + Duration::from_secs(seconds * (phase + 1) / 3);
+        loop {
+            assert_eq!(clients[0].status().unwrap(), expected);
+            assert_eq!(
+                wallet_client(source_peer).unwrap().status().unwrap(),
+                expected
+            );
+            for node in [&source, &follower] {
+                wait_until(|| match node.local_status() {
+                    Ok(status) => {
+                        assert_eq!(status.peer_count, 1);
+                        true
+                    }
+                    Err(error)
+                        if error.downcast_ref::<std::io::Error>().is_some_and(|error| {
+                            error.kind() == std::io::ErrorKind::WouldBlock
+                        }) =>
+                    {
+                        false
+                    }
+                    Err(error) => panic!("cannot sample disposable node status: {error}"),
+                });
+            }
+            samples += 1;
+            if Instant::now() >= deadline {
+                break;
+            }
+            thread::sleep(Duration::from_secs(1));
+        }
+    }
+    drop(clients);
+    follower.stop().unwrap();
+    source.stop().unwrap();
+    drop((follower, source));
+    let mut disk_bytes = Vec::new();
+    for name in ["source", "follower"] {
+        let file = profile.0.join(name).join("chain.redb");
+        let archive = Store::open(network, &file, cairn::now()).unwrap();
+        archive.verify(cairn::now()).unwrap();
+        assert_eq!(archive.tip_id(), expected.tip);
+        disk_bytes.push(std::fs::metadata(file).unwrap().len());
+    }
+    eprintln!(
+        "CAIRN_ENDURANCE {}",
+        json!({
+            "seconds": started.elapsed().as_secs_f64(),
+            "sampleCount": samples,
+            "blocks": expected.height,
+            "relayMs": sync_ms,
+            "walletRefreshMs": scans_ms,
+            "restartMs": reconnect_ms,
+            "archiveBytes": disk_bytes,
+        })
+    );
 }
 
 #[test]

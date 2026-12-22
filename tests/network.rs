@@ -122,16 +122,23 @@ impl Process {
     }
 
     fn stop(&mut self) -> bool {
-        if let Some(mut input) = self.child.stdin.take() {
-            let _ = input.write_all(b"stop\n");
+        if let Some(mut input) = self.child.stdin.take()
+            && let Err(error) = input.write_all(b"stop\n")
+        {
+            eprintln!("fixture stop request for PID {}: {error}", self.child.id());
         }
+        let process = self.child.id();
         let start = Instant::now();
         while start.elapsed() < TIMEOUT {
             if let Some(status) = self.child.try_wait().unwrap() {
+                if !status.success() {
+                    eprintln!("fixture PID {process} exited with {status}");
+                }
                 return status.success();
             }
             thread::sleep(Duration::from_millis(20));
         }
+        eprintln!("fixture PID {process} exceeded the {TIMEOUT:?} shutdown deadline");
         let _ = self.child.kill();
         let _ = self.child.wait();
         false
