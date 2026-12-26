@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.9.14
+
+- Enable **Sync all saved wallets** by default in Wallet settings. Public and Trusted connections scan known wallets on the current network while the app is open.
+- Reuse verified headers and keep separate wallet scans in memory. Switching wallets still requires authentication and a current node check.
+- Speed up desktop header verification, retain the latest verified checkpoint on clean exit, and allow bounded WalletSync request bursts.
+
 ## 0.9.13
 
 - Restore **Retry same transaction** when reopening an unresolved payment in the desktop Wallet. The wallet retries the original signed payment by transaction ID.

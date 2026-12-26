@@ -41,6 +41,14 @@ struct Preferences {
     wallet: Option<String>,
     node: Option<String>,
     directory: Option<PathBuf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sync_all_wallets: Option<bool>,
+}
+
+impl Preferences {
+    fn sync_all(&self) -> bool {
+        self.sync_all_wallets.unwrap_or(true)
+    }
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -204,6 +212,17 @@ impl Workspace {
         }
         match op {
             "workspace" => self.profile(&prefs),
+            "set-sync-all-wallets" => {
+                let enabled = request["enabled"].as_bool().ok_or("wallet-sync-setting")?;
+                self.edit(&prefs, |next| {
+                    next.sync_all_wallets = Some(enabled);
+                    Ok(())
+                })?;
+                if !enabled && let Some(public) = &mut self.public_wallet {
+                    public.clear_background();
+                }
+                Ok(json!({"syncAllWallets":enabled}))
+            }
             "switch-network" => {
                 *self = Self::open(&self.base, text(&request, "network")?)?;
                 self.profile(&self.preferences()?)
@@ -229,7 +248,7 @@ impl Workspace {
                         next.wallet = Some(id.to_owned());
                         Ok(())
                     })?;
-                    self.lock();
+                    self.change_wallet(&prefs);
                 }
                 self.profile(&self.preferences()?)
             }
@@ -575,7 +594,7 @@ impl Workspace {
             None
         };
         Ok(
-            json!({"network":self.network.name(),"hasWallet":current.is_some(),"locked":self.selected.is_none(),"name":current.map(|row| &row["name"]),"walletId":current.map(|row| &row["id"]),"wallets":wallets,"address":address,"endpoint":endpoint,"mode":self.mode(prefs),"nodes":nodes,"savedCatalog":nodes,"walletDirectory":directory,"walletDirectoryIssue":issue,"lastContact":self.last_contact,"uncertain":pending,"connectionIdentity":self.identity_public(),"localConnection":self.local_peer.is_some()}),
+            json!({"network":self.network.name(),"hasWallet":current.is_some(),"locked":self.selected.is_none(),"name":current.map(|row| &row["name"]),"walletId":current.map(|row| &row["id"]),"wallets":wallets,"address":address,"endpoint":endpoint,"mode":self.mode(prefs),"nodes":nodes,"savedCatalog":nodes,"walletDirectory":directory,"walletDirectoryIssue":issue,"lastContact":self.last_contact,"uncertain":pending,"connectionIdentity":self.identity_public(),"localConnection":self.local_peer.is_some(),"syncAllWallets":prefs.sync_all()}),
         )
     }
 
@@ -615,7 +634,7 @@ impl Workspace {
             );
             Ok(())
         })?;
-        self.lock();
+        self.change_wallet(&prefs);
         self.profile(&self.preferences()?)
     }
 
@@ -649,10 +668,20 @@ impl Workspace {
             Ok(())
         })?;
         self.cancel_review();
-        if self.public_wallet.as_ref().is_some_and(|scan| {
-            let scan = scan.identity();
-            scan.wallet != id || scan.reference != reference || scan.owner != wallet.owner()
-        }) {
+        let identity = ScanIdentity {
+            wallet: id.clone(),
+            reference: reference.clone(),
+            owner: wallet.owner(),
+        };
+        if prefs.sync_all()
+            && let Some(scan) = &mut self.public_wallet
+        {
+            scan.select(identity);
+        } else if self
+            .public_wallet
+            .as_ref()
+            .is_some_and(|scan| scan.identity() != &identity)
+        {
             self.close_public_scan();
         }
         self.selected = Some(Selected {
@@ -718,6 +747,9 @@ impl Workspace {
         fs::remove_dir(&quarantine)?;
         wallet_file::sync_directory(&parent)?;
         WalletCache::remove(&self.root, id);
+        if let Some(scan) = &mut self.public_wallet {
+            scan.forget(id);
+        }
         self.profile(&self.preferences()?)
     }
 
@@ -986,14 +1018,29 @@ impl Workspace {
     }
 
     fn scan_identity(&self, prefs: &Preferences) -> Option<ScanIdentity> {
-        let id = prefs.wallet.as_ref()?;
         if let Some(selected) = &self.selected {
             return Some(ScanIdentity {
-                wallet: id.clone(),
+                wallet: selected.id.clone(),
                 reference: selected.reference.clone(),
                 owner: selected.wallet.owner(),
             });
         }
+        prefs
+            .wallet
+            .as_ref()
+            .and_then(|id| self.catalog_identity(prefs, id))
+            .or_else(|| {
+                if !prefs.sync_all() {
+                    return None;
+                }
+                prefs
+                    .names
+                    .keys()
+                    .find_map(|id| self.catalog_identity(prefs, id))
+            })
+    }
+
+    fn catalog_identity(&self, prefs: &Preferences, id: &str) -> Option<ScanIdentity> {
         // The address is already public in the wallet catalog. Recheck the file
         // identity before using that address, without decrypting the wallet file.
         let row = prefs.names.get(id)?;
@@ -1002,7 +1049,7 @@ impl Workspace {
             return None;
         }
         Some(ScanIdentity {
-            wallet: id.clone(),
+            wallet: id.to_owned(),
             reference: row.reference.clone(),
             owner: crypto::decode_address(self.network, &row.address).ok()?,
         })
@@ -1012,11 +1059,10 @@ impl Workspace {
         let mode = self.mode(prefs);
         let identity = self.scan_identity(prefs).ok_or("wallet-scan-identity")?;
         let peers = self.saved_peers(prefs)?;
-        if self
-            .public_wallet
-            .as_ref()
-            .is_none_or(|session| !session.matches(mode, &peers, &identity))
-        {
+        if self.public_wallet.as_ref().is_none_or(|session| {
+            !session.same_connection(mode, &peers)
+                || (!prefs.sync_all() && session.identity() != &identity)
+        }) {
             self.close_public_scan();
             self.public_wallet = Some(PublicWallet::new(
                 self.network,
@@ -1025,6 +1071,8 @@ impl Workspace {
                 identity,
                 self.selected.as_ref().map(|wallet| &wallet.cache),
             )?);
+        } else if let Some(session) = &mut self.public_wallet {
+            session.select(identity);
         }
         let public = self
             .public_wallet
@@ -1041,17 +1089,27 @@ impl Workspace {
         let endpoint = preferred.endpoint.to_string();
         let traffic = self.traffic.clone();
         let opened = self.selected.is_some() && request["lockedScan"] != true;
-        let (peer, status) =
-            match self
-                .public_context(prefs)?
-                .follow(&traffic, request["follow"] == true, opened)
-            {
-                Ok(status) => status,
-                Err(error) => {
-                    return Ok(json!({"node":{"state":"disconnected","endpoint":endpoint,
+        let follow = request["follow"] == true;
+        let saved = (follow && prefs.sync_all()).then(|| {
+            prefs
+                .names
+                .keys()
+                .filter_map(|id| self.catalog_identity(prefs, id))
+                .collect()
+        });
+        let public = self.public_context(prefs)?;
+        if let Some(saved) = saved {
+            public.set_background(saved);
+        } else if !prefs.sync_all() {
+            public.clear_background();
+        }
+        let (peer, status) = match public.follow(&traffic, follow, opened) {
+            Ok(status) => status,
+            Err(error) => {
+                return Ok(json!({"node":{"state":"disconnected","endpoint":endpoint,
                 "problem":public_error(&error.to_string()),"lastContact":self.last_contact}}));
-                }
-            };
+            }
+        };
         let mut node = self.connected_status(preferred, peer, status);
         if opened && let (Some(public), Some(wallet)) = (&mut self.public_wallet, &self.selected) {
             public.remember_checkpoint(&wallet.cache, status);
@@ -1505,6 +1563,14 @@ impl Workspace {
         }
         if let Some(state) = &mut self.selected {
             state.wallet.cancel_review();
+        }
+    }
+
+    fn change_wallet(&mut self, prefs: &Preferences) {
+        if prefs.sync_all() {
+            self.lock_for_scan();
+        } else {
+            self.lock();
         }
     }
 

@@ -60,6 +60,16 @@ First progress and the first completed scan are saved promptly. During continued
 
 On clean lock or exit, a fully scanned wallet saves the current verified header checkpoint when its height or block ID has changed. This includes ordinary extensions between periodic saves. A lower-work branch observed during a node rebuild cannot overwrite that checkpoint.
 
+## Sync all saved wallets
+
+The **Sync all saved wallets** switch under Settings → Synchronization defaults to on for new and existing workspaces. Its value is saved per network. Public and Trusted connections scan known wallet addresses on the current network while the app is open. Mobile apps pause this work when the operating system backgrounds them. Authorized connections use the existing selected-wallet service to avoid sending other wallet addresses to a remote operator.
+
+The selected wallet has priority. During catch-up, the client rotates through other wallets one filter page at a time on the verified prefix. All use the same header chain, sessions, proof checks and filter agreement policy. The client checks the known address against the wallet file reference. Missing, replaced or unrecognized wallets are skipped until the catalog can authenticate them. A missing block for one wallet leaves its scan incomplete while the others continue.
+
+Each inactive wallet has separate, in-memory scan progress. The app keeps its balance, signing keys and payment state private. Switching wallets requires authentication and a fresh node check. Encrypted checkpoints are written only for the unlocked wallet. Closing the app discards inactive scans. Turning off the setting releases inactive scans while the chosen wallet continues to synchronize.
+
+Run `cargo test --release --locked --test clients sync_all_wallets_preserves_selection_and_promotes_only_the_matching_scan -- --exact` for the isolated three-wallet regression.
+
 ### Wallet catch-up measurements
 
 On non-mobile hosts with at least four logical processors, WalletSync can verify two groups of new headers concurrently. Each group has its own 64 MiB work area. The second is temporary. Header application stays in ancestry order, with the same proof, difficulty, timestamp and cumulative-work checks. Mobile builds and smaller hosts use a single verifier.

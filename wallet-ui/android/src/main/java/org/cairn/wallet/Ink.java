@@ -57,7 +57,8 @@ final class Ink {
     final Context context;
     final Palette p;
     final boolean dark;
-    private final Typeface regular, semibold, icons;
+    final Typeface regular;
+    private final Typeface semibold, icons;
     private final Bitmap mountain;
 
     Ink(Context context, boolean dark) {

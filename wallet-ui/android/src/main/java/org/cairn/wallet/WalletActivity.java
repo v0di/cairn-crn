@@ -371,7 +371,10 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
         String mode=profile.optString("mode",node.optString("mode"));
         boolean publicWallet=mode.equals("trusted")||mode.equals("public");
         boolean opened=walletOpen();
-        boolean includeWallet=hasWallet()&&(publicWallet||opened&&(screen==HOME||screen==ACTIVITY));
+        var saved=profile.optJSONArray("wallets");
+        boolean scanSaved=profile.optBoolean("syncAllWallets",true)&&saved!=null&&saved.length()>0;
+        boolean includeWallet=publicWallet&&(hasWallet()||scanSaved)
+            ||opened&&(screen==HOME||screen==ACTIVITY);
         nextStatus=android.os.SystemClock.elapsedRealtime()+4000;
         requestingRefresh=true;
         JSONObject request=command("refresh","wallet",includeWallet,"follow",includeWallet&&!reconnect,
@@ -753,6 +756,14 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
         }
     };
 
+    void setSyncAllWallets(boolean enabled){
+        call(next->{
+            put(profile,"syncAllWallets",next.optBoolean("syncAllWallets",true));
+            nextStatus=0;
+            confirm("Wallet sync preference saved");
+        },"set-sync-all-wallets","enabled",enabled);
+    }
+
     private void refreshWalletCatalog(){
         if(busy||scanningWallets||storageFailed||profile.optString("network").isEmpty())return;
         scanningWallets=true;
@@ -773,6 +784,7 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
         boolean changed=!profile.optString("walletId").equals(next.optString("walletId"))
             || (nativeUnlocked&&next.optBoolean("locked",true));
         boolean listingChanged=!profile.optString("wallets").equals(next.optString("wallets"))
+            || profile.optBoolean("syncAllWallets",true)!=next.optBoolean("syncAllWallets",true)
             || !profile.optString("walletDirectoryIssue").equals(next.optString("walletDirectoryIssue"))
             || !profile.optString("walletDirectory").equals(next.optString("walletDirectory"));
         if(changed){

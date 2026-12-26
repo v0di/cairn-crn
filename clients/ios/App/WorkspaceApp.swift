@@ -107,6 +107,7 @@ private final class WalletWorkspace: ObservableObject {
     var endpoint: String? { wallet["endpoint"] as? String }
     var opened: Bool { wallet["locked"] as? Bool == false && motion == nil && !address.isEmpty }
     var exists: Bool { wallet["hasWallet"] as? Bool == true }
+    var syncAllWallets: Bool { wallet["syncAllWallets"] as? Bool ?? true }
     var wallets: [[String: Any]] { wallet["wallets"] as? [[String: Any]] ?? [] }
     var nodes: [[String: Any]] { wallet["nodes"] as? [[String: Any]] ?? [] }
     var liveWallet: Bool {
@@ -184,6 +185,12 @@ private final class WalletWorkspace: ObservableObject {
         }
     }
 
+    func setSyncAllWallets(_ enabled: Bool) async {
+        if let result = await call("set-sync-all-wallets", fields: ["enabled": enabled]) {
+            wallet["syncAllWallets"] = result["syncAllWallets"]
+        }
+    }
+
     func previewFees(address: String, amount: String, rate: String) async -> [String: Any]? {
         guard opened, !loading, endpoint != nil, let access else { return nil }
         let stamp = revision
@@ -194,7 +201,8 @@ private final class WalletWorkspace: ObservableObject {
 
     func snapshotNow(follow: Bool = false) async {
         let showPrivate = opened
-        guard showPrivate || (exists && liveWallet), !loading, !refreshing, endpoint != nil, let access else { return }
+        guard showPrivate || (liveWallet && (exists || (syncAllWallets && !wallets.isEmpty))),
+              !loading, !refreshing, endpoint != nil, let access else { return }
         let stamp = revision
         refreshing = true
         defer { refreshing = false }
@@ -1379,6 +1387,16 @@ private struct WorkspaceScreen: View {
                     Text("System").tag("system"); Text("Light").tag("light"); Text("Dark").tag("dark")
                 }.pickerStyle(.segmented)
                 Toggle("Hide balances and amounts", isOn: $hidden)
+            }
+            card("Synchronization") {
+                Toggle("Sync all saved wallets", isOn: Binding(
+                    get: { model.syncAllWallets },
+                    set: { enabled in
+                        Task { await model.setSyncAllWallets(enabled) }
+                    }
+                )).disabled(model.loading || !model.ready)
+                Text("Scan wallets on this network while Cairn is open. Use a Public or Trusted connection.")
+                    .font(.footnote).foregroundStyle(colors.quiet)
             }
             card("Connection") { action("Open network", perform: openNetwork) }
             card("Wallet security") {

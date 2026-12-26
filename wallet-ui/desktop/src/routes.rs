@@ -174,6 +174,11 @@ impl Wallet {
 
     pub(super) fn apply_route_reply(&mut self, kind: &str, mut value: Value) {
         match kind {
+            "set-sync-all-wallets" => {
+                self.profile["syncAllWallets"] = value["syncAllWallets"].clone();
+                self.watch_after = Instant::now();
+                self.feedback("Wallet sync preference saved");
+            }
             "prepare" => {
                 if self.page != Page::Details {
                     return;
@@ -1761,6 +1766,34 @@ impl Wallet {
         Self::limited(ui, 710., |ui| {
             style::headline(ui, t, "Preferences");
             self.wallet_directory_settings(ui, t);
+            card(ui, t, 20, |ui| {
+                ui.label(heading("Synchronization", 18., t.ink));
+                let mut all = self.profile["syncAllWallets"].as_bool().unwrap_or(true);
+                let previous = all;
+                ui.add_enabled_ui(self.busy.is_none() && !self.profile.is_null(), |ui| {
+                    style::toggle(ui, t, &mut all, "Sync all saved wallets");
+                });
+                if all != previous {
+                    self.send(
+                        "set-sync-all-wallets",
+                        Command::Call(
+                            json!({"op":"set-sync-all-wallets","enabled":all}),
+                            Zeroizing::default(),
+                        ),
+                    );
+                }
+                ui.label(RichText::new("Scan wallets on this network while Cairn is open. Use a Public or Trusted connection.").color(t.quiet));
+                let sync = &self.node["walletSync"];
+                if all
+                    && let Some(total) = sync["backgroundTotal"].as_u64()
+                    && total > 0
+                {
+                    ui.label(format!(
+                        "Other wallets synced: {} of {total}",
+                        sync["backgroundSynced"]
+                    ));
+                }
+            });
             card(ui, t, 20, |ui| {
                 ui.label(heading("Appearance", 18., t.ink));
                 style::control_row(ui, |ui| {

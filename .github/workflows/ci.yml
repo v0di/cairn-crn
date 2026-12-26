@@ -88,6 +88,15 @@ jobs:
           & (Join-Path $env:ANDROID_HOME 'cmdline-tools/latest/bin/sdkmanager.bat') 'platforms;android-37.0' 'build-tools;36.0.0' 'ndk;30.0.16248370'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           ./tools/build-android.ps1 -Ndk (Join-Path $env:ANDROID_HOME 'ndk/30.0.16248370')
+          ./tools/verify-android.ps1 -Ndk (Join-Path $env:ANDROID_HOME 'ndk/30.0.16248370') -Evidence (Join-Path $env:RUNNER_TEMP 'android-validation.json')
+      - name: Save verified Android packages for release
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: cairn-android-${{ github.sha }}
+          path: dist/Cairn-Android/
+          if-no-files-found: error
+          retention-days: 7
 
   ios:
     runs-on: macos-latest

@@ -58,6 +58,8 @@ pub(super) struct PublicWallet {
     identity: ScanIdentity,
     pub(super) headers: HeaderChain,
     pub(super) scan: WalletScan,
+    background: VecDeque<(ScanIdentity, WalletScan)>,
+    background_catching_up: bool,
     retained_headers: Option<HeaderChain>,
     checkpoint_probes: BTreeSet<Digest>,
     restored_scan: Option<WalletScan>,
@@ -86,7 +88,7 @@ pub(super) struct PublicWallet {
     wait_revision: Option<(Digest, Digest)>,
 }
 
-#[derive(Eq, PartialEq)]
+#[derive(Eq, PartialEq, Ord, PartialOrd)]
 pub(super) struct ScanIdentity {
     pub(super) wallet: String,
     pub(super) reference: String,
@@ -124,6 +126,8 @@ impl PublicWallet {
             identity,
             headers,
             scan,
+            background: VecDeque::new(),
+            background_catching_up: false,
             retained_headers: None,
             checkpoint_probes: BTreeSet::new(),
             restored_scan: None,
@@ -162,7 +166,91 @@ impl PublicWallet {
     }
 
     pub(super) fn matches(&self, mode: Mode, peers: &[Peer], identity: &ScanIdentity) -> bool {
-        self.mode == mode && self.peers == peers && self.identity() == identity
+        self.same_connection(mode, peers) && self.identity() == identity
+    }
+
+    pub(super) fn same_connection(&self, mode: Mode, peers: &[Peer]) -> bool {
+        self.mode == mode && self.peers == peers
+    }
+
+    pub(super) fn select(&mut self, identity: ScanIdentity) {
+        if self.identity == identity {
+            return;
+        }
+        self.lock();
+        let scan = self
+            .background
+            .iter()
+            .position(|(id, _)| id == &identity)
+            .and_then(|index| self.background.remove(index))
+            .map_or_else(
+                || WalletScan::new(self.headers.tip().network, [identity.owner]),
+                |(_, scan)| scan,
+            );
+        let previous = std::mem::replace(&mut self.identity, identity);
+        let old_scan = std::mem::replace(&mut self.scan, scan);
+        self.background.push_back((previous, old_scan));
+        self.ready = false;
+        self.issue = None;
+        self.restored_scan = None;
+        self.saved_scan = None;
+        self.saved_header = None;
+        self.cache_attached = false;
+        self.checkpoint_probes.clear();
+        self.complete_scan_attempted = false;
+        self.scan_checkpoint_after = None;
+        self.checkpoint_after = None;
+        self.wait_revision = None;
+    }
+
+    pub(super) fn set_background(&mut self, mut saved: BTreeSet<ScanIdentity>) {
+        saved.remove(&self.identity);
+        self.background.retain(|(id, _)| saved.remove(id));
+        for id in saved {
+            let scan = WalletScan::new(self.headers.tip().network, [id.owner]);
+            self.background.push_back((id, scan));
+        }
+    }
+
+    pub(super) fn clear_background(&mut self) {
+        self.background.clear();
+        self.background_catching_up = false;
+    }
+
+    pub(super) fn forget(&mut self, wallet: &str) {
+        self.background.retain(|(id, _)| id.wallet != wallet);
+    }
+
+    fn scan_background(&mut self, clients: &mut [Client], policy: FilterPolicy, stop: &AtomicBool) {
+        self.background_catching_up = false;
+        // One bounded page per refresh. Rotate even on a missing body so a
+        // pruned source cannot prevent another wallet from making progress.
+        for _ in 0..self.background.len() {
+            let Some((id, mut scan)) = self.background.pop_front() else {
+                break;
+            };
+            scan.rewind(&self.headers);
+            let needed = scan.history(&self.headers).is_err();
+            if needed {
+                self.background_catching_up = scan
+                    .scan_batch(
+                        &self.headers,
+                        clients,
+                        policy,
+                        stop,
+                        crate::node::FILTER_PAGE as u32,
+                    )
+                    .is_ok();
+            }
+            self.background.push_back((id, scan));
+            if needed {
+                break;
+            }
+        }
+        self.background_catching_up &= self
+            .background
+            .iter()
+            .any(|(_, scan)| scan.history(&self.headers).is_err());
     }
 
     pub(super) fn attach_cache(&mut self, cache: &WalletCache) {
@@ -175,7 +263,12 @@ impl PublicWallet {
             let cached_height = headers.tip().height;
             let cached_tip = *headers.head_id(cached_height).expect("cached tip");
             self.saved_header = Some((cached_height, cached_tip));
-            if headers.has_more_work_than(&self.headers) {
+            if headers.has_more_work_than(&self.headers)
+                && self
+                    .retained_headers
+                    .as_ref()
+                    .is_none_or(|retained| headers.has_more_work_than(retained))
+            {
                 // Keep previous verified work without moving the live scan to a
                 // branch the connected endpoints have not shown that they serve.
                 self.retained_headers = Some(headers);
@@ -269,7 +362,10 @@ impl PublicWallet {
         let burst = wait && self.catching_up() && self.headers.tip().height > 0;
         let header_limit = if burst { 48 } else { 16 };
         let filter_limit = crate::node::FILTER_PAGE as u32 * if burst { 3 } else { 1 };
-        let wait = wait && self.ready && (!opened || self.wallet_ready);
+        let background = wait && !self.background.is_empty();
+        let wait =
+            wait && self.ready && (!opened || self.wallet_ready) && !self.background_catching_up;
+        self.background_catching_up = false;
         self.ready = false;
         self.wallet_ready = false;
         let blocked = self.issue.take().is_some();
@@ -479,6 +575,13 @@ impl PublicWallet {
             self.update_pending(&reports, &mut usable, minimum);
             self.wallet_ready = true;
         }
+        if background
+            && (!headers_ready || matches_winner.is_some())
+            && self.retained_headers.is_none()
+            && usable.len() >= minimum
+        {
+            self.scan_background(&mut usable, policy, &stop);
+        }
         let mut sessions: Sessions = reports
             .into_iter()
             .map(|(peer, _, _)| peer)
@@ -594,7 +697,7 @@ impl PublicWallet {
     }
 
     pub(super) fn catching_up(&self) -> bool {
-        !self.ready && self.issue.is_none()
+        (!self.ready && self.issue.is_none()) || self.background_catching_up
     }
 
     pub(super) fn remember_checkpoint(&mut self, cache: &WalletCache, remote: Status) {
@@ -689,9 +792,15 @@ impl PublicWallet {
             .as_ref()
             .map(|chain| chain.tip().height)
             .or_else(|| prefix.then_some(verified));
+        let synced = self
+            .background
+            .iter()
+            .filter(|(_, scan)| scan.history(&self.headers).is_ok())
+            .count();
         json!({"verifiedHeight":if prefix { remote.height } else { verified },
             "scannedHeight":if prefix { scanned.min(remote.height) } else { scanned },
             "previousVerifiedHeight":previous,"complete":complete,
+            "backgroundTotal":self.background.len(),"backgroundSynced":if complete {synced} else {0},
             "liveUpdates":self.live,"problem":self.issue})
     }
 

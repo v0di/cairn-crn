@@ -384,7 +384,8 @@ impl Backend {
         let mut result = self.core()?.execute(
             json!({
                 "op":"refresh","wallet":true,"known":known,"follow":true,"lockedScan":scope.locked,
-                "expectedWallet":scope.wallet,"expectedNode":expected_node,
+                "expectedWallet":(!scope.wallet.is_empty()).then_some(&scope.wallet),
+                "expectedNode":expected_node,
             }),
             &[],
         )?;

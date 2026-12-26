@@ -482,6 +482,18 @@ final class Controls {
         String issue=folder.optString("walletDirectoryIssue","");
         if(!issue.isEmpty()&&!issue.equals("null")) ui.add(directory,ui.signal(WalletActivity.message(issue),ui.p.amber(),13),6);
         button(ui,directory,"Change directory",null,false,owner::chooseWalletDirectory);
+        var sync=box(ui,body,"Synchronization");
+        var all=new androidx.appcompat.widget.SwitchCompat(owner);
+        all.setText("Sync all saved wallets");
+        all.setTextColor(ui.p.text());
+        all.setTypeface(ui.regular);
+        all.setTextSize(14);
+        all.setMinHeight(ui.dp(48));
+        all.setChecked(owner.profile.optBoolean("syncAllWallets",true));
+        all.setEnabled(!owner.busy&&!owner.profile.optString("network").isEmpty());
+        all.setOnCheckedChangeListener((control,enabled)->owner.setSyncAllWallets(enabled));
+        ui.add(sync,all,8);
+        description(ui,sync,"Scan wallets on this network while Cairn is open. Use a Public or Trusted connection.");
         var privacy=box(ui,body,"Privacy and security");
         button(ui,privacy,owner.hidden?"Show balances":"Hide balances",EYE,false,()->owner.action("visibility"));
         description(ui,privacy,"The wallet locks when the app goes to the background.");

@@ -601,13 +601,19 @@ impl Wallet {
         let locked = self.profile["locked"] != false;
         let eligible = !self.lock_pending
             && self.busy.is_none()
-            && self.profile["walletId"].is_string()
+            && (self.profile["walletId"].is_string()
+                || public
+                    && self.profile["syncAllWallets"] == true
+                    && self.profile["wallets"]
+                        .as_array()
+                        .is_some_and(|rows| rows.iter().any(|row| row["address"].is_string())))
             && !self.phone_details
             && (public
                 || !locked
                     && self.node["state"] == "connected"
                     && matches!(self.page, Page::Overview | Page::Activity | Page::Details))
-            && ctx.input(|input| input.viewport().minimized != Some(true));
+            && (public && self.profile["syncAllWallets"] == true
+                || ctx.input(|input| input.viewport().minimized != Some(true)));
         let scope = if eligible {
             self.active_node().map(|node| WatchScope {
                 generation: self.generation,

@@ -985,6 +985,134 @@ fn address_only_wallet_trust_is_explicit_persistent_and_bound_to_the_review() {
 }
 
 #[test]
+fn sync_all_wallets_preserves_selection_and_promotes_only_the_matching_scan() {
+    let profile = Profile::new();
+    let network = Network::Regtest;
+    let mut node = RunningNode::start_with_services(
+        Launch {
+            network,
+            directory: profile.0.join("node"),
+            bind: "127.0.0.1:0".parse().unwrap(),
+            advertise: None,
+            bootstrap: vec![],
+            wallet_ids: Default::default(),
+            open_peers: true,
+            prune: None,
+        },
+        b"operator fixture",
+        true,
+        node::PublicServices {
+            wallet_sync: true,
+            mining: false,
+        },
+    )
+    .unwrap();
+    let mut wallet = Workspace::open(&profile.0, network.name()).unwrap();
+    let peer = node.advertised_peer();
+    let password = b"wallet fixture password";
+    let state = wallet.execute(json!({"op":"workspace"}), &[]).unwrap();
+    assert_eq!(state["syncAllWallets"], true);
+    wallet
+        .execute(
+            json!({"op":"connect-node","name":"Local",
+        "address":peer.endpoint.to_string(),"fingerprint":hex::encode(peer.id),"mode":"trusted"}),
+            &[],
+        )
+        .unwrap();
+    let mut ids = Vec::new();
+    for name in ["Rewards", "Reserve", "Active"] {
+        let created = wallet
+            .execute(json!({"op":"create-wallet","name":name}), password)
+            .unwrap();
+        ids.push(created["walletId"].clone());
+    }
+    let opened = wallet.execute(json!({"op":"unlock"}), password).unwrap();
+    let owner = crypto::decode_address(
+        network,
+        opened["wallets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == ids[0])
+            .unwrap()["address"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    node.mine(owner, 1, 64).unwrap();
+    wait_until(|| node.status().is_ok_and(|s| s.height >= 9));
+    node.stop_mining().unwrap();
+    let tip = node.status().unwrap();
+    let follow = json!({"op":"refresh","wallet":true,"follow":true});
+    let mut rounds = 0;
+    wait_until(|| {
+        let result = wallet.execute(follow.clone(), &[]).unwrap();
+        rounds += 1;
+        if rounds <= 6 {
+            eprintln!("round {rounds} status {}", result["node"]["walletSync"]);
+        }
+        if result["view"].is_object() {
+            assert_eq!(result["view"]["balance"]["confirmed"], "0");
+            assert_eq!(result["view"]["address"], opened["address"]);
+        }
+        result["node"]["walletSync"]["backgroundSynced"] == 2
+    });
+    let state = wallet.execute(json!({"op":"workspace"}), &[]).unwrap();
+    assert_eq!(state["walletId"], ids[2]);
+    assert_eq!(state["locked"], false);
+    let root = profile.0.join("wallet-workspace-v1/regtest");
+    assert!(
+        !root
+            .join(format!("{}.scan.cache", ids[0].as_str().unwrap()))
+            .exists()
+    );
+    let select = json!({"op":"select-wallet","id":ids[0]});
+    let selected = wallet.execute(select, &[]).unwrap();
+    assert_eq!(selected["locked"], true);
+    let locked = wallet.execute(follow.clone(), &[]).unwrap();
+    assert!(locked["view"].is_null());
+    assert_eq!(locked["node"]["walletSync"]["scannedHeight"], tip.height);
+    assert!(
+        wallet
+            .execute(json!({"op":"unlock"}), b"incorrect password")
+            .is_err()
+    );
+    wallet.execute(json!({"op":"unlock"}), password).unwrap();
+    let result = wallet.execute(follow.clone(), &[]).unwrap();
+    assert_eq!(
+        result["view"]["balance"]["confirmed"],
+        (u64::from(tip.height) * 5_000_000_000).to_string()
+    );
+    assert_ne!(result["view"]["address"], opened["address"]);
+    let toggle = |enabled| json!({"op":"set-sync-all-wallets","enabled":enabled});
+    assert!(wallet.execute(toggle(json!("off")), &[]).is_err());
+    wallet.execute(toggle(json!(false)), &[]).unwrap();
+    let result = wallet.execute(follow.clone(), &[]).unwrap();
+    assert_eq!(result["node"]["walletSync"]["backgroundTotal"], 0);
+    assert_eq!(result["node"]["walletSync"]["complete"], true);
+    drop(wallet);
+    let mut wallet = Workspace::open(&profile.0, network.name()).unwrap();
+    assert_eq!(
+        wallet.execute(json!({"op":"workspace"}), &[]).unwrap()["syncAllWallets"],
+        false
+    );
+    wallet.execute(toggle(json!(true)), &[]).unwrap();
+    let path = root.join("wallets").join(ids[1].as_str().unwrap());
+    std::fs::rename(&path, profile.0.join("removed.wallet")).unwrap();
+    wait_until(|| {
+        let result = wallet.execute(follow.clone(), &[]).unwrap();
+        assert!(result["view"].is_null());
+        result["node"]["walletSync"]["backgroundSynced"] == 1
+    });
+    assert_eq!(
+        wallet.execute(follow, &[]).unwrap()["node"]["walletSync"]["backgroundTotal"],
+        1
+    );
+    drop(wallet);
+    node.stop().unwrap();
+}
+
+#[test]
 fn legacy_wallet_settings_keep_the_pin_when_written_as_an_address_record() {
     let profile = Profile::new();
     let network = Network::Regtest;
@@ -1000,6 +1128,10 @@ fn legacy_wallet_settings_keep_the_pin_when_written_as_an_address_record() {
         "node":id,"nodes":{id.clone():{"name":"Old node","code":node::invitation(peer),"mode":"public"}}
     })).unwrap();
     std::fs::write(&path, &legacy).unwrap();
+    assert_eq!(
+        wallet.execute(json!({"op":"workspace"}), &[]).unwrap()["syncAllWallets"],
+        true
+    );
     let abandoned = path.with_file_name(format!(".cairn-{}.tmp", "3a".repeat(16)));
     std::fs::write(&abandoned, b"{\"partial\":").unwrap();
     let editing = std::fs::File::create(path.with_extension("lock")).unwrap();
