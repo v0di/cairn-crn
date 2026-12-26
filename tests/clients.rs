@@ -37,6 +37,116 @@ impl Drop for Profile {
 }
 
 #[test]
+#[ignore = "local wallet catch-up measurement"]
+fn measure_wallet_catchup() {
+    let profile = Profile::new();
+    let network = Network::Regtest;
+    let mut node = RunningNode::start_with_services(
+        Launch {
+            network,
+            directory: profile.0.join("node"),
+            bind: "127.0.0.1:0".parse().unwrap(),
+            advertise: None,
+            bootstrap: vec![],
+            wallet_ids: Default::default(),
+            open_peers: true,
+            prune: None,
+        },
+        b"isolated measurement operator",
+        true,
+        node::PublicServices {
+            wallet_sync: true,
+            mining: false,
+        },
+    )
+    .unwrap();
+    let peer = node.advertised_peer();
+    let password = b"isolated measurement wallet";
+    let mut wallet = Workspace::open(&profile.0, network.name()).unwrap();
+    wallet
+        .execute(
+            json!({"op":"connect-node","name":"Measurement",
+        "address":peer.endpoint.to_string(),"fingerprint":hex::encode(peer.id),"mode":"trusted"}),
+            &[],
+        )
+        .unwrap();
+    wallet
+        .execute(json!({"op":"create-wallet","name":"Measurement"}), password)
+        .unwrap();
+    let opened = wallet.execute(json!({"op":"unlock"}), password).unwrap();
+    let owner = crypto::decode_address(network, opened["address"].as_str().unwrap()).unwrap();
+    node.mine(owner, 1, 64).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(180);
+    while node.status().unwrap().height < 48 {
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(10));
+    }
+    node.stop_mining().unwrap();
+    let tip = node.status().unwrap();
+    let stop = AtomicBool::new(false);
+    let mut clients =
+        [node::Client::connect_public(peer, cairn::transport::Service::WalletSync).unwrap()];
+    let mut headers = HeaderChain::new(network).unwrap();
+    let started = Instant::now();
+    headers.synchronize(&mut clients[0], &stop).unwrap();
+    let header_ms = started.elapsed().as_millis();
+    for address in [owner, [3; 64]] {
+        let mut scan = WalletScan::new(network, [address]);
+        let started = Instant::now();
+        scan.synchronize(
+            &headers,
+            &mut clients,
+            FilterPolicy::TrustConfiguredNode,
+            &stop,
+        )
+        .unwrap();
+        let elapsed = started.elapsed().as_millis();
+        let balance = scan.balance(&headers).unwrap();
+        assert_eq!(balance.status, tip);
+        let expected = if address == owner {
+            u64::from(tip.height) * 5_000_000_000
+        } else {
+            0
+        };
+        assert_eq!(balance.spendable + balance.immature, expected);
+        println!(
+            "height={} headers_ms={header_ms} rewards={} scan_ms={elapsed}",
+            tip.height,
+            address == owner
+        );
+    }
+    let follow = json!({"op":"refresh","wallet":true,"follow":true});
+    for pass in ["cold", "restart"] {
+        let start = Instant::now();
+        for round in 1..=20 {
+            let view = wallet.execute(follow.clone(), &[]).unwrap();
+            let sync = &view["node"]["walletSync"];
+            println!(
+                "{pass} round={round} verified={} scanned={} elapsed_ms={}",
+                sync["verifiedHeight"],
+                sync["scannedHeight"],
+                start.elapsed().as_millis()
+            );
+            if sync["complete"] == true {
+                assert_eq!(
+                    view["view"]["balance"]["confirmed"],
+                    (u64::from(tip.height) * 5_000_000_000).to_string()
+                );
+                break;
+            }
+            assert!(view["view"].is_null());
+            assert!(round < 20);
+        }
+        drop(wallet);
+        wallet = Workspace::open(&profile.0, network.name()).unwrap();
+        wallet.execute(json!({"op":"unlock"}), password).unwrap();
+    }
+    drop(wallet);
+    drop(clients);
+    node.stop().unwrap();
+}
+
+#[test]
 #[ignore = "bounded multi-node endurance workload"]
 fn sustained_authenticated_sync_and_reconnect() {
     let seconds = std::env::var("CAIRN_ENDURANCE_SECONDS").map_or(90, |value| {
@@ -1100,13 +1210,35 @@ fn unlocking_against_a_rebuilt_node_keeps_live_progress_and_previous_work_separa
     server.mine(owner, 1, 64).unwrap();
     wait_until(|| server.status().is_ok_and(|status| status.height >= 6));
     server.stop_mining().unwrap();
-    let old = server.status().unwrap();
+    let first_tip = server.status().unwrap();
     let refresh = json!({"op":"refresh","wallet":true,"follow":true});
     wait_until(|| {
         wallet.execute(refresh.clone(), &[]).unwrap()["node"]["walletSync"]["complete"] == true
     });
+    // A clean exit between periodic checkpoints must preserve the newest verified tip.
+    server.mine(owner, 1, 64).unwrap();
+    wait_until(|| {
+        server
+            .status()
+            .is_ok_and(|status| status.height > first_tip.height)
+    });
+    server.stop_mining().unwrap();
+    let old = server.status().unwrap();
+    wait_until(|| {
+        let view = wallet.execute(refresh.clone(), &[]).unwrap();
+        view["node"]["walletSync"]["complete"] == true && view["view"]["height"] == old.height
+    });
     assert_eq!(server.local_status().unwrap().peer_count, 0);
     drop(wallet);
+    let id = opened["walletId"].as_str().unwrap();
+    let headers = profile
+        .0
+        .join("wallet-workspace-v1/regtest")
+        .join(format!("{id}.headers.cache"));
+    assert_eq!(
+        std::fs::metadata(headers).unwrap().len(),
+        u64::from(old.height) * pow::HEADER_BYTES as u64 + 28,
+    );
     server.stop().unwrap();
     drop(server);
 

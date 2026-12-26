@@ -12,8 +12,9 @@ use crate::{
     ledger::{self, Block},
     miner_cache::HeaderCache,
     node::Client,
-    pow::{self, HEADER_BYTES, Header, Verifier},
+    pow::{self, HEADER_BYTES, Header, VerifiedHeader, Verifier},
     require,
+    transport::Service,
     wallet_cache::{HEADER_CACHE_LIMIT, WalletCache},
 };
 
@@ -297,13 +298,63 @@ impl HeaderChain {
             return Err("headers-page-repeated".into());
         }
         let clock = crate::now();
-        for header in pending.drain(..pending.len().min(limit)) {
+        let count = pending.len().min(limit);
+        if client.service() == Service::WalletSync
+            && count >= 4
+            && !cfg!(any(target_os = "android", target_os = "ios"))
+            && std::thread::available_parallelism().is_ok_and(|n| n.get() >= 4)
+        {
+            let page: Vec<_> = pending.drain(..count).collect();
+            self.accept_wallet_page(&page, clock, stop)?;
+            return Ok(Some(last));
+        }
+        for header in pending.drain(..count) {
             if stop.load(Ordering::Relaxed) {
                 return Err("header-sync-cancelled".into());
             }
             self.accept(header, clock)?;
         }
         Ok(Some(last))
+    }
+
+    // Proofs are independent. Apply them in ancestry order, with the usual
+    // difficulty, timestamp, fork-budget and cumulative-work checks.
+    fn accept_wallet_page(&mut self, page: &[Header], clock: u64, stop: &AtomicBool) -> Result<()> {
+        let Some(first) = page.iter().position(|header| !self.contains(&header.id())) else {
+            return Ok(());
+        };
+        let page = &page[first..];
+        if stop.load(Ordering::Relaxed) {
+            return Err("header-sync-cancelled");
+        }
+        self.check_next(&page[0], clock)?;
+        if self.verifier.is_none() {
+            self.verifier = Some(Verifier::new()?);
+        }
+        let primary = self.verifier.as_mut().ok_or("verifier-unavailable")?;
+        let proofs = std::thread::scope(|scope| {
+            if page.len() >= 4
+                && let Ok(mut secondary) = Verifier::new()
+            {
+                let (left, right) = page.split_at(page.len().div_ceil(2));
+                if let Ok(worker) = std::thread::Builder::new()
+                    .spawn_scoped(scope, move || prove_headers(&mut secondary, right, stop))
+                {
+                    let mut proofs = prove_headers(primary, left, stop);
+                    proofs.extend(worker.join().map_err(|_| "header-verifier-thread")?);
+                    return Ok(proofs);
+                }
+            }
+            Ok(prove_headers(primary, page, stop))
+        })?;
+        for (header, proof) in page.iter().zip(proofs) {
+            if stop.load(Ordering::Relaxed) {
+                return Err("header-sync-cancelled");
+            }
+            require(proof?.matches(header), "header-proof-mismatch")?;
+            self.accept_header(header.clone(), clock, false)?;
+        }
+        Ok(())
     }
 
     fn request_page(
@@ -328,5 +379,65 @@ impl HeaderChain {
             return Err("headers-page-continuity".into());
         }
         Ok(headers)
+    }
+}
+
+fn prove_headers(
+    verifier: &mut Verifier,
+    page: &[Header],
+    stop: &AtomicBool,
+) -> Vec<Result<VerifiedHeader>> {
+    let mut proofs = Vec::with_capacity(page.len());
+    for header in page {
+        if stop.load(Ordering::Relaxed) {
+            proofs.push(Err("header-sync-cancelled"));
+            break;
+        }
+        let proof = verifier.prove(header);
+        let failed = proof.is_err();
+        proofs.push(proof);
+        if failed {
+            break;
+        }
+    }
+    proofs
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wallet_page_commits_only_the_verified_prefix() {
+        let network = Network::Regtest;
+        let mut chain = HeaderChain::new(network).unwrap();
+        let stop = AtomicBool::new(false);
+        let mut next = chain.tip().clone();
+        next.parent = next.id();
+        next.height += 1;
+        next.time += network.block_seconds();
+        next.target = ledger::target_for(network, 0, chain.tip().time);
+        let first = pow::mine(&next, 1024, 1, pow::MEMORY_KIB, &stop)
+            .unwrap()
+            .unwrap();
+        let mut bad = first.clone();
+        bad.height += 1;
+        bad.parent = first.id();
+        bad.time += network.block_seconds();
+        bad.target = [0; 64];
+        let page = [first.clone(), bad.clone(), bad.clone(), bad];
+        assert_eq!(
+            chain.accept_wallet_page(&page, crate::now(), &stop),
+            Err("target-range")
+        );
+        assert_eq!(chain.tip(), &first);
+        assert_eq!(chain.active.len(), 2);
+        assert_eq!(chain.entries.len(), 2);
+        stop.store(true, Ordering::Relaxed);
+        assert_eq!(
+            chain.accept_wallet_page(&page, crate::now(), &stop),
+            Err("header-sync-cancelled")
+        );
+        assert_eq!(chain.tip(), &first);
     }
 }

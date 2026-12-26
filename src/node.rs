@@ -86,9 +86,20 @@ pub(crate) const FILTER_PAGE: usize = 8;
 const _: () =
     assert!(FILTER_PAGE * (4 + crate::compact_filter::MAX_BYTES) < crate::transport::MAX_FRAME);
 const WALLET_WAIT: Duration = Duration::from_millis(500);
+const WALLET_REQUEST_COST: Duration = Duration::from_millis(45);
+const WALLET_BURST: Duration = WALLET_REQUEST_COST.saturating_mul(2 * FILTER_PAGE as u32);
 const HEADER_PAGE: u8 = 64;
 const RECENT_FILTERS: usize = 64;
 const ACTIVITY_PAGE: usize = 32;
+
+// Keep the same sustained charge per filter or request. Let idle time and
+// client-side verification earn at most one page of filters and its bodies.
+fn wallet_delay(charged_until: &mut Instant, now: Instant, charge: usize) -> Duration {
+    *charged_until = (*charged_until).max(now) + WALLET_REQUEST_COST * charge as u32;
+    charged_until
+        .saturating_duration_since(now)
+        .saturating_sub(WALLET_BURST)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Status {
@@ -1142,11 +1153,12 @@ impl Node {
                             };
                             let Ok(_session) = session else { return };
                             let interval = match service {
-                                Service::WalletSync => 45,
+                                Service::WalletSync => 0,
                                 Service::Mining => 60,
                                 _ => 15,
                             };
                             let mut remaining = MAX_REQUESTS;
+                            let mut charged_until = Instant::now();
                             while remaining != 0 {
                                 if stopping.load(Ordering::Relaxed) {
                                     break;
@@ -1168,6 +1180,16 @@ impl Node {
                                     break;
                                 }
                                 remaining -= charge;
+                                if service == Service::WalletSync {
+                                    let delay =
+                                        wallet_delay(&mut charged_until, Instant::now(), charge);
+                                    if !delay.is_zero() {
+                                        thread::sleep(delay);
+                                        if stopping.load(Ordering::Relaxed) {
+                                            break;
+                                        }
+                                    }
+                                }
                                 let restricted_peer = (public.wallet_sync || public.mining)
                                     && service == Service::Peer
                                     && !admission.peers.contains(channel.peer());
@@ -1183,7 +1205,9 @@ impl Node {
                                 if channel.send(&response).is_err() {
                                     break;
                                 }
-                                thread::sleep(Duration::from_millis(interval * charge as u64));
+                                if interval != 0 {
+                                    thread::sleep(Duration::from_millis(interval * charge as u64));
+                                }
                             }
                         })?;
                     workers.0.push((worker, shutdown, ip));
@@ -2045,6 +2069,10 @@ impl std::fmt::Display for Rejection {
 }
 
 impl Client {
+    pub(crate) fn service(&self) -> Service {
+        self.channel.service()
+    }
+
     pub fn network(&self) -> Network {
         self.network
     }
@@ -2625,6 +2653,26 @@ pub fn parse_invitation(text: &str) -> Result<Peer> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wallet_pacing_counts_each_filter_and_caps_idle_credit() {
+        let now = Instant::now();
+        let mut debt = now;
+        assert!(wallet_delay(&mut debt, now, FILTER_PAGE).is_zero());
+        for _ in 0..FILTER_PAGE {
+            assert!(wallet_delay(&mut debt, now, 1).is_zero());
+        }
+        assert_eq!(wallet_delay(&mut debt, now, 1), WALLET_REQUEST_COST);
+        let next = now + WALLET_REQUEST_COST;
+        assert_eq!(
+            wallet_delay(&mut debt, next, FILTER_PAGE),
+            WALLET_REQUEST_COST * 8
+        );
+        let idle = next + Duration::from_secs(20);
+        assert!(wallet_delay(&mut debt, idle, FILTER_PAGE).is_zero());
+        assert!(wallet_delay(&mut debt, idle, FILTER_PAGE).is_zero());
+        assert_eq!(wallet_delay(&mut debt, idle, 1), WALLET_REQUEST_COST);
+    }
 
     #[test]
     fn stopping_the_peer_manager_cancels_an_inflight_discovery_request() {

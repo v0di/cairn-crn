@@ -58,7 +58,23 @@ The versioned scan checkpoint stores up to 64 MiB of active scan state, includin
 
 First progress and the first completed scan are saved promptly. During continued progress, writes are spaced at least 15 seconds apart, with a final save when the wallet locks, switches context, or closes normally. An interrupted process may repeat work performed since the last committed write. Missing, invalid, incompatible, or oversized scan files fall back to scanning from genesis. Slow or unavailable storage leaves the active in-memory scan usable. Wallet backups remain sufficient to recover funds. The scan cache is replaceable local data.
 
-On clean lock or exit, a fully scanned replacement chain flushes its verified header checkpoint when the previous checkpoint is on a displaced branch. A lower-work branch observed during a node rebuild cannot overwrite that checkpoint.
+On clean lock or exit, a fully scanned wallet saves the current verified header checkpoint when its height or block ID has changed. This includes ordinary extensions between periodic saves. A lower-work branch observed during a node rebuild cannot overwrite that checkpoint.
+
+### Wallet catch-up measurements
+
+On non-mobile hosts with at least four logical processors, WalletSync can verify two groups of new headers concurrently. Each group has its own 64 MiB work area. The second is temporary. Header application stays in ancestry order, with the same proof, difficulty, timestamp and cumulative-work checks. Mobile builds and smaller hosts use a single verifier.
+
+Run `cargo test --release --locked --test clients measure_wallet_catchup -- --exact --ignored --nocapture` to measure a fresh disposable Regtest chain. The test mines to at least 48 blocks before timing starts. It checks the balance against the block count and compares cold and reopened wallets. The direct scan timings are separate from the end-to-end wallet timings. The test scans the reward address and then a second address on the same session.
+
+| Windows loopback, 48 blocks | 0.9.13 | Updated source |
+| --- | ---: | ---: |
+| Header verification | 7,923 ms | 5,027 ms |
+| Filters and matched bodies for the reward address | 4,349 ms | 3,690 ms |
+| Filters for the second address | 1,847 ms | 2,159 ms |
+| First wallet catch-up | 14,417 ms | 12,633 ms |
+| Reopen and refresh | 79 ms | 66 ms |
+
+These are individual runs on separate synthetic chains. The second address took longer in the new run. Its session had just processed the reward scan and shared its request budget. The measurements exclude mining and credential entry. Actual catch-up depends on the hardware, connection, available peers and number of matching blocks.
 
 In the isolated Regtest fixture, the wallet returned the last saved balance when it unlocked with the node stopped. A wrong password and a truncated balance file yielded no cached view. The restarted wallet reached the connected node's verified height in the first refresh with an authenticated checkpoint. Damaging its authentication tag restarted verification, which reached height 16 in the first refresh. A partial scan yielded no live wallet view in either case.
 

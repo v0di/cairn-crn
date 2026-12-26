@@ -623,14 +623,12 @@ impl PublicWallet {
         self.write_checkpoint(cache, height);
     }
 
-    pub(super) fn flush_replaced_checkpoint(&mut self, cache: &WalletCache) {
+    pub(super) fn flush_checkpoint(&mut self, cache: &WalletCache) {
         let height = self.headers.tip().height.min(CHECKPOINT_HEIGHT_LIMIT);
         if self.ready
             && self.retained_headers.is_none()
             && height != 0
-            && self
-                .saved_header
-                .is_none_or(|(height, id)| self.headers.head_id(height) != Some(&id))
+            && self.saved_header != self.headers.head_id(height).map(|id| (height, *id))
         {
             self.write_checkpoint(cache, height);
         }
