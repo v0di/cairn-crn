@@ -484,7 +484,7 @@ final class Controls {
         button(ui,directory,"Change directory",null,false,owner::chooseWalletDirectory);
         var sync=box(ui,body,"Synchronization");
         var all=new androidx.appcompat.widget.SwitchCompat(owner);
-        all.setText("Sync all saved wallets");
+        all.setText(R.string.sync_all_wallets);
         all.setTextColor(ui.p.text());
         all.setTypeface(ui.regular);
         all.setTextSize(14);

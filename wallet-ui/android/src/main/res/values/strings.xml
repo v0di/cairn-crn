@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="sync_all_wallets">Sync all saved wallets</string>
     <string name="wallet_unlock_verifying">Verifying…</string>
     <string name="payment_result_unknown">Submission status unknown</string>
     <string name="payment_result_confirmed">Transaction confirmed</string>
