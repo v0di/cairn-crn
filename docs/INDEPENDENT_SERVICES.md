@@ -2,6 +2,15 @@
 
 The source baseline is commit `807c04b`. The previously installed Windows and Android clients still use their existing wallet workspace. Nothing is deployed on public networks by this work. The new services preserve the same consensus engine, Argon2d profile, genesis blocks, wallet envelopes, address rules and mandatory encrypted transport.
 
+## Authorize a wallet in Cairn Node
+
+1. In desktop Wallet, open **Network → Connect to wallet endpoint** and choose **Authorized node**. Create or unlock the connection identity and copy its full public ID. Use the identity for the same network as the selected node.
+2. In Node, select the profile in **Overview** and choose **Wallet access**. Under **Network → Authorized wallets**, paste the 128 hexadecimal characters and choose **Authorize wallet**. Confirm the ID with the wallet owner over a trusted channel. Never request their password, backup or spending key.
+3. The wallet owner enters the node address and verifies the node fingerprint shown in **Network → Public connection details**. They can then connect using the authorized identity.
+4. To withdraw access, choose **Revoke** beside the identity and confirm the profile and full ID. Existing private connections close. The separate public sync, mining and peer settings still apply.
+
+The Node app saves up to 256 distinct identities per local profile in its profile catalog. Changes work while the node is running or stopped. Keep the catalog with your operator configuration. A second Node window cannot change a running profile. Reopen the app if another window edited the profile while stopped. The CLI uses its own explicit `--allow-wallet` arguments.
+
 ## Local validation
 
 Run the Rust toolchain pinned in `rust-toolchain.toml`. The end-to-end tests need disposable loopback sockets. They create no Mainnet or Testnet transactions.

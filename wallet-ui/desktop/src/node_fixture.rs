@@ -111,6 +111,7 @@ pub(super) fn example(screen: Screen, appearance: egui::ThemePreference) -> Node
         app.services.wallet_sync = true;
         let snapshot = Arc::new(Snapshot {
             connection: Some(Arc::new(Connection {
+                access: None,
                 listener,
                 peer,
                 started: Instant::now() - Duration::from_secs(384),
@@ -153,7 +154,7 @@ pub(super) fn example(screen: Screen, appearance: egui::ThemePreference) -> Node
             bind: listener,
             advertise: Some(listener),
             bootstrap: Vec::new(),
-            wallet_ids: Default::default(),
+            wallet_ids: [[0x37; 64]].into(),
             open_peers: true,
             prune: None,
         };

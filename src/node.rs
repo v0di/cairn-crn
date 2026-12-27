@@ -3,7 +3,7 @@ use std::{
     io,
     net::{IpAddr, Shutdown, SocketAddr, TcpListener, TcpStream},
     sync::{
-        Arc, Condvar, Mutex, MutexGuard, TryLockError,
+        Arc, Condvar, Mutex, MutexGuard, TryLockError, Weak,
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
     thread::{self, JoinHandle},
@@ -202,6 +202,44 @@ pub struct Admission {
     pub open_peers: bool,
 }
 
+/// Operator-managed grants are separate from the local client and CLI admission.
+/// A socket is registered under the same lock used to revoke its grant.
+type WalletGrants = BTreeMap<Digest, Vec<Weak<TcpStream>>>;
+
+#[derive(Clone, Default)]
+pub(crate) struct WalletAccess(Arc<Mutex<WalletGrants>>);
+
+impl WalletAccess {
+    pub(crate) fn replace(&self, ids: &BTreeSet<Digest>) -> Result<()> {
+        let mut grants = self.0.lock().map_err(|_| "wallet-access-lock")?;
+        grants.retain(|id, connections| {
+            if ids.contains(id) {
+                return true;
+            }
+            for socket in connections.iter().filter_map(Weak::upgrade) {
+                let _ = socket.shutdown(Shutdown::Both);
+            }
+            false
+        });
+        for id in ids {
+            grants.entry(*id).or_default();
+        }
+        Ok(())
+    }
+
+    fn admit(&self, id: &Digest, socket: &Arc<TcpStream>) -> bool {
+        let Ok(mut grants) = self.0.lock() else {
+            return false;
+        };
+        let Some(connections) = grants.get_mut(id) else {
+            return false;
+        };
+        connections.retain(|entry| entry.strong_count() != 0);
+        connections.push(Arc::downgrade(socket));
+        true
+    }
+}
+
 /// Public roles are enabled independently by the operator.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct PublicServices {
@@ -220,6 +258,7 @@ impl Admission {
 }
 
 pub struct Node {
+    pub(crate) wallet_access: WalletAccess,
     peer_trust: crate::address_connection::TrustBook,
     peer_issue: Mutex<Option<(SocketAddr, String)>>,
     state: Mutex<State>,
@@ -445,6 +484,7 @@ impl Node {
             })
             .collect();
         Ok(Self {
+            wallet_access: WalletAccess::default(),
             peer_trust,
             peer_issue: Mutex::new(None),
             proofs: Mutex::new(store.take_verifier()?),
@@ -1115,7 +1155,8 @@ impl Node {
                     if !workers.can_accept(ip, identity.network()) {
                         continue;
                     }
-                    let shutdown = socket.try_clone()?;
+                    let shutdown = Arc::new(socket.try_clone()?);
+                    let session_socket = Arc::clone(&shutdown);
                     let node = Arc::clone(&self);
                     let tls = Arc::clone(&tls);
                     let identity = Arc::clone(&identity);
@@ -1130,6 +1171,10 @@ impl Node {
                                 |service, peer| match service {
                                     Service::WalletSync => public.wallet_sync,
                                     Service::Mining => public.mining,
+                                    Service::Wallet => {
+                                        admission.allows(service, peer)
+                                            || node.wallet_access.admit(peer, &session_socket)
+                                    }
                                     _ => admission.allows(service, peer),
                                 },
                                 Some(node.traffic.meter(None)),
@@ -1422,7 +1467,10 @@ fn try_lock<T>(mutex: &Mutex<T>) -> Result<MutexGuard<'_, T>> {
 }
 
 #[derive(Default)]
-struct Workers(Vec<(JoinHandle<()>, TcpStream, IpAddr)>, Arc<AtomicBool>);
+struct Workers(
+    Vec<(JoinHandle<()>, Arc<TcpStream>, IpAddr)>,
+    Arc<AtomicBool>,
+);
 
 impl Workers {
     fn can_accept(&self, ip: IpAddr, network: Network) -> bool {

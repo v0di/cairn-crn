@@ -3,6 +3,21 @@
 mod profiles;
 pub use profiles::{LocalProfile, ProfileCatalog};
 
+pub const MAX_WALLET_IDS: usize = 256;
+
+pub fn wallet_identity(text: &str) -> RunResult<Digest> {
+    let mut id = [0; 64];
+    hex::decode_to_slice(text.trim(), &mut id)
+        .map_err(|_| "Enter the full 128-character hexadecimal wallet connection identity.")?;
+    if id == [0; 64] {
+        return Err("The wallet connection identity cannot be all zeros.".into());
+    }
+    Ok(id)
+}
+
+#[derive(Clone)]
+pub struct WalletAccess(node::WalletAccess);
+
 use std::{
     collections::BTreeSet,
     fs,
@@ -77,7 +92,10 @@ impl RunningNode {
         create_archive: bool,
         services: PublicServices,
     ) -> RunResult<Self> {
-        if config.bootstrap.len() > 16 || config.wallet_ids.len() > 256 {
+        if config.bootstrap.len() > 16
+            || config.wallet_ids.len() > MAX_WALLET_IDS
+            || config.wallet_ids.contains(&[0; 64])
+        {
             return Err("node-admission-limit".into());
         }
         if config
@@ -146,11 +164,10 @@ impl RunningNode {
         let prune = store.pruned_storage().map(|state| state.limit);
         let node = Arc::new(Node::new(store)?);
         let client_key = Arc::new(Identity::generate(config.network)?);
-        let mut wallet_ids = config.wallet_ids;
-        wallet_ids.insert(client_key.id());
+        node.wallet_access.replace(&config.wallet_ids)?;
         let admission = Arc::new(Admission {
             open_peers: config.open_peers,
-            wallets: wallet_ids,
+            wallets: BTreeSet::from([client_key.id()]),
             peers: config.bootstrap.iter().map(|peer| peer.id).collect(),
         });
         let identity = Arc::new(identity);
@@ -201,6 +218,10 @@ impl RunningNode {
 
     pub fn advertised_peer(&self) -> Peer {
         self.peer
+    }
+
+    pub fn wallet_access(&self) -> WalletAccess {
+        WalletAccess(self.node.wallet_access.clone())
     }
     pub fn running(&self) -> bool {
         self.join.as_ref().is_some_and(|join| !join.is_finished())

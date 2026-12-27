@@ -14,9 +14,9 @@ use std::{
 };
 
 use cairn::{
-    Network, RunResult,
+    Digest, Network, RunResult,
     node::{BlockInspection, BlockQuery, LocalStatus, Peer, PublicServices},
-    operator::{Launch, LocalProfile, ProfileCatalog, RunningNode},
+    operator::{Launch, LocalProfile, ProfileCatalog, RunningNode, WalletAccess, wallet_identity},
     store::PruneLimit,
     traffic::{Report as TrafficReport, Sampler},
 };
@@ -70,6 +70,10 @@ struct NodeApp {
     close_when_stopped: bool,
     copied: Option<Instant>,
     connection_qr: Option<egui::TextureHandle>,
+    wallet_input: String,
+    revoke: Option<Digest>,
+    wallet_edit: Option<WalletEdit>,
+    wallet_notice: Option<&'static str>,
     inspection: Inspection,
     error: String,
 }
@@ -100,6 +104,10 @@ impl Default for NodeApp {
             close_when_stopped: false,
             copied: None,
             connection_qr: None,
+            wallet_input: String::new(),
+            revoke: None,
+            wallet_edit: None,
+            wallet_notice: None,
             inspection: Inspection::default(),
             error: String::new(),
         }
@@ -107,11 +115,19 @@ impl Default for NodeApp {
 }
 
 struct Connection {
+    access: Option<WalletAccess>,
     listener: SocketAddr,
     peer: Peer,
     started: Instant,
     bootstrap_count: usize,
     prune: Option<PruneLimit>,
+}
+
+struct WalletEdit {
+    index: usize,
+    ids: std::collections::BTreeSet<Digest>,
+    added: bool,
+    worker: JoinHandle<RunResult<()>>,
 }
 
 #[derive(Clone, Default)]
@@ -340,6 +356,9 @@ impl NodeApp {
     }
 
     fn start(&mut self, create: bool) -> RunResult<()> {
+        if self.wallet_edit.is_some() {
+            return Err("Wait for wallet permissions to finish saving.".into());
+        }
         if self.close_when_stopped {
             return Err("Wait for the application to finish shutting down.".into());
         }
@@ -357,6 +376,13 @@ impl NodeApp {
         });
         if existing.is_some_and(|index| self.nodes.0[index].job.is_some()) {
             return Err("This profile already has a node session.".into());
+        }
+        if let Some(index) = existing {
+            let saved = &self.nodes.0[index].config;
+            if config.network != saved.network {
+                return Err("This node folder belongs to a different network.".into());
+            }
+            config.wallet_ids.clone_from(&saved.wallet_ids);
         }
         let worker_config = config.clone();
         let bootstrap_count = config.bootstrap.len();
@@ -377,6 +403,14 @@ impl NodeApp {
             .name("cairn-node-desktop".into())
             .spawn(move || {
                 let run = || -> RunResult<()> {
+                    let _lease = if let Some(catalog) = &catalog {
+                        if create {
+                            std::fs::create_dir_all(&worker_config.directory)?;
+                        }
+                        Some(catalog.lock_profile(&worker_config, existing.is_some())?)
+                    } else {
+                        None
+                    };
                     let mut node = RunningNode::start_with_services(
                         worker_config,
                         password.as_bytes(),
@@ -386,6 +420,7 @@ impl NodeApp {
                     drop(password);
                     let archive = node.directory().join("chain.redb");
                     let connection = Arc::new(Connection {
+                        access: Some(node.wallet_access()),
                         listener: node.listen(),
                         peer: node.advertised_peer(),
                         started: Instant::now(),
@@ -461,10 +496,91 @@ impl NodeApp {
     }
 
     fn select(&mut self, index: usize) {
+        self.wallet_input.clear();
+        self.revoke = None;
+        self.wallet_notice = None;
         self.inspection = Inspection::default();
         self.selected = Some(index);
         self.copied = None;
         self.connection_qr = None;
+    }
+
+    fn change_wallet_access(&mut self, remove: Option<Digest>) -> RunResult<()> {
+        self.wallet_notice = None;
+        if self.wallet_edit.is_some() || self.close_when_stopped {
+            return Err("Wait for the current operation to finish.".into());
+        }
+        let index = self.selected.ok_or("Select a node first.")?;
+        let node = &self.nodes.0[index];
+        if !matches!(node.phase(), Phase::Running | Phase::Stopped) {
+            return Err("Wait until the node has started or stopped.".into());
+        }
+        let catalog = self
+            .catalog
+            .clone()
+            .ok_or("Node profile storage is unavailable.")?;
+        let profile = node.config.clone();
+        let access = node
+            .snapshot
+            .connection
+            .as_ref()
+            .and_then(|connection| connection.access.clone());
+        let mut ids = profile.wallet_ids.clone();
+        if let Some(id) = remove {
+            if !ids.remove(&id) {
+                return Err("That identity is no longer authorized.".into());
+            }
+        } else {
+            if !ids.insert(wallet_identity(&self.wallet_input)?) {
+                return Err("This wallet identity is already authorized.".into());
+            }
+            if ids.len() > cairn::operator::MAX_WALLET_IDS {
+                return Err("This node already has 256 authorized wallet identities.".into());
+            }
+        }
+        let updated = ids.clone();
+        let worker = thread::Builder::new()
+            .name("cairn-wallet-access".into())
+            .spawn(move || catalog.update_wallets(&profile, &updated, access.as_ref()))?;
+        self.wallet_edit = Some(WalletEdit {
+            index,
+            ids,
+            added: remove.is_none(),
+            worker,
+        });
+        self.error.clear();
+        Ok(())
+    }
+
+    fn finish_wallet_edit(&mut self) {
+        if !self
+            .wallet_edit
+            .as_ref()
+            .is_some_and(|edit| edit.worker.is_finished())
+        {
+            return;
+        }
+        let Some(edit) = self.wallet_edit.take() else {
+            return;
+        };
+        match edit
+            .worker
+            .join()
+            .unwrap_or_else(|_| Err("Wallet permission worker stopped unexpectedly.".into()))
+        {
+            Ok(()) => {
+                self.nodes.0[edit.index].config.wallet_ids = edit.ids;
+                if self.selected == Some(edit.index) {
+                    self.wallet_input.clear();
+                    self.wallet_notice = Some(if edit.added {
+                        "Wallet authorized."
+                    } else {
+                        "Wallet access revoked."
+                    });
+                }
+            }
+            Err(error) => self.error = format!("Could not save wallet permissions: {error}"),
+        }
     }
 
     fn inspect(&mut self, query: BlockQuery) {
@@ -520,7 +636,8 @@ impl NodeApp {
     }
 
     fn collect_worker(&mut self, ctx: &egui::Context) {
-        if self.nodes.0.iter().any(|node| node.job.is_some())
+        self.finish_wallet_edit();
+        if (self.wallet_edit.is_some() || self.nodes.0.iter().any(|node| node.job.is_some()))
             && ctx.input(|input| input.viewport().close_requested())
         {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
@@ -549,7 +666,7 @@ impl NodeApp {
                 self.inspection.waiting = None;
             }
         }
-        if self.nodes.0.iter().any(|node| node.job.is_some()) {
+        if self.wallet_edit.is_some() || self.nodes.0.iter().any(|node| node.job.is_some()) {
             ctx.request_repaint_after(Duration::from_millis(250));
         } else if self.close_when_stopped {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -609,6 +726,8 @@ fn profile_catalog() -> Option<ProfileCatalog> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use super::*;
 
     #[test]
@@ -635,6 +754,10 @@ mod tests {
 
     #[test]
     fn two_profiles_run_and_stop_independently() -> RunResult<()> {
+        use cairn::{
+            node::Client,
+            transport::{Identity, Service},
+        };
         let nonce = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)?
             .as_nanos();
@@ -686,6 +809,50 @@ mod tests {
                 .unwrap()
                 .listener;
             assert_ne!(first, second);
+            let wallet = Identity::generate(Network::Regtest)?;
+            let other = Identity::generate(Network::Regtest)?;
+            let peer = app.nodes.0[0].snapshot.connection.as_ref().unwrap().peer;
+            let connect = |peer| Client::connect(peer, &wallet, Service::Wallet);
+            assert!(connect(peer).is_err());
+            let wait_for_edit = |app: &mut NodeApp| {
+                let deadline = Instant::now() + Duration::from_secs(10);
+                while app.wallet_edit.is_some() {
+                    app.finish_wallet_edit();
+                    assert!(Instant::now() < deadline);
+                    thread::sleep(Duration::from_millis(10));
+                }
+                assert!(app.error.is_empty(), "{}", app.error);
+            };
+            app.select(0);
+            for invalid in ["", "invalid", &"0".repeat(128), &"ff".repeat(65)] {
+                app.wallet_input = invalid.into();
+                assert!(app.change_wallet_access(None).is_err());
+            }
+            app.wallet_input = hex::encode_upper(wallet.id());
+            app.change_wallet_access(None)?;
+            wait_for_edit(&mut app);
+            app.wallet_input = hex::encode(wallet.id());
+            assert!(app.change_wallet_access(None).is_err());
+            connect(peer)?.status()?;
+            assert!(Client::connect(peer, &other, Service::Wallet).is_err());
+            assert!(app.nodes.0[1].config.wallet_ids.is_empty());
+            let mut stale = NodeApp::open(catalog.clone());
+            let stale_index = stale
+                .nodes
+                .0
+                .iter()
+                .position(|node| node.config.network == Network::Regtest)
+                .unwrap();
+            stale.select(stale_index);
+            stale.change_wallet_access(Some(wallet.id()))?;
+            stale
+                .wallet_edit
+                .take()
+                .unwrap()
+                .worker
+                .join()
+                .unwrap()
+                .expect_err("a second window cannot edit a running profile");
             app.nodes.0[0].stop();
             poll_until(&mut app, |nodes| nodes[0].phase() == Phase::Stopped);
             assert_eq!(app.nodes.0[1].phase(), Phase::Running);
@@ -721,7 +888,7 @@ mod tests {
                     .0
                     .iter()
                     .map(|node| &node.config.directory)
-                    .eq(NodeApp::open(catalog)
+                    .eq(NodeApp::open(catalog.clone())
                         .nodes
                         .0
                         .iter()
@@ -730,6 +897,58 @@ mod tests {
             reopened.prepare_restart(second_index);
             assert!(reopened.password.is_empty());
             assert_eq!(reopened.network, Network::Testnet);
+            let first_index = 1 - second_index;
+            assert_eq!(
+                reopened.nodes.0[first_index].config.wallet_ids,
+                BTreeSet::from([wallet.id()])
+            );
+            let restart = |app: &mut NodeApp| -> RunResult<Peer> {
+                app.prepare_restart(first_index);
+                app.password = Zeroizing::new("isolated test password".into());
+                app.start(false)?;
+                poll_until(app, |nodes| {
+                    nodes.iter().any(|node| node.phase() == Phase::Running)
+                });
+                Ok(app
+                    .selected_node()
+                    .unwrap()
+                    .snapshot
+                    .connection
+                    .as_ref()
+                    .unwrap()
+                    .peer)
+            };
+            let peer = restart(&mut reopened)?;
+            let mut client = connect(peer)?;
+            client.status()?;
+            let mut public = Client::connect_public(peer, Service::WalletSync)?;
+            public.status()?;
+            reopened.change_wallet_access(Some(wallet.id()))?;
+            wait_for_edit(&mut reopened);
+            assert!(client.status().is_err());
+            assert!(connect(peer).is_err());
+            public.status()?;
+            reopened.stop();
+            poll_until(&mut reopened, |nodes| {
+                nodes.iter().all(|node| node.phase() == Phase::Stopped)
+            });
+            let mut reopened = NodeApp::open(catalog.clone());
+            assert!(reopened.nodes.0[first_index].config.wallet_ids.is_empty());
+            let peer = restart(&mut reopened)?;
+            assert!(connect(peer).is_err());
+            reopened.stop();
+            poll_until(&mut reopened, |nodes| {
+                nodes.iter().all(|node| node.phase() == Phase::Stopped)
+            });
+            reopened.wallet_input = hex::encode(other.id());
+            reopened.change_wallet_access(None)?;
+            wait_for_edit(&mut reopened);
+            assert_eq!(
+                NodeApp::open(catalog).nodes.0[first_index]
+                    .config
+                    .wallet_ids,
+                BTreeSet::from([other.id()])
+            );
             assert!(
                 !std::fs::read_to_string(dir.join("profiles.json"))?
                     .contains("isolated test password")
@@ -769,6 +988,7 @@ mod tests {
                 let snapshot = Arc::make_mut(&mut app.nodes.0[0].snapshot);
                 let current = snapshot.connection.as_ref().unwrap();
                 snapshot.connection = Some(Arc::new(Connection {
+                    access: None,
                     listener: current.listener,
                     peer: Peer {
                         endpoint: "[2001:db8:1234:5678:9abc:def0:1234:5678]:49371"
@@ -941,7 +1161,16 @@ mod tests {
                         |ui| view::show(&mut app, ui),
                     );
                     let mut cards = 0;
+                    let mut wallet_controls = 0;
                     for shape in output.shapes {
+                        if let egui::Shape::Text(text) = &shape.shape
+                            && matches!(
+                                text.galley.job.text.as_str(),
+                                "Authorize wallet" | "Revoke"
+                            )
+                        {
+                            wallet_controls += 1;
+                        }
                         if let egui::Shape::Text(text) = &shape.shape
                             && text.galley.job.text == "Running"
                         {
@@ -963,6 +1192,9 @@ mod tests {
                         }
                     }
                     assert!(cards >= 2, "{screen:?} did not paint its cards");
+                    if screen == Screen::Network {
+                        assert_eq!(wallet_controls, 2);
+                    }
                 }
             }
         }

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.9.15
+
+- Manage private wallet connections in Node → Network → Authorized wallets. Each node remembers its own list across restarts.
+- Revoking an identity closes its private sessions immediately and prevents new ones. Public wallet sync remains a separate operator setting.
+
 ## 0.9.14
 
 - Enable **Sync all saved wallets** by default in Wallet settings. Public and Trusted connections scan known wallets on the current network while the app is open.

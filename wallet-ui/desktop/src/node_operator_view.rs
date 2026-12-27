@@ -330,6 +330,18 @@ fn overview(app: &mut NodeApp, ui: &mut Ui, theme: Theme) {
     style::card(ui, theme, 12, |ui| {
         style::control_row(ui, |ui| {
             ui.label(style::heading("Selected node details", 17., theme.ink));
+            if style::action(
+                ui,
+                theme,
+                "Wallet access",
+                Some(Icon::Wallet),
+                false,
+                vec2(0., 32.),
+            )
+            .clicked()
+            {
+                app.screen = Screen::Network;
+            }
             if phase == Phase::Stopped {
                 if style::action(
                     ui,
@@ -897,6 +909,7 @@ fn network(app: &mut NodeApp, ui: &mut Ui, theme: Theme, snapshot: &Snapshot) {
             });
         },
     );
+    wallet_permissions(app, ui, theme);
     if phase == Phase::Running {
         operator_shell::transfer_card(ui, theme, &snapshot.traffic, "Node network traffic");
     }
@@ -967,6 +980,110 @@ fn settings(app: &mut NodeApp, ui: &mut Ui, theme: Theme) {
             });
         },
     );
+}
+
+fn wallet_permissions(app: &mut NodeApp, ui: &mut Ui, theme: Theme) {
+    let Some(node) = app.selected_node() else {
+        return;
+    };
+    let ids = node.config.wallet_ids.clone();
+    let profile = format!(
+        "{} · {}",
+        network_name(node.config.network),
+        node.config.directory.display()
+    );
+    let enabled = matches!(node.phase(), Phase::Running | Phase::Stopped)
+        && app.catalog.is_some()
+        && app.wallet_edit.is_none()
+        && !app.close_when_stopped;
+    style::card(ui, theme, 16, |ui| {
+        icon_label(
+            ui,
+            theme,
+            Icon::Wallet,
+            &format!("Authorized wallets ({})", ids.len()),
+        );
+        ui.add(egui::Label::new(RichText::new(&profile).color(theme.quiet)).truncate())
+            .on_hover_text(&profile);
+        ui.label("In Wallet, choose Network → Connect by address → Authorized node. Copy the wallet connection identity here.");
+        ui.label(RichText::new("This list controls private wallet connections. Public wallet sync has its own setting.").color(theme.quiet));
+        ui.add_enabled_ui(enabled, |ui| {
+            field_label(ui, theme, "Wallet connection identity");
+            ui.add(
+                egui::TextEdit::singleline(&mut app.wallet_input)
+                    .hint_text("128 hexadecimal characters")
+                    .desired_width(f32::INFINITY)
+                    .char_limit(512),
+            );
+            if style::action(
+                ui,
+                theme,
+                "Authorize wallet",
+                Some(Icon::LockOpen),
+                true,
+                vec2(0., 34.),
+            )
+            .clicked()
+                && let Err(error) = app.change_wallet_access(None)
+            {
+                app.error = error.to_string();
+            }
+            for id in &ids {
+                ui.push_id(id, |ui| {
+                    if style::copy_value(
+                        ui,
+                        theme,
+                        &hex::encode(id),
+                        "Copy wallet connection identity",
+                    ) {
+                        record_copy(app, ui);
+                    }
+                    if style::action(ui, theme, "Revoke", Some(Icon::Lock), false, vec2(0., 32.))
+                        .clicked()
+                    {
+                        app.revoke = Some(*id);
+                    }
+                });
+            }
+        });
+        if app.wallet_edit.is_some() {
+            ui.label("Saving wallet permissions…");
+        } else if let Some(message) = app.wallet_notice {
+            ui.label(RichText::new(message).color(theme.teal));
+        }
+        copy_feedback(app, ui, theme);
+    });
+    if let Some(id) = app.revoke {
+        let dialog = style::dialog(ui.ctx(), theme, "node-wallet-revoke", 420., |ui| {
+            ui.label(style::heading("Revoke wallet access?", 20., theme.ink));
+            ui.label(&profile);
+            ui.label(RichText::new(hex::encode(id)).monospace());
+            ui.label("This disconnects this identity’s private sessions and prevents it from reconnecting. Public wallet sync is unaffected.");
+            style::control_row(ui, |ui| {
+                if style::action(ui, theme, "Cancel", None, false, vec2(0., 34.)).clicked() {
+                    app.revoke = None;
+                }
+                style::action(
+                    ui,
+                    theme,
+                    "Revoke access",
+                    Some(Icon::Lock),
+                    true,
+                    vec2(0., 34.),
+                )
+                .clicked()
+            })
+            .inner
+        });
+        if dialog.inner {
+            app.revoke = None;
+            if let Err(error) = app.change_wallet_access(Some(id)) {
+                app.error = error.to_string();
+            }
+        } else if dialog.should_close() {
+            app.revoke = None;
+        }
+    }
 }
 
 fn network_name(network: Network) -> &'static str {

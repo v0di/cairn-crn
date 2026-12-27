@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeSet,
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},
     net::SocketAddr,
@@ -7,8 +8,8 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use super::Launch;
-use crate::{Network, RunResult, address_connection, node, store::PruneLimit, wallet_file};
+use super::{Launch, MAX_WALLET_IDS, WalletAccess, wallet_identity};
+use crate::{Digest, Network, RunResult, address_connection, node, store::PruneLimit, wallet_file};
 
 const MAX_BYTES: u64 = 1024 * 1024;
 const MAX_PROFILES: usize = 128;
@@ -30,6 +31,8 @@ struct Record {
     open_peers: bool,
     wallet_sync: bool,
     mining: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    wallet_ids: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     prune_mib: Option<u64>,
 }
@@ -40,6 +43,14 @@ impl Record {
             return Err("invalid local node profile".into());
         }
         let network = Network::named(&self.network)?;
+        let wallet_ids = self
+            .wallet_ids
+            .iter()
+            .map(|id| wallet_identity(id))
+            .collect::<RunResult<BTreeSet<_>>>()?;
+        if wallet_ids.len() != self.wallet_ids.len() || wallet_ids.len() > MAX_WALLET_IDS {
+            return Err("Invalid or duplicate authorized wallet identities.".into());
+        }
         let bootstrap = self
             .bootstrap
             .iter()
@@ -54,7 +65,7 @@ impl Record {
                 bootstrap,
                 open_peers: self.open_peers,
                 prune: self.prune_mib.map(PruneLimit::from_mib).transpose()?,
-                wallet_ids: Default::default(),
+                wallet_ids,
             },
             services: node::PublicServices {
                 wallet_sync: self.wallet_sync,
@@ -86,6 +97,7 @@ impl From<LocalProfile> for Record {
             open_peers: launch.open_peers,
             wallet_sync: profile.services.wallet_sync,
             mining: profile.services.mining,
+            wallet_ids: launch.wallet_ids.iter().map(hex::encode).collect(),
             prune_mib: launch.prune.map(PruneLimit::mib),
         }
     }
@@ -94,6 +106,18 @@ impl From<LocalProfile> for Record {
 /// Local Node app launch settings. Identity passwords and live session state stay in memory.
 #[derive(Clone)]
 pub struct ProfileCatalog(PathBuf);
+
+// A newly created profile may still have its original (non-verbatim on
+// Windows) spelling in the UI while the catalog stores the canonical path.
+fn same_directory(saved: &Launch, profile: &Launch) -> bool {
+    saved.directory == profile.directory
+        || saved.directory.canonicalize().is_ok_and(|path| {
+            profile
+                .directory
+                .canonicalize()
+                .is_ok_and(|other| path == other)
+        })
+}
 
 impl ProfileCatalog {
     pub fn new(path: PathBuf) -> Self {
@@ -122,10 +146,92 @@ impl ProfileCatalog {
         self.records()?.into_iter().map(Record::read).collect()
     }
 
+    // Hold the lease for the whole listener lifetime. A second Node window
+    // must not edit a supposedly stopped profile behind the running listener.
+    pub fn lock_profile(&self, profile: &Launch, previously_saved: bool) -> RunResult<File> {
+        let lease = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(profile.directory.join("wallet-access.lock"))?;
+        lease
+            .try_lock()
+            .map_err(|_| "This node profile is in use by another window.")?;
+        let profiles = self.load()?;
+        let current = profiles
+            .iter()
+            .find(|saved| same_directory(&saved.launch, profile));
+        if current.is_some_and(|saved| {
+            saved.launch.network != profile.network || saved.launch.wallet_ids != profile.wallet_ids
+        }) || (previously_saved && current.is_none())
+        {
+            return Err(
+                "Node permissions changed. Reopen Cairn Node to reload this profile.".into(),
+            );
+        }
+        Ok(lease)
+    }
+
     pub fn remember(&self, mut profile: LocalProfile) -> RunResult<()> {
         if let Ok(directory) = profile.launch.directory.canonicalize() {
             profile.launch.directory = directory;
         }
+        self.edit(|profiles| {
+            if let Some(current) = profiles
+                .iter_mut()
+                .find(|current| same_directory(&current.launch, &profile.launch))
+            {
+                if current.launch.network != profile.launch.network
+                    || current.launch.wallet_ids != profile.launch.wallet_ids
+                {
+                    return Err(
+                        "Node permissions changed. Reopen Cairn Node before starting this profile."
+                            .into(),
+                    );
+                }
+                *current = profile;
+            } else {
+                profiles.push(profile);
+            }
+            Ok(())
+        })
+    }
+
+    pub fn update_wallets(
+        &self,
+        profile: &Launch,
+        ids: &BTreeSet<Digest>,
+        access: Option<&WalletAccess>,
+    ) -> RunResult<()> {
+        if ids.len() > MAX_WALLET_IDS || ids.contains(&[0; 64]) {
+            return Err("Invalid wallet permissions.".into());
+        }
+        let _lease = if access.is_none() {
+            Some(self.lock_profile(profile, true)?)
+        } else {
+            None
+        };
+        self.edit(|profiles| {
+            let current = profiles
+                .iter_mut()
+                .find(|saved| {
+                    same_directory(&saved.launch, profile)
+                        && saved.launch.network == profile.network
+                })
+                .ok_or("The selected node profile is missing.")?;
+            if current.launch.wallet_ids != profile.wallet_ids {
+                return Err("Wallet permissions changed elsewhere. Reopen Cairn Node.".into());
+            }
+            current.launch.wallet_ids.clone_from(ids);
+            Ok(())
+        })?;
+        if let Some(access) = access {
+            access.0.replace(ids)?;
+        }
+        Ok(())
+    }
+
+    fn edit(&self, change: impl FnOnce(&mut Vec<LocalProfile>) -> RunResult<()>) -> RunResult<()> {
         let parent = self.0.parent().ok_or("missing node profile directory")?;
         fs::create_dir_all(parent)?;
         let guard = OpenOptions::new()
@@ -137,19 +243,7 @@ impl ProfileCatalog {
 
         // Validate the existing catalog before updating it, so damage never silently erases entries.
         let mut profiles = self.load()?;
-        let directory = &profile.launch.directory;
-        if let Some(current) = profiles.iter_mut().find(|current| {
-            &current.launch.directory == directory
-                || current
-                    .launch
-                    .directory
-                    .canonicalize()
-                    .is_ok_and(|saved| &saved == directory)
-        }) {
-            *current = profile;
-        } else {
-            profiles.push(profile);
-        }
+        change(&mut profiles)?;
         if profiles.len() > MAX_PROFILES {
             return Err("node profile catalog has too many profiles".into());
         }
@@ -241,6 +335,53 @@ mod tests {
                     .map(PruneLimit::mib),
                 Some(256)
             );
+            let saved = profiles
+                .iter()
+                .find(|profile| profile.services.mining)
+                .unwrap();
+            assert!(saved.launch.wallet_ids.is_empty());
+            let grants = BTreeSet::from([[1; 64], [2; 64]]);
+            catalog.update_wallets(&saved.launch, &grants, None)?;
+            assert!(catalog.remember(saved.clone()).is_err());
+            assert!(
+                catalog
+                    .update_wallets(&saved.launch, &BTreeSet::new(), None)
+                    .is_err()
+            );
+            assert!(catalog.lock_profile(&saved.launch, true).is_err());
+            let updated = catalog
+                .load()?
+                .into_iter()
+                .find(|profile| profile.services.mining)
+                .unwrap();
+            assert_eq!(updated.launch.wallet_ids, grants);
+            let oversized = (0..=MAX_WALLET_IDS)
+                .map(|index| {
+                    let mut id = [1; 64];
+                    id[..2].copy_from_slice(&(index as u16).to_be_bytes());
+                    id
+                })
+                .collect();
+            assert!(
+                catalog
+                    .update_wallets(&updated.launch, &oversized, None)
+                    .is_err()
+            );
+            let mut records = catalog.records()?;
+            for bad in [
+                vec!["bad".into()],
+                vec![hex::encode([0; 64])],
+                vec![hex::encode([1; 64]); 2],
+            ] {
+                records[0].wallet_ids = bad;
+                fs::write(&path, serde_json::to_vec(&records)?)?;
+                assert!(catalog.load().is_err());
+                assert!(
+                    catalog
+                        .update_wallets(&updated.launch, &BTreeSet::new(), None)
+                        .is_err()
+                );
+            }
             fs::write(&path, b"[")?;
             assert!(catalog.load().is_err());
             assert!(catalog.remember(profile("three")).is_err());
