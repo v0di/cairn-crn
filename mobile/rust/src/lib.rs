@@ -296,6 +296,22 @@ mod tests {
     }
 
     #[test]
+    fn background_request_never_exposes_a_wallet_or_unlocks_it() {
+        let path = std::env::temp_dir().join(format!("cairn-bg-{}", random_handle().unwrap()));
+        let id = open(path.to_str().unwrap().as_bytes(), b"regtest");
+        assert_ne!(id, 0);
+        let command = br#"{"op":"background-sync","notify":true}"#;
+        let result: Value = serde_json::from_str(&request(id, command, &[])).unwrap();
+        assert_eq!(result["result"], json!({"eligible":false}));
+        let result: Value =
+            serde_json::from_str(&request(id, br#"{"op":"workspace"}"#, &[])).unwrap();
+        assert_eq!(result["result"]["locked"], true);
+        close(id);
+        assert!(request(id, command, &[]).contains("mobile-closed"));
+        std::fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
     fn workspace_bridge_starts_with_the_requested_network() {
         let path = std::env::temp_dir().join(format!(
             "cairn-native-workspace-{}",

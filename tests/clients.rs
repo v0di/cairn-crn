@@ -1193,6 +1193,11 @@ fn shared_client_connects_mines_and_sends_with_an_independent_identity() {
         .unwrap();
     let unlocked = wallet.execute(json!({"op":"unlock"}), password).unwrap();
     let owner = crypto::decode_address(network, unlocked["address"].as_str().unwrap()).unwrap();
+    let background = json!({"op":"background-sync","notify":true});
+    assert_eq!(
+        wallet.execute(background.clone(), &[]).unwrap(),
+        json!({"eligible":false})
+    );
     operator.mine(owner, 1, 64).unwrap();
     let start = Instant::now();
     loop {
@@ -1211,8 +1216,9 @@ fn shared_client_connects_mines_and_sends_with_an_independent_identity() {
     }
     operator.stop_mining().unwrap();
     let first = wallet
-        .execute(json!({"op":"refresh","wallet":true}), &[])
+        .execute(json!({"op":"refresh","wallet":true,"notify":true}), &[])
         .unwrap();
+    assert_eq!(first["transactionNotice"], false);
     assert_eq!(first["node"]["state"], "connected");
     assert_eq!(first["view"]["tip"], first["node"]["chain"]["tip"]);
     let known = json!({"op":"refresh","wallet":true,"known":first["revision"]});
@@ -1647,10 +1653,22 @@ fn public_wallet_verifies_and_reserves_payments_without_an_authorized_identity()
     assert!(receiver.execute(follow.clone(), &[]).unwrap()["view"].is_null());
     receiver.execute(connect(other, "public"), &[]).unwrap();
     let two_node_started = Instant::now();
+    let observe = json!({"op":"refresh","wallet":true,"follow":true,"notify":true});
+    let background = json!({"op":"background-sync","notify":true});
     wait_until(|| {
-        received = receiver.execute(follow.clone(), &[]).unwrap();
+        received = receiver.execute(observe.clone(), &[]).unwrap();
         received["view"]["balance"]["unconfirmed"] == "125000000"
     });
+    assert_eq!(received["transactionNotice"], false);
+    assert_eq!(
+        receiver.execute(background.clone(), &[]).unwrap(),
+        json!({"eligible":false})
+    );
+    receiver.execute(json!({"op":"lock"}), &[]).unwrap();
+    let before = receiver.execute(background.clone(), &[]).unwrap();
+    assert_eq!(before["eligible"], true);
+    assert_eq!(before["transactionNotice"], false);
+    assert!(before.get("view").is_none());
     assert_eq!(received["view"]["balance"]["spendable"], "0");
     eprintln!(
         "two-source receiving wallet caught up and showed pending after {:?}",
@@ -1666,10 +1684,31 @@ fn public_wallet_verifies_and_reserves_payments_without_an_authorized_identity()
         view["node"]["walletSync"]["complete"] == true
     });
     assert_eq!(view["view"]["balance"]["reserved"], "0");
+    let mut alerts = 0;
     wait_until(|| {
-        received = receiver.execute(follow.clone(), &[]).unwrap();
+        let update = receiver.execute(background.clone(), &[]).unwrap();
+        assert!(update.get("view").is_none());
+        assert!(update.get("address").is_none());
+        if update["transactionNotice"] == true {
+            alerts += 1;
+        }
+        alerts > 0 && update["more"] == false
+    });
+    assert_eq!(alerts, 1);
+    assert_eq!(
+        receiver.execute(background, &[]).unwrap()["transactionNotice"],
+        false
+    );
+    assert_eq!(
+        receiver.execute(json!({"op":"workspace"}), &[]).unwrap()["locked"],
+        true
+    );
+    receiver.execute(json!({"op":"unlock"}), password).unwrap();
+    wait_until(|| {
+        received = receiver.execute(observe.clone(), &[]).unwrap();
         received["view"]["balance"]["confirmed"] == "125000000"
     });
+    assert_eq!(received["transactionNotice"], false);
     assert_eq!(received["view"]["balance"]["unconfirmed"], "0");
     assert_eq!(
         received["view"]["history"]["entries"][0]["status"],

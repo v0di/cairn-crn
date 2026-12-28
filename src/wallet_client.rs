@@ -123,6 +123,7 @@ pub struct Workspace {
     last_contact: Option<u64>,
     public_wallet: Option<PublicWallet>,
     authorized_source: Option<AuthorizedSource>,
+    notice_cursor: Option<(Peer, String, String, u32)>,
     fallback_cursor: usize,
     traffic_scope: Option<(Peer, Mode)>,
     traffic: Traffic,
@@ -147,6 +148,7 @@ impl Workspace {
             last_contact: None,
             public_wallet: None,
             authorized_source: None,
+            notice_cursor: None,
             fallback_cursor: 0,
             traffic_scope: None,
             traffic: Traffic::default(),
@@ -198,6 +200,7 @@ impl Workspace {
         if self.traffic_scope != scope {
             self.traffic_scope = scope;
             self.authorized_source = None;
+            self.notice_cursor = None;
             self.fallback_cursor = 0;
             self.traffic = Traffic::default();
             self.rates.sample(&self.traffic);
@@ -405,6 +408,26 @@ impl Workspace {
             }
             "node-status" | "reconnect" => self.node_status(&prefs),
             "refresh" => self.refresh(&prefs, &request),
+            "background-sync" => {
+                // A scheduled task cannot use a spending key or request an
+                // authorized wallet index, even if a foreground unlock raced it.
+                if self.selected.is_some()
+                    || !self.mode(&prefs).enabled()
+                    || self.peer(&prefs).is_err()
+                    || self.scan_identity(&prefs).is_none()
+                {
+                    return Ok(json!({"eligible":false}));
+                }
+                let result = self.refresh_public(
+                    &prefs,
+                    &json!({
+                        "follow":true, "lockedScan":true, "notify":request["notify"] == true
+                    }),
+                )?;
+                Ok(json!({"eligible":true, "more":result["catchingUp"] == true,
+                    "online":result["node"]["state"] == "connected",
+                    "transactionNotice":result["transactionNotice"] == true}))
+            }
             "validate-address" => {
                 let address = text(&request, "address")?;
                 crypto::decode_address(self.network, address)?;
@@ -1111,6 +1134,11 @@ impl Workspace {
             }
         };
         let mut node = self.connected_status(preferred, peer, status);
+        let notice = request["notify"].as_bool().is_some_and(|enabled| {
+            self.public_wallet
+                .as_mut()
+                .is_some_and(|scan| scan.transaction_notice(enabled))
+        });
         if opened && let (Some(public), Some(wallet)) = (&mut self.public_wallet, &self.selected) {
             public.remember_checkpoint(&wallet.cache, status);
             public.remember_scan(&wallet.cache, false);
@@ -1124,11 +1152,13 @@ impl Workspace {
         if !opened {
             return Ok(
                 json!({"node":node,"syncing":node["walletSync"]["complete"] == false,
-                "catchingUp":public.catching_up()}),
+                "catchingUp":public.catching_up(),"transactionNotice":notice}),
             );
         }
         if public.ready().is_err() {
-            return Ok(json!({"node":node,"syncing":true,"catchingUp":public.catching_up()}));
+            return Ok(
+                json!({"node":node,"syncing":true,"catchingUp":public.catching_up(),"transactionNotice":notice}),
+            );
         }
         let wallet = self.selected.as_ref().ok_or("wallet-locked")?;
         let mut pending = self.pending(prefs)?;
@@ -1157,7 +1187,9 @@ impl Workspace {
             Some(public.view(&wallet.wallet.address(), pending.as_ref())?)
         };
         self.remember_balance(view.as_ref());
-        Ok(json!({"node":node,"view":view,"revision":revision,"unchanged":unchanged}))
+        Ok(
+            json!({"node":node,"view":view,"revision":revision,"unchanged":unchanged,"transactionNotice":notice}),
+        )
     }
 
     fn refresh(&mut self, prefs: &Preferences, request: &Value) -> RunResult<Value> {
@@ -1194,6 +1226,8 @@ impl Workspace {
         let last = self.authorized_source.map_or(peer, |source| source.actual);
         let owner = selected.wallet.owner();
         let address = selected.wallet.address();
+        let watch =
+            (request["notify"] == true).then(|| (selected.id.clone(), selected.reference.clone()));
         match self.read_from_saved(prefs, |candidate, client| {
             let snapshot = client.wallet_snapshot(&owner, known.filter(|_| candidate == last))?;
             let height = snapshot.status.height;
@@ -1201,12 +1235,34 @@ impl Workspace {
         }) {
             Ok((active, snapshot)) => {
                 let revision = hex::encode(snapshot.revision);
+                let mut notice = false;
+                if let Some((id, reference)) = watch {
+                    let height = snapshot.status.height;
+                    if let Some(cursor) = &mut self.notice_cursor
+                        && cursor.0 == active
+                        && cursor.1 == id
+                        && cursor.2 == reference
+                    {
+                        notice = snapshot.changed.as_ref().is_some_and(|(_, page)| {
+                            page.entries
+                                .iter()
+                                .any(|row| !row.coinbase && row.height > cursor.3)
+                        });
+                        cursor.3 = cursor.3.max(height);
+                    } else {
+                        self.notice_cursor = Some((active, id, reference, height));
+                    }
+                } else if request["notify"] == false {
+                    self.notice_cursor = None;
+                }
                 let view = snapshot.changed.map(|(balance, page)| {
                     wallet_view_data(&address, self.network, balance, &page)
                 });
                 let node = self.connected_status(peer, active, snapshot.status);
                 self.remember_balance(view.as_ref());
-                Ok(json!({"node":node,"view":view,"revision":revision,"unchanged":view.is_none()}))
+                Ok(
+                    json!({"node":node,"view":view,"revision":revision,"unchanged":view.is_none(),"transactionNotice":notice}),
+                )
             }
             Err(error) => Ok(
                 json!({"node":{"state":"disconnected","endpoint":peer.endpoint.to_string(),"problem":public_error(&error.to_string()),"lastContact":self.last_contact}}),

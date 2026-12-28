@@ -60,6 +60,8 @@ pub(super) struct PublicWallet {
     pub(super) scan: WalletScan,
     background: VecDeque<(ScanIdentity, WalletScan)>,
     background_catching_up: bool,
+    // In-memory high-water marks only. Never persist notification history.
+    notified: BTreeMap<ScanIdentity, u32>,
     retained_headers: Option<HeaderChain>,
     checkpoint_probes: BTreeSet<Digest>,
     restored_scan: Option<WalletScan>,
@@ -88,7 +90,7 @@ pub(super) struct PublicWallet {
     wait_revision: Option<(Digest, Digest)>,
 }
 
-#[derive(Eq, PartialEq, Ord, PartialOrd)]
+#[derive(Clone, Eq, PartialEq, Ord, PartialOrd)]
 pub(super) struct ScanIdentity {
     pub(super) wallet: String,
     pub(super) reference: String,
@@ -128,6 +130,7 @@ impl PublicWallet {
             scan,
             background: VecDeque::new(),
             background_catching_up: false,
+            notified: BTreeMap::new(),
             retained_headers: None,
             checkpoint_probes: BTreeSet::new(),
             restored_scan: None,
@@ -219,6 +222,41 @@ impl PublicWallet {
 
     pub(super) fn forget(&mut self, wallet: &str) {
         self.background.retain(|(id, _)| id.wallet != wallet);
+        self.notified.retain(|id, _| id.wallet != wallet);
+    }
+
+    /// Only a fully verified, scanned tip can advance a notification cursor.
+    /// The first observation establishes a baseline, including after a cold start.
+    pub(super) fn transaction_notice(&mut self, enabled: bool) -> bool {
+        if !enabled {
+            self.notified.clear();
+            return false;
+        }
+        if !self.ready {
+            return false;
+        }
+        self.notified.retain(|id, _| {
+            id == &self.identity || self.background.iter().any(|(saved, _)| saved == id)
+        });
+        let mut notify = false;
+        let scans = std::iter::once((&self.identity, &self.scan))
+            .chain(self.background.iter().map(|(id, scan)| (id, scan)));
+        for (id, scan) in scans {
+            let Ok(history) = scan.history(&self.headers) else {
+                continue;
+            };
+            let height = scan.scanned_height();
+            let cursor = self.notified.entry(id.clone()).or_insert(height);
+            if height > *cursor {
+                notify |= history
+                    .iter()
+                    .rev()
+                    .take_while(|row| row.height > *cursor)
+                    .any(|row| !row.coinbase);
+                *cursor = height;
+            }
+        }
+        notify
     }
 
     fn scan_background(&mut self, clients: &mut [Client], policy: FilterPolicy, stop: &AtomicBool) {

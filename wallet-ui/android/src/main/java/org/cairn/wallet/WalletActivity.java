@@ -55,6 +55,7 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
     private boolean foreground, refreshed, showingSnapshot, requestingRefresh, nativeUnlocked;
     private ActivityResultLauncher<String[]> chooseWallet, imageFile;
     private ActivityResultLauncher<String> saveWallet, cameraAccess, localNetworkAccess;
+    private ActivityResultLauncher<String> notificationAccess;
     private byte[] pendingBackup;
     private String feedback="";
     private WalletPane.NoticeTone feedbackTone=WalletPane.NoticeTone.SUCCESS;
@@ -117,6 +118,11 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
         chooseWallet=registerForActivityResult(new ActivityResultContracts.OpenDocument(),this::importWallet);
         saveWallet=registerForActivityResult(new ActivityResultContracts.CreateDocument("application/octet-stream"),this::writeBackup);
         imageFile=registerForActivityResult(new ActivityResultContracts.OpenDocument(),this::readImage);
+        notificationAccess=registerForActivityResult(new ActivityResultContracts.RequestPermission(),granted->{
+            WalletSyncJob.setAlerts(this,granted);
+            if(!granted)showFeedback("Allow notifications in Android settings to receive transaction alerts.",WalletPane.NoticeTone.ERROR);
+            render();
+        });
         cameraAccess=registerForActivityResult(new ActivityResultContracts.RequestPermission(),granted->{
             if(screen==SCANNER||screen==SCAN_NODE){
                 if(!granted)problem=screen==SCAN_NODE?"Allow camera access in Settings or enter the node address manually.":"Allow camera access in Settings, open a QR image, or paste the address.";
@@ -146,6 +152,11 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
 
     @Override protected void onResume(){
         super.onResume();foreground=true;
+        WalletSyncJob.resume(this);
+        worker.execute(()->{
+            var retained=WalletSyncJob.take(network);
+            if(retained!=null&&retained!=core)retained.close();
+        });
         Runnable resume=localNetworkResume;
         localNetworkResume=null;
         if(resume!=null&&!stale(localNetworkScope))resume.run();
@@ -171,13 +182,16 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
         clearFeedback();closeDialog();stopCamera();
         if(screen==LOCKED){screen=unlockBackground;render();}
         if(profile.optBoolean("hasWallet")&&(nativeUnlocked || !isLocked()))lock();
+        long stamp=WalletSyncJob.suspend(this,profile);
+        String target=network;
+        if(stamp>=0)worker.execute(()->WalletSyncJob.retain(getApplicationContext(),core,target,stamp));
     }
 
     @Override protected void onDestroy(){
         closeDialog();stopCamera();cycle.removeCallbacksAndMessages(null);
         if(pendingBackup!=null)Arrays.fill(pendingBackup,(byte)0);
         super.onDestroy();
-        worker.execute(()->{if(core!=null)core.close();});worker.shutdown();
+        worker.execute(()->{if(core!=null&&!WalletSyncJob.retained(core))core.close();});worker.shutdown();
     }
 
     static JSONObject command(String operation,Object... fields){
@@ -213,7 +227,8 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
         worker.execute(()->{
             RustBridge candidate=null;
             try{
-                candidate=new RustBridge(getNoBackupFilesDir().getAbsolutePath(),next);
+                candidate=WalletSyncJob.take(next);
+                if(candidate==null)candidate=new RustBridge(getNoBackupFilesDir().getAbsolutePath(),next);
                 JSONObject current=candidate.request(command("workspace"),new byte[0]);
                 if(!selectedNode.isEmpty()){
                     boolean exists=false;
@@ -378,6 +393,7 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
         nextStatus=android.os.SystemClock.elapsedRealtime()+4000;
         requestingRefresh=true;
         JSONObject request=command("refresh","wallet",includeWallet,"follow",includeWallet&&!reconnect,
+            "notify",WalletSyncJob.alerts(this),
             "lockedScan",!opened,
             "known",opened&&includeWallet&&!reconnect&&walletRevision!=null?walletRevision:JSONObject.NULL);
         worker.execute(()->{
@@ -389,6 +405,7 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
                     if(stale(scope))return;
                     requestingRefresh=false;
                     if(!foreground)return;
+                    if(reply.optBoolean("transactionNotice"))WalletSyncJob.notifyTransaction(this);
                     if(status.optString("state").equals("disconnected")){
                         if(!status.has("chain")&&node.has("chain"))put(status,"chain",node.opt("chain"));
                         if(status.optLong("lastContact")==0&&node.optLong("lastContact")!=0)
@@ -755,6 +772,20 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
             cycle.postDelayed(this,3000);
         }
     };
+
+    void setTransactionNotifications(boolean enabled){
+        if(enabled&&Build.VERSION.SDK_INT>=33&&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED){
+            notificationAccess.launch(Manifest.permission.POST_NOTIFICATIONS);
+            return;
+        }
+        WalletSyncJob.setAlerts(this,enabled);
+        if(enabled&&!WalletSyncJob.alerts(this))
+            showFeedback("Allow notifications in Android settings to receive transaction alerts.",WalletPane.NoticeTone.ERROR);
+        nextStatus=0;
+        requestStatus(false);
+        render();
+    }
 
     void setSyncAllWallets(boolean enabled){
         call(next->{

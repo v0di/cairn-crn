@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.9.16
+
+- Android and iOS schedule locked wallet scans for Public and Trusted connections. **Background sync** defaults to on under Settings → Synchronization.
+- Enable **Transaction notifications** there for a generic alert when a new payment confirms. The alert contains no amount, address, wallet name or transaction ID.
+- Mobile operating systems control background timing. Authorized connections require an unlocked wallet for payment updates.
+
 ## 0.9.15
 
 - Manage private wallet connections in Node → Network → Authorized wallets. Each node remembers its own list across restarts.

@@ -1,4 +1,6 @@
 import AVFoundation
+import BackgroundTasks
+import UserNotifications
 import CoreImage.CIFilterBuiltins
 import SwiftUI
 import UniformTypeIdentifiers
@@ -78,6 +80,33 @@ private actor WalletAccess {
     }
 }
 
+private enum MobileSync {
+    static let identifier = (Bundle.main.bundleIdentifier ?? "org.cairn.wallet") + ".wallet-sync"
+    static let backgroundKey = "background-sync"
+    static let alertsKey = "transaction-notifications"
+    static var enabled: Bool { UserDefaults.standard.object(forKey: backgroundKey) as? Bool ?? true }
+    static var alerts: Bool { UserDefaults.standard.bool(forKey: alertsKey) }
+
+    static func schedule() {
+        let scheduler = BGTaskScheduler.shared
+        scheduler.cancel(taskRequestWithIdentifier: identifier)
+        guard enabled else { return }
+        let request = BGAppRefreshTaskRequest(identifier: identifier)
+        request.earliestBeginDate = Date(timeIntervalSinceNow: 15 * 60)
+        do { try scheduler.submit(request) }
+        catch { /* iOS can disable background refresh. Foreground refresh remains available. */ }
+    }
+
+    static func notify() async {
+        guard alerts, !Task.isCancelled else { return }
+        let content = UNMutableNotificationContent()
+        content.title = "Cairn Wallet"
+        content.body = "A wallet transaction was confirmed. Open Cairn to view activity."
+        let request = UNNotificationRequest(identifier: identifier, content: content, trigger: nil)
+        try? await UNUserNotificationCenter.current().add(request)
+    }
+}
+
 private struct VaultChange: Identifiable {
     let id = UUID()
     let opening: Bool
@@ -117,6 +146,7 @@ private final class WalletWorkspace: ObservableObject {
 
     func select(network: String) async {
         guard networks.contains(network), !loading else { return }
+        if ready, access?.network == network { return }
         revision &+= 1
         deferred = nil; motion = nil; access = nil; wallet = [:]; node = [:]; ready = false
         clearPrivate()
@@ -207,9 +237,12 @@ private final class WalletWorkspace: ObservableObject {
         refreshing = true
         defer { refreshing = false }
         do {
-            var fields: [String: Any] = ["wallet": true, "follow": follow, "lockedScan": !showPrivate]
+            var fields: [String: Any] = ["wallet": true, "follow": follow, "lockedScan": !showPrivate,
+                                         "notify": MobileSync.alerts]
             if showPrivate, let known = snapshot["revision"] as? String { fields["known"] = known }
             let response = try await send(access, op: "refresh", fields: fields, secret: Data())
+            guard revision == stamp, !Task.isCancelled else { return }
+            if response["transactionNotice"] as? Bool == true { await MobileSync.notify() }
             guard revision == stamp, !Task.isCancelled else { return }
             guard let status = response["node"] as? [String: Any] else { return }
             node = status
@@ -237,6 +270,23 @@ private final class WalletWorkspace: ObservableObject {
             current = .now
         } catch {
             if revision == stamp && !Task.isCancelled { node["state"] = "disconnected" }
+        }
+    }
+
+    func backgroundSync(network: String) async {
+        guard MobileSync.enabled, !Task.isCancelled else { return }
+        if !ready { await select(network: network) }
+        guard let access, access.network == network, liveWallet, !opened, !loading, !refreshing else { return }
+        let stamp = revision
+        let deadline = ContinuousClock.now + .seconds(20)
+        for _ in 0..<8 {
+            guard !Task.isCancelled, MobileSync.enabled, revision == stamp,
+                  ContinuousClock.now < deadline else { return }
+            let result = try? await send(access, op: "background-sync",
+                fields: ["notify": MobileSync.alerts], secret: Data())
+            guard !Task.isCancelled, revision == stamp else { return }
+            if result?["transactionNotice"] as? Bool == true { await MobileSync.notify() }
+            if result?["more"] as? Bool != true { return }
         }
     }
 
@@ -450,7 +500,9 @@ private struct WorkspaceScreen: View {
     @AppStorage("network") private var network = "regtest"
     @AppStorage("workspaceHidden") private var hidden = false
     @AppStorage("workspaceAppearance") private var appearance = "system"
-    @StateObject private var model = WalletWorkspace()
+    @ObservedObject var model: WalletWorkspace
+    @AppStorage(MobileSync.backgroundKey) private var backgroundSync = true
+    @AppStorage(MobileSync.alertsKey) private var transactionAlerts = false
     @State private var tab = Destination.home
     @State private var path: [Destination] = []
     @State private var walletPicker = false
@@ -491,6 +543,10 @@ private struct WorkspaceScreen: View {
     private var colors: DeskColors { DeskColors(dark: scheme == .dark) }
     private var balance: [String: Any] { model.snapshot["balance"] as? [String: Any] ?? [:] }
 
+    init(model: WalletWorkspace) {
+        self.model = model
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             contextBar
@@ -507,12 +563,13 @@ private struct WorkspaceScreen: View {
         .foregroundStyle(colors.text)
         .tint(colors.accent)
         .privacySensitive()
-        .task { await model.select(network: network) }
         .task(id: scenePhase) {
             if scenePhase == .background {
                 model.lock(animated: false); clearDraft(); tab = .home; path = []
+                if model.liveWallet { MobileSync.schedule() }
             }
             if scenePhase == .active {
+                await model.select(network: network)
                 while !Task.isCancelled {
                     if model.liveWallet || path.isEmpty && (tab == .home || tab == .activity) {
                         await model.snapshotNow(follow: true)
@@ -1395,7 +1452,27 @@ private struct WorkspaceScreen: View {
                         Task { await model.setSyncAllWallets(enabled) }
                     }
                 )).disabled(model.loading || !model.ready)
-                Text("Scan wallets on this network while Cairn is open. Use a Public or Trusted connection.")
+                Text("Scan known wallets on this network with a Public or Trusted connection.")
+                    .font(.footnote).foregroundStyle(colors.quiet)
+                Toggle("Background sync", isOn: $backgroundSync)
+                Text("iOS schedules locked scans. Authorized nodes require an unlocked wallet.")
+                    .font(.footnote).foregroundStyle(colors.quiet)
+                Toggle("Transaction notifications", isOn: Binding(
+                    get: { transactionAlerts },
+                    set: { enabled in
+                        if !enabled {
+                            transactionAlerts = false
+                            UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [MobileSync.identifier])
+                            return
+                        }
+                        Task {
+                            let allowed = (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert])) == true
+                            transactionAlerts = allowed
+                            if !allowed { model.error = "Allow Cairn notifications in iOS Settings to receive transaction alerts." }
+                        }
+                    }
+                ))
+                Text("Get a private alert for new confirmed payments. Delivery depends on the next scan.")
                     .font(.footnote).foregroundStyle(colors.quiet)
             }
             card("Connection") { action("Open network", perform: openNetwork) }
@@ -1482,9 +1559,16 @@ private extension Dictionary where Key == String, Value == Any {
 @main
 struct CairnWorkspaceApp: App {
     @AppStorage("workspaceAppearance") private var appearance = "system"
+    @StateObject private var model = WalletWorkspace()
     var body: some Scene {
         WindowGroup {
-            WorkspaceScreen().preferredColorScheme(appearance == "dark" ? .dark : appearance == "light" ? .light : nil)
+            WorkspaceScreen(model: model).preferredColorScheme(appearance == "dark" ? .dark : appearance == "light" ? .light : nil)
+        }
+        .backgroundTask(.appRefresh(MobileSync.identifier)) {
+            guard MobileSync.enabled else { return }
+            MobileSync.schedule()
+            let network = UserDefaults.standard.string(forKey: "network") ?? "regtest"
+            await model.backgroundSync(network: network)
         }
     }
 }
