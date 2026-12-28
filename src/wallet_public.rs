@@ -4,18 +4,19 @@ use std::{
     time::{Duration, Instant},
 };
 
+use super::outbox::{self, Pending};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::{
     Digest, Network, RunResult, crypto,
     header_chain::{CHECKPOINT_HEIGHT_LIMIT, HeaderChain},
-    light_wallet::{FilterPolicy, LocalDraft, WalletScan},
+    light_wallet::{FilterPolicy, LocalDraft, SharedFilters, WalletScan},
     node::{Client, Peer, Status},
     pow::Header,
     service_discovery,
     traffic::Traffic,
-    transaction::{self, Outpoint, Transaction},
+    transaction::{self, Outpoint},
     transport::Service,
     wallet_cache::WalletCache,
 };
@@ -82,7 +83,7 @@ pub(super) struct PublicWallet {
     next_seed: usize,
     scan_trust: Option<Digest>,
     feeds: BTreeMap<Digest, PendingFeed>,
-    reported: BTreeMap<Digest, i64>,
+    reported: BTreeMap<Digest, (i64, u64)>,
     pub(super) reserved: BTreeSet<Outpoint>,
     incoming: Option<u64>,
     live: bool,
@@ -259,9 +260,16 @@ impl PublicWallet {
         notify
     }
 
-    fn scan_background(&mut self, clients: &mut [Client], policy: FilterPolicy, stop: &AtomicBool) {
+    fn scan_background(
+        &mut self,
+        clients: &mut [Client],
+        policy: FilterPolicy,
+        stop: &AtomicBool,
+        shared: &mut SharedFilters,
+        limit: u32,
+    ) {
         self.background_catching_up = false;
-        // One bounded page per refresh. Rotate even on a missing body so a
+        // One bounded turn per refresh. Rotate even on a missing body so a
         // pruned source cannot prevent another wallet from making progress.
         for _ in 0..self.background.len() {
             let Some((id, mut scan)) = self.background.pop_front() else {
@@ -271,13 +279,7 @@ impl PublicWallet {
             let needed = scan.history(&self.headers).is_err();
             if needed {
                 self.background_catching_up = scan
-                    .scan_batch(
-                        &self.headers,
-                        clients,
-                        policy,
-                        stop,
-                        crate::node::FILTER_PAGE as u32,
-                    )
+                    .scan_batch(&self.headers, clients, policy, stop, limit, Some(shared))
                     .is_ok();
             }
             self.background.push_back((id, scan));
@@ -399,7 +401,9 @@ impl PublicWallet {
     ) -> RunResult<(Peer, Status, Sessions)> {
         let burst = wait && self.catching_up() && self.headers.tip().height > 0;
         let header_limit = if burst { 48 } else { 16 };
-        let filter_limit = crate::node::FILTER_PAGE as u32 * if burst { 3 } else { 1 };
+        // During catch-up advance both cursors at the same pace. Each
+        // individual response still uses the usual eight-filter limit.
+        let filter_limit = crate::node::FILTER_PAGE as u32 * if burst { 6 } else { 1 };
         let background = wait && !self.background.is_empty();
         let wait =
             wait && self.ready && (!opened || self.wallet_ready) && !self.background_catching_up;
@@ -559,6 +563,9 @@ impl PublicWallet {
             _ => FilterPolicy::RequireTwoNodes,
         };
         let headers_ready = completed && self.cursors.is_empty();
+        if headers_ready {
+            self.headers.finish_catch_up();
+        }
         if self.restored_scan.as_ref().is_some_and(|scan| {
             self.headers.head_id(scan.scanned_height()) == Some(&scan.scanned_tip())
                 || (headers_ready && self.retained_headers.is_none())
@@ -571,6 +578,7 @@ impl PublicWallet {
             }
         }
         let serving_prefix = matches_winner.is_none() && self.node_behind(remote);
+        let mut shared = SharedFilters::default();
         if usable.len() < minimum {
             self.scan.rewind(&self.headers);
             self.issue = Some("wallet-filter-quorum-unavailable");
@@ -586,10 +594,14 @@ impl PublicWallet {
             } else {
                 filter_limit
             };
-            match self
-                .scan
-                .scan_batch(&self.headers, &mut usable, policy, &stop, limit)
-            {
+            match self.scan.scan_batch(
+                &self.headers,
+                &mut usable,
+                policy,
+                &stop,
+                limit,
+                background.then_some(&mut shared),
+            ) {
                 Ok(()) if serving_prefix && self.scan.scanned_height() >= remote.height => {
                     self.issue = Some("wallet-node-behind");
                 }
@@ -618,7 +630,7 @@ impl PublicWallet {
             && self.retained_headers.is_none()
             && usable.len() >= minimum
         {
-            self.scan_background(&mut usable, policy, &stop);
+            self.scan_background(&mut usable, policy, &stop, &mut shared, filter_limit);
         }
         let mut sessions: Sessions = reports
             .into_iter()
@@ -678,7 +690,7 @@ impl PublicWallet {
                 break;
             }
         }
-        self.reported.clear();
+        let previous = std::mem::take(&mut self.reported);
         self.reserved.clear();
         let covered = if self.mode == Mode::Trusted {
             trusted_feed.is_some()
@@ -706,7 +718,8 @@ impl PublicWallet {
             if count < minimum || points.iter().any(|point| self.reserved.contains(point)) {
                 continue;
             }
-            self.reported.insert(id, *delta);
+            let time = previous.get(&id).map_or_else(crate::now, |entry| entry.1);
+            self.reported.insert(id, (*delta, time));
             self.reserved.extend(points.iter().copied());
             self.incoming = self
                 .incoming
@@ -718,9 +731,13 @@ impl PublicWallet {
         self.reported.contains_key(id)
     }
 
-    pub(super) fn revision(&self, pending: Option<&Transaction>) -> String {
-        let ids = self.reported.keys().copied().flatten().collect::<Vec<_>>();
-        let outbox = pending.map(Transaction::id).unwrap_or([0; 64]);
+    pub(super) fn revision(&self, pending: &Pending) -> String {
+        let mut ids = Vec::new();
+        for (id, (_, time)) in &self.reported {
+            ids.extend_from_slice(id);
+            ids.extend_from_slice(&time.to_be_bytes());
+        }
+        let outbox = pending.keys().copied().flatten().collect::<Vec<_>>();
         hex::encode(crypto::hash(
             36,
             &[
@@ -842,14 +859,12 @@ impl PublicWallet {
             "liveUpdates":self.live,"problem":self.issue})
     }
 
-    pub(super) fn view(&self, address: &str, pending: Option<&Transaction>) -> RunResult<Value> {
+    pub(super) fn view(&self, address: &str, pending: &Pending) -> RunResult<Value> {
         self.ready()?;
         let balance = self.scan.balance(&self.headers)?;
         let history = self.history(None, pending)?;
         let mut reserved = self.reserved.clone();
-        if let Some(tx) = pending {
-            reserved.extend(tx.body().inputs.iter().copied());
-        }
+        reserved.extend(outbox::reserved(pending));
         let reserved = self.scan.reserved_by(&self.headers, &reserved)?;
         let spendable = balance
             .spendable
@@ -866,7 +881,7 @@ impl PublicWallet {
     pub(super) fn history(
         &self,
         cursor: Option<(u32, Digest)>,
-        pending: Option<&Transaction>,
+        pending: &Pending,
     ) -> RunResult<Value> {
         self.ready()?;
         const PAGE: usize = 32;
@@ -882,24 +897,31 @@ impl PublicWallet {
         let height = self.headers.tip().height;
         let mut rows = Vec::with_capacity(PAGE);
         if cursor.is_none() {
-            let outbox = pending.filter(|tx| !history.iter().any(|row| row.id == tx.id()));
-            if let Some(tx) = outbox
-                && let Some(debit) = self.scan.pending_debit(tx, self.identity.owner)?
-            {
-                let id = tx.id();
-                let status = if self.reported_pending(&id) {
+            for (id, payment) in pending {
+                let Some(debit) = self.scan.pending_debit(&payment.tx, self.identity.owner)? else {
+                    continue;
+                };
+                let status = if self.reported_pending(id) {
                     "pending"
                 } else {
                     "unknown"
                 };
-                rows.push(pending_row(id, -debit, status));
+                rows.push(pending_row(*id, -debit, status, payment.time, true));
             }
             rows.extend(
                 self.reported
                     .iter()
-                    .filter(|(id, _)| outbox.is_none_or(|tx| tx.id() != **id))
-                    .map(|(id, delta)| pending_row(*id, i128::from(*delta), "pending")),
+                    .filter(|(id, _)| !pending.contains_key(*id))
+                    .map(|(id, (delta, time))| {
+                        pending_row(*id, i128::from(*delta), "pending", *time, false)
+                    }),
             );
+            rows.sort_unstable_by(|a, b| {
+                b["time"]
+                    .as_u64()
+                    .cmp(&a["time"].as_u64())
+                    .then_with(|| a["txid"].as_str().cmp(&b["txid"].as_str()))
+            });
         }
         let count = PAGE.min(from);
         for row in history[..from].iter().rev().take(count) {
@@ -923,7 +945,7 @@ impl PublicWallet {
     }
 }
 
-fn pending_row(id: Digest, delta: i128, status: &str) -> Value {
-    json!({"txid":hex::encode(id),"net":delta.to_string(),"time":null,"height":0,
+fn pending_row(id: Digest, delta: i128, status: &str, time: u64, local: bool) -> Value {
+    json!({"txid":hex::encode(id),"net":delta.to_string(),"time":time,"local":local,"height":0,
         "confirmations":0,"coinbase":false,"status":status})
 }

@@ -230,6 +230,17 @@ impl Transaction {
         Ok(())
     }
 
+    /// A header-only miner can check the signatures against the supplied keys.
+    /// Only a full node can also bind those keys to the unspent inputs.
+    pub(crate) fn verify_template_signatures(&self) -> Result<()> {
+        let owners: Vec<_> = self
+            .witnesses
+            .iter()
+            .map(|witness| crypto::owner(self.body.network, &witness.key))
+            .collect();
+        self.verify(&owners)
+    }
+
     pub(crate) fn verify_input(&self, index: usize, owner: &Digest) -> Result<()> {
         let witness = self.witnesses.get(index).ok_or("witness-count")?;
         let mut message = self.body.encode();

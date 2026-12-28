@@ -1830,14 +1830,13 @@ impl Wallet {
             } else {
                 "Couldn’t open wallet storage"
             });
-            if !self.error.is_empty() {
-                ui.label(public_error(&self.error));
-                if action(ui, theme, "Retry", None, true, vec2(90., 40.)).clicked() {
-                    if self.service.is_none() {
-                        self.service = Some(Service::start(self.root.clone(), ui.ctx().clone()));
-                    }
-                    self.send("open", Command::Open(self.network.clone()));
+            if !self.error.is_empty()
+                && action(ui, theme, "Retry", None, true, vec2(90., 40.)).clicked()
+            {
+                if self.service.is_none() {
+                    self.service = Some(Service::start(self.root.clone(), ui.ctx().clone()));
                 }
+                self.send("open", Command::Open(self.network.clone()));
             }
             return;
         }
@@ -1995,9 +1994,7 @@ impl eframe::App for Wallet {
                 });
         });
         self.dialogs(&ctx, theme);
-        if self.auth != Some(AuthDialog::Unlock) {
-            self.toast(&ctx, theme);
-        }
+        self.toast(&ctx, theme);
         #[cfg(feature = "visual-fixtures")]
         self.capture(&ctx);
     }
@@ -2056,6 +2053,11 @@ fn clear_password_undo(ui: &Ui, id: egui::Id) {
 fn public_error(code: &str) -> &str {
     match code {
         "wallet-scan-incomplete" => "Wait for the wallet to verify and scan the chain.",
+        "payment-limit" => {
+            "This wallet has 128 unresolved payments. Check Activity before sending again."
+        }
+        "payment-storage" => "The saved payments could not be checked. Review the wallet storage.",
+        "payment-in-progress" => "Another payment is being processed. Try again shortly.",
         "mining-reward-address" => "Enter a valid reward address for the selected network.",
         "fee-rate-range" | "fee-rate-format" => {
             "Enter a whole fee rate from 0 to 100,000,000 grains per kB."
@@ -2552,6 +2554,19 @@ use cairn_wallet_desktop::headless_frame;
 
 #[cfg(test)]
 mod interface_tests {
+    #[test]
+    fn multiple_pending_payments_do_not_redirect_a_new_send() {
+        let ctx = egui::Context::default();
+        let mut app = Wallet::new(&ctx, PathBuf::new());
+        app.profile = json!({"locked":false,"pendingPayments":["one","two"],"uncertain":"one"});
+        app.page = Page::Details;
+        let _ = crate::headless_frame(&ctx, egui::RawInput::default(), |ui| {
+            app.send_details(ui, Theme::new(false))
+        });
+        assert!(app.page == Page::Details);
+        assert!(app.forms.outgoing.is_null());
+    }
+
     #[test]
     fn restored_payment_offers_retry_before_a_status_reply() {
         let ctx = egui::Context::default();

@@ -58,6 +58,7 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
     private ActivityResultLauncher<String> notificationAccess;
     private byte[] pendingBackup;
     private String feedback="";
+    private String lastProblem="";
     private WalletPane.NoticeTone feedbackTone=WalletPane.NoticeTone.SUCCESS;
     private final Runnable clearFeedbackJob=this::clearFeedback;
     private boolean testingNode;
@@ -605,11 +606,7 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
             }
         }
         if(next==SEND){
-            if(!profile.isNull("uncertain")){
-                outcome=new JSONObject();
-                put(outcome,"txid",profile.optString("uncertain"));put(outcome,"uncertain",true);
-                screen=RESULT;render();return;
-            }
+            if(screen==RESULT){recipient="";amount="";sendMaximum=false;outcome=new JSONObject();}
             if(screen==REVIEW||screen==AUTHORIZE){
                 review=new JSONObject();call(ignored->{screen=SEND;},"cancel");return;
             }
@@ -1356,7 +1353,14 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
     }
     void submitPayment(EditText password){
         if(busy||review.isNull("approval"))return;
-        work(command("send","approval",review.optString("approval")),takeSecret(password),next->{outcome=next;review=new JSONObject();screen=RESULT;refreshPayment();});
+        work(command("send","approval",review.optString("approval")),takeSecret(password),next->{
+            outcome=next;review=new JSONObject();screen=RESULT;nextStatus=0;walletRevision=null;refreshPayment();
+        });
+    }
+    void checkPayment(String id){
+        outcome=command("payment-status","txid",id,"state","unknown","uncertain",true);
+        navigate(RESULT);
+        refreshPayment();
     }
     private boolean checkingPayment;
     private void refreshPayment(){
@@ -1376,6 +1380,7 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
                 long count=status.optLong("confirmations",0);
                 if(state.equals(outcome.optString("state"))&&count==outcome.optLong("confirmations",0))return;
                 put(outcome,"state",state);put(outcome,"confirmations",count);
+                if(state.equals("unknown")&&status.optBoolean("retryable"))put(outcome,"uncertain",true);
                 if(state.equals("mempool")||state.startsWith("confirmed")||state.equals("replaced")){
                     put(outcome,"uncertain",false);profile.remove("uncertain");
                 }
@@ -1518,14 +1523,15 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
         cycle.removeCallbacks(clearFeedbackJob);
         feedback=message;
         feedbackTone=tone;
-        if(pane!=null)pane.notice(message,tone);
-        if(tone!=WalletPane.NoticeTone.PROGRESS)
-            cycle.postDelayed(clearFeedbackJob,tone==WalletPane.NoticeTone.ERROR?8000:3000);
+        if(dialog!=null&&dialog.window.isShowing())dialog.notice(message,tone);
+        else if(pane!=null)pane.notice(message,tone);
+        cycle.postDelayed(clearFeedbackJob,tone==WalletPane.NoticeTone.ERROR?6000:3500);
     }
 
     private void clearFeedback(){
         cycle.removeCallbacks(clearFeedbackJob);
         feedback="";
+        if(dialog!=null)dialog.clearNotice();
         if(pane!=null)pane.clearNotice();
     }
 
@@ -1533,14 +1539,15 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
         busy=false;nativeUnlocked=profile.optBoolean("hasWallet")&&!isLocked();
         if(screen==CONNECT_NODE)nodeTrustReview="node-trust-confirmation".equals(error.getMessage());
         problem=message(error.getMessage());
+        lastProblem="";
         if(dialog!=null&&dialog.unlockStatus!=null){
-            dialog.unlockStatus.setText(problem);
+            dialog.unlockStatus.setText("");
+            showFeedback(problem,WalletPane.NoticeTone.ERROR);
             dialog.window.setCancelable(true);
             dialog.window.setCanceledOnTouchOutside(true);
             return;
         }
         render();
-        showFeedback(problem,WalletPane.NoticeTone.ERROR);
     }
 
     static String message(String reason){
@@ -1592,6 +1599,9 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
             case "phone-network","address-network","node-network","rpc-network-version"->"Choose the network that matches this address or node.";
             case "amount-precision","amount-range"->"Enter a positive amount with no more than eight decimal places.";
             case "payment-review-expired","payment-review-changed"->"Return to your payment and review it again.";
+            case "payment-limit"->"This wallet has 128 unresolved payments. Check Activity before sending again.";
+            case "payment-storage"->"The saved payments could not be checked. Review the wallet storage.";
+            case "payment-in-progress"->"Another payment is being processed. Try again shortly.";
             case "fee-rate-format","fee-rate-range"->"Enter a whole fee rate from 0 to 100,000,000 grains per kB.";
             case "fee-rate-below-policy"->"This fee is below the connected node’s relay minimum.";
             case "qr-empty","qr-image","qr-payload","qr-size"->"Choose a readable QR image under 2,048 pixels on both sides.";
@@ -1725,7 +1735,9 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
         pane.restoreScrollPosition(scrollPosition);
         if(historyPosition!=null)pane.restoreActivity(historyPosition);
         if(dialog!=null&&dialog.privacyBackdrop)dialog.protectBackdrop();
-        if(!feedback.isEmpty())pane.notice(feedback,feedbackTone);
+        if(!problem.isEmpty()&&!problem.equals(lastProblem))showFeedback(problem,WalletPane.NoticeTone.ERROR);
+        else if(!feedback.isEmpty())pane.notice(feedback,feedbackTone);
+        lastProblem=problem;
     }
 
     @Override public void mount(WalletPane.Screen page,WalletPane pane,LinearLayout body){controls.mount(page,pane,body);}

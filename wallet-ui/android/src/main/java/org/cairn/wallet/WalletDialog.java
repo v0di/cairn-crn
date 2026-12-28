@@ -27,6 +27,7 @@ final class WalletDialog {
     private final Ink ink;
     private View blurred;
     private ImageView fallback;
+    private View notice;
     boolean privacyBackdrop;
     TextView unlockStatus;
 
@@ -63,6 +64,22 @@ final class WalletDialog {
 
     void action(String label,boolean primary,Runnable handler) {
         ink.add(content,ink.button(label,null,primary,handler),9);
+    }
+
+    void notice(String text, WalletPane.NoticeTone tone) {
+        clearNotice();
+        var panel=ink.card(12);
+        ink.add(panel,ink.signal(text,tone==WalletPane.NoticeTone.ERROR?ink.p.red():ink.p.green(),13),0);
+        panel.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_ASSERTIVE);
+        var placement=new FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM|Gravity.CENTER_HORIZONTAL);
+        placement.setMargins(ink.dp(10),0,ink.dp(10),ink.dp(10));
+        window.addContentView(panel,placement);
+        notice=panel;
+    }
+
+    void clearNotice(){
+        if(notice!=null&&notice.getParent() instanceof FrameLayout parent)parent.removeView(notice);
+        notice=null;
     }
 
     void protectBackdrop() {

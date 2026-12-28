@@ -18,7 +18,7 @@ use crate::{
     now,
     payment::{self, Price, Review},
     traffic::{Reading, Sampler, Traffic},
-    transaction::{MAX_BYTES, Transaction},
+    transaction::Transaction,
     transport::{Identity, Service},
     wallet::{Recovery, wallet_network},
     wallet_cache::WalletCache,
@@ -26,8 +26,11 @@ use crate::{
     wallet_session::WalletSession,
 };
 
+#[path = "wallet_outbox.rs"]
+mod outbox;
 #[path = "wallet_public.rs"]
 mod public;
+use outbox::{Outbox, Pending};
 use public::{Mode, PublicWallet, ScanIdentity};
 
 const MAX_CATALOG: usize = 128;
@@ -446,7 +449,7 @@ impl Workspace {
                     if digest(text(&request, "tip")?)? != state.headers.tip().id() {
                         return Err("activity-tip-changed".into());
                     }
-                    return state.history(Some((height.parse()?, digest(id)?)), None);
+                    return state.history(Some((height.parse()?, digest(id)?)), &Pending::new());
                 }
                 let owner = selected.wallet.owner();
                 let page = self.client(&prefs)?.history(
@@ -611,13 +614,15 @@ impl Workspace {
         }).collect::<RunResult<Vec<_>>>()?;
         let endpoint = self.peer(prefs).ok().map(|peer| peer.endpoint.to_string());
         let address = self.selected.as_ref().map(|state| state.wallet.address());
-        let pending = if self.selected.is_some() {
-            self.pending(prefs)?.map(|tx| hex::encode(tx.id()))
-        } else {
-            None
-        };
+        let pending = self
+            .selected
+            .as_ref()
+            .map(|_| self.pending())
+            .transpose()?
+            .unwrap_or_default();
+        let pending = pending.keys().map(hex::encode).collect::<Vec<_>>();
         Ok(
-            json!({"network":self.network.name(),"hasWallet":current.is_some(),"locked":self.selected.is_none(),"name":current.map(|row| &row["name"]),"walletId":current.map(|row| &row["id"]),"wallets":wallets,"address":address,"endpoint":endpoint,"mode":self.mode(prefs),"nodes":nodes,"savedCatalog":nodes,"walletDirectory":directory,"walletDirectoryIssue":issue,"lastContact":self.last_contact,"uncertain":pending,"connectionIdentity":self.identity_public(),"localConnection":self.local_peer.is_some(),"syncAllWallets":prefs.sync_all()}),
+            json!({"network":self.network.name(),"hasWallet":current.is_some(),"locked":self.selected.is_none(),"name":current.map(|row| &row["name"]),"walletId":current.map(|row| &row["id"]),"wallets":wallets,"address":address,"endpoint":endpoint,"mode":self.mode(prefs),"nodes":nodes,"savedCatalog":nodes,"walletDirectory":directory,"walletDirectoryIssue":issue,"lastContact":self.last_contact,"pendingPayments":pending,"uncertain":null,"connectionIdentity":self.identity_public(),"localConnection":self.local_peer.is_some(),"syncAllWallets":prefs.sync_all()}),
         )
     }
 
@@ -1161,30 +1166,22 @@ impl Workspace {
             );
         }
         let wallet = self.selected.as_ref().ok_or("wallet-locked")?;
-        let mut pending = self.pending(prefs)?;
-        if let Some(tx) = pending.as_ref()
-            && public
-                .scan
-                .history(&public.headers)?
-                .iter()
-                .any(|row| row.id == tx.id())
-        {
-            let outbox = self.outbox(&wallet.id)?;
-            if let Ok(_guard) = lock_outbox(&outbox)
-                && self
-                    .pending(prefs)?
-                    .is_some_and(|current| current.id() == tx.id())
-            {
-                self.finish(&outbox, tx)?;
-                pending = None;
+        let outbox = self.outbox()?;
+        let _guard = outbox.lock()?;
+        let mut pending = outbox.load()?;
+        if !pending.is_empty() {
+            for row in public.scan.history(&public.headers)? {
+                if let Some(payment) = pending.remove(&row.id) {
+                    outbox.finish(&payment)?;
+                }
             }
         }
-        let revision = public.revision(pending.as_ref());
+        let revision = public.revision(&pending);
         let unchanged = request["known"].as_str() == Some(&revision);
         let view = if unchanged {
             None
         } else {
-            Some(public.view(&wallet.wallet.address(), pending.as_ref())?)
+            Some(public.view(&wallet.wallet.address(), &pending)?)
         };
         self.remember_balance(view.as_ref());
         Ok(
@@ -1228,12 +1225,66 @@ impl Workspace {
         let address = selected.wallet.address();
         let watch =
             (request["notify"] == true).then(|| (selected.id.clone(), selected.reference.clone()));
+        let outbox = self.outbox()?;
+        let _guard = outbox.lock()?;
+        let pending = outbox.load()?;
         match self.read_from_saved(prefs, |candidate, client| {
-            let snapshot = client.wallet_snapshot(&owner, known.filter(|_| candidate == last))?;
+            let mut snapshot =
+                client.wallet_snapshot(&owner, known.filter(|_| candidate == last))?;
+            let mut missing = Vec::new();
+            let mut local = Vec::new();
+            let mut confirmed = Vec::new();
+            if let Some((balance, page)) = &mut snapshot.changed {
+                for (id, payment) in &pending {
+                    if let Some(row) = page.entries.iter().find(|row| row.id == *id) {
+                        if row.height > 0 {
+                            confirmed.push(payment);
+                        }
+                    } else if matches!(
+                        client.transaction_status(id)?,
+                        TransactionStatus::Confirmed(_)
+                    ) {
+                        confirmed.push(payment);
+                    } else {
+                        missing.push(payment);
+                    }
+                }
+                if !pending.is_empty() {
+                    // Node coin selection already excludes mempool reservations.
+                    // Reserve only the additional inputs that it still offers.
+                    let (tip, coins) = client.coins(&owner)?;
+                    if tip != snapshot.status {
+                        return Err("wallet-tip-changed".into());
+                    }
+                    let available = coins
+                        .iter()
+                        .map(|coin| (coin.point, coin.amount))
+                        .collect::<BTreeMap<_, _>>();
+                    for payment in missing {
+                        if let Some(row) = unreported_payment(payment, owner, &available)? {
+                            local.push(row);
+                        }
+                    }
+                    local.sort_unstable_by_key(|row| std::cmp::Reverse(row["time"].as_u64()));
+                    let reserved = outbox::reserved(&pending);
+                    for coin in coins.iter().filter(|coin| reserved.contains(&coin.point)) {
+                        balance.spendable = balance
+                            .spendable
+                            .checked_sub(coin.amount)
+                            .ok_or("wallet-reservation-range")?;
+                        balance.reserved =
+                            crate::transaction::add_amount(balance.reserved, coin.amount)?;
+                    }
+                }
+            }
             let height = snapshot.status.height;
-            Ok((snapshot, height))
+            Ok(((snapshot, local, confirmed), height))
         }) {
-            Ok((active, snapshot)) => {
+            Ok((active, (snapshot, local, confirmed))) => {
+                // A failing or behind fallback must never clear reservations.
+                for payment in confirmed {
+                    outbox.finish(payment)?;
+                }
                 let revision = hex::encode(snapshot.revision);
                 let mut notice = false;
                 if let Some((id, reference)) = watch {
@@ -1256,7 +1307,21 @@ impl Workspace {
                     self.notice_cursor = None;
                 }
                 let view = snapshot.changed.map(|(balance, page)| {
-                    wallet_view_data(&address, self.network, balance, &page)
+                    let mut view = wallet_view_data(&address, self.network, balance, &page);
+                    if let Some(rows) = view["history"]["entries"].as_array_mut() {
+                        for row in rows.iter_mut() {
+                            if row["height"] == 0
+                                && row["txid"]
+                                    .as_str()
+                                    .and_then(|id| digest(id).ok())
+                                    .is_some_and(|id| pending.contains_key(&id))
+                            {
+                                row["local"] = json!(true);
+                            }
+                        }
+                        rows.splice(0..0, local);
+                    }
+                    view
                 });
                 let node = self.connected_status(peer, active, snapshot.status);
                 self.remember_balance(view.as_ref());
@@ -1272,27 +1337,15 @@ impl Workspace {
 
     fn wallet_view(&mut self, prefs: &Preferences) -> RunResult<Value> {
         self.selected.as_ref().ok_or("wallet-locked")?;
-        if self.mode(prefs).enabled() {
-            let refresh = self.refresh_public(prefs, &Value::Null)?;
-            return refresh
-                .get("view")
-                .filter(|view| !view.is_null())
-                .cloned()
-                .ok_or_else(|| "wallet-scan-incomplete".into());
+        let mut result = self.refresh(prefs, &json!({"wallet":true}))?;
+        if result["view"].is_object() {
+            return Ok(result["view"].take());
         }
-        let selected = self.selected.as_ref().ok_or("wallet-locked")?;
-        let owner = selected.wallet.owner();
-        let address = selected.wallet.address();
-        let (_, snapshot) = self.read_from_saved(prefs, |_, client| {
-            let snapshot = client.wallet_snapshot(&owner, None)?;
-            let height = snapshot.status.height;
-            Ok((snapshot, height))
-        })?;
-        let (balance, page) = snapshot.changed.ok_or("wallet-snapshot-revision")?;
-        self.last_contact = Some(now());
-        let view = wallet_view_data(&address, self.network, balance, &page);
-        self.remember_balance(Some(&view));
-        Ok(view)
+        Err(result["node"]["problem"]
+            .as_str()
+            .unwrap_or("wallet-scan-incomplete")
+            .to_owned()
+            .into())
     }
 
     fn remember_balance(&mut self, view: Option<&Value>) {
@@ -1329,14 +1382,19 @@ impl Workspace {
                 .as_ref()
                 .ok_or("wallet-scan-incomplete")?;
             state.ready()?;
-            if self.pending(prefs)?.is_some() {
-                return Err("check-previous-payment".into());
-            }
+            let mut reserved = outbox::reserved(&self.pending()?);
+            reserved.extend(&state.reserved);
             state
                 .scan
-                .spendable_coins_excluding(&state.headers, &state.reserved)?
+                .spendable_coins_excluding(&state.headers, &reserved)?
         } else if valid.is_some() {
-            self.client(prefs)?.coins(&owner)?.1
+            let reserved = outbox::reserved(&self.pending()?);
+            self.client(prefs)?
+                .coins(&owner)?
+                .1
+                .into_iter()
+                .filter(|coin| !reserved.contains(&coin.point))
+                .collect()
         } else {
             Vec::new()
         };
@@ -1360,9 +1418,7 @@ impl Workspace {
     }
 
     fn review(&mut self, prefs: &Preferences, request: &Value) -> RunResult<Value> {
-        if self.pending(prefs)?.is_some() {
-            return Err("check-previous-payment".into());
-        }
+        let mut reserved = outbox::reserved(&self.pending()?);
         let address = text(request, "address")?;
         let amount = requested_amount(text(request, "amount")?)?;
         let price = if let Some(fee) = request.get("fee").and_then(Value::as_str) {
@@ -1393,13 +1449,14 @@ impl Workspace {
                 .as_mut()
                 .ok_or("wallet-scan-incomplete")?;
             state.ready()?;
+            reserved.extend(&state.reserved);
             let draft = state.scan.prepare_priced_excluding(
                 &state.headers,
                 sender,
                 recipient,
                 amount,
                 price,
-                &state.reserved,
+                &reserved,
             )?;
             let details = draft.review();
             state.draft = Some(draft);
@@ -1410,7 +1467,7 @@ impl Workspace {
                 .as_mut()
                 .ok_or("wallet-locked")?
                 .wallet
-                .review_priced(&mut client, address, amount, price)?
+                .review_excluding(&mut client, address, amount, price, &reserved)?
         };
         let approval = random_id()?;
         self.review = Some((approval.clone(), Instant::now()));
@@ -1429,8 +1486,10 @@ impl Workspace {
         }
         let id = prefs.wallet.as_deref().ok_or("wallet-selection")?;
         let _wallet_guard = wallet_file::mutation_lock(&self.path(prefs, id)?)?;
-        let outbox = self.outbox(id)?;
-        let _guard = lock_outbox(&outbox)?;
+        let outbox = self.outbox()?;
+        let _guard = outbox.lock()?;
+        let pending = outbox.load()?;
+        let mut reserved = outbox::reserved(&pending);
         let bytes = self.read_wallet(prefs, id)?;
         let mode = self.mode(prefs);
         let state = self.selected.as_mut().ok_or("wallet-locked")?;
@@ -1447,61 +1506,31 @@ impl Workspace {
                 .ok_or("wallet-scan-incomplete")?;
             public.ready()?;
             let draft = public.draft.take().ok_or("payment-review-required")?;
-            if draft.conflicts_with(&public.reserved) {
+            reserved.extend(&public.reserved);
+            if draft.conflicts_with(&reserved) {
                 return Err("wallet-payment-context-changed".into());
             }
             let state = self.selected.as_ref().ok_or("wallet-locked")?;
-            let tx = state
-                .wallet
-                .authorize_local(draft, &public.headers, &outbox)?;
+            let tx = state.wallet.authorize_local(draft, &public.headers)?;
+            outbox.save(&pending, &tx)?;
             return Ok(submit_public(&mut clients, &tx));
         }
         let mut client = self.client(prefs)?;
         let state = self.selected.as_mut().ok_or("wallet-locked")?;
-        let tx = state.wallet.authorize_payment(&mut client, &outbox)?;
-        self.broadcast(&mut client, tx, &outbox)
+        let tx = state.wallet.sign_payment(&mut client, &reserved)?;
+        outbox.save(&pending, &tx)?;
+        Ok(submit_public(std::slice::from_mut(&mut client), &tx))
     }
 
-    fn outbox(&self, id: &str) -> RunResult<PathBuf> {
-        if !filename(id) {
-            return Err("wallet-selection".into());
-        }
-        let folder = self.root.join("outbox");
-        fs::create_dir_all(&folder)?;
-        Ok(folder.join(format!("{id}.pending")))
+    fn outbox(&self) -> RunResult<Outbox> {
+        let wallet = self.selected.as_ref().ok_or("wallet-locked")?;
+        Outbox::new(&self.root, self.network, &wallet.id, wallet.wallet.owner())
     }
 
-    fn pending(&self, prefs: &Preferences) -> RunResult<Option<Transaction>> {
-        let Some(id) = prefs.wallet.as_ref() else {
-            return Ok(None);
-        };
-        match bounded(&self.outbox(id)?, MAX_BYTES as u64) {
-            Ok(bytes) => Ok(Some(Transaction::decode(&bytes)?)),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(error) => Err(error.into()),
-        }
-    }
-
-    fn broadcast(&self, client: &mut Client, tx: Transaction, outbox: &Path) -> RunResult<Value> {
-        let id = tx.id();
-        let submitted = client.submit_transaction(&tx).is_ok();
-        let recorded = submitted && self.finish(outbox, &tx).is_ok();
-        Ok(
-            json!({"txid":hex::encode(id),"uncertain":!recorded,"state":if recorded {"mempool"}else{"unknown"}}),
-        )
-    }
-
-    fn finish(&self, outbox: &Path, tx: &Transaction) -> RunResult<()> {
-        let destination = outbox.with_extension(format!("{}.sent", hex::encode(tx.id())));
-        let bytes = tx.encode();
-        if let Err(error) = wallet_file::publish(&destination, &bytes)
-            && (error.kind() != std::io::ErrorKind::AlreadyExists
-                || bounded(&destination, MAX_BYTES as u64)? != bytes)
-        {
-            return Err(error.into());
-        }
-        fs::remove_file(outbox)?;
-        Ok(())
+    fn pending(&self) -> RunResult<Pending> {
+        let outbox = self.outbox()?;
+        let _guard = outbox.lock()?;
+        outbox.load()
     }
 
     fn payment_status(
@@ -1513,103 +1542,82 @@ impl Workspace {
     ) -> RunResult<Value> {
         let id = digest(text(request, "txid")?)?;
         let wallet = prefs.wallet.as_deref().ok_or("wallet-selection")?;
-        let outbox = self.outbox(wallet)?;
-        let _guard = lock_outbox(&outbox)?;
+        let outbox = self.outbox()?;
+        let _guard = outbox.lock()?;
+        let pending = outbox.load()?.remove(&id);
+        if rebroadcast {
+            drop(Recovery::open(
+                self.network,
+                &self.read_wallet(prefs, wallet)?,
+                password,
+            )?);
+        }
         if self.mode(prefs).enabled() {
-            return self.public_payment_status(prefs, id, wallet, &outbox, password, rebroadcast);
-        }
-        let mut client = self.client(prefs)?;
-        let pending = self.pending(prefs)?.filter(|tx| tx.id() == id);
-        if rebroadcast {
-            drop(Recovery::open(
-                self.network,
-                &self.read_wallet(prefs, wallet)?,
-                password,
-            )?);
-            return self.broadcast(&mut client, pending.ok_or("payment-unavailable")?, &outbox);
-        }
-        let status = client.transaction_status(&id)?;
-        if status != TransactionStatus::Unknown
-            && let Some(tx) = pending
-        {
-            self.finish(&outbox, &tx)?;
-        }
-        let (height, confirmations) = if let TransactionStatus::Confirmed(height) = status {
-            (
-                Some(height),
-                client
-                    .status()?
-                    .height
-                    .saturating_sub(height)
-                    .saturating_add(1),
-            )
-        } else {
-            (None, 0)
-        };
-        Ok(
-            json!({"txid":hex::encode(id),"state":match status{TransactionStatus::Unknown=>"unknown",TransactionStatus::Pending=>"mempool",TransactionStatus::Confirmed(_)=>"confirmed"},"height":height,"confirmations":confirmations}),
-        )
-    }
-
-    fn public_payment_status(
-        &mut self,
-        prefs: &Preferences,
-        id: Digest,
-        wallet: &str,
-        outbox: &Path,
-        password: &[u8],
-        rebroadcast: bool,
-    ) -> RunResult<Value> {
-        if self.selected.is_none() {
-            return Err("wallet-locked".into());
-        }
-        let pending = self.pending(prefs)?.filter(|tx| tx.id() == id);
-        if rebroadcast {
-            drop(Recovery::open(
-                self.network,
-                &self.read_wallet(prefs, wallet)?,
-                password,
-            )?);
-        }
-        let traffic = self.traffic.clone();
-        let session = self.public_context(prefs)?;
-        let mut clients = if rebroadcast {
-            session.sync(&traffic)?.2
-        } else {
-            session.follow(&traffic, false, true)?;
-            Vec::new()
-        };
-        let state = self
-            .public_wallet
-            .as_ref()
-            .ok_or("wallet-scan-incomplete")?;
-        state.ready()?;
-        if let Some(row) = state
-            .scan
-            .history(&state.headers)?
-            .iter()
-            .find(|row| row.id == id)
-        {
-            if let Some(tx) = &pending {
-                self.finish(outbox, tx)?;
+            let traffic = self.traffic.clone();
+            let session = self.public_context(prefs)?;
+            let mut clients = if rebroadcast {
+                session.sync(&traffic)?.2
+            } else {
+                session.follow(&traffic, false, true)?;
+                Vec::new()
+            };
+            session.ready()?;
+            if let Some(row) = session
+                .scan
+                .history(&session.headers)?
+                .iter()
+                .find(|row| row.id == id)
+            {
+                if let Some(payment) = &pending {
+                    outbox.finish(payment)?;
+                }
+                return Ok(
+                    json!({"txid":hex::encode(id),"state":"confirmed","height":row.height,
+                    "confirmations":session.headers.tip().height - row.height + 1,"time":row.timestamp}),
+                );
             }
+            if rebroadcast && !session.reported_pending(&id) {
+                return Ok(submit_public(
+                    &mut clients,
+                    &pending.ok_or("payment-unavailable")?.tx,
+                ));
+            }
+            let status = if session.reported_pending(&id) {
+                "mempool"
+            } else {
+                "unknown"
+            };
             return Ok(
-                json!({"txid":hex::encode(id),"state":"confirmed","height":row.height,
-                "confirmations":state.headers.tip().height - row.height + 1}),
+                json!({"txid":hex::encode(id),"state":status,"height":null,"confirmations":0,
+                "time":pending.as_ref().map(|p| p.time),"retryable":pending.is_some()}),
             );
         }
-        if rebroadcast {
+        let mut client = self.client(prefs)?;
+        let status = client.transaction_status(&id)?;
+        if let TransactionStatus::Confirmed(height) = status {
+            if let Some(payment) = &pending {
+                outbox.finish(payment)?;
+            }
+            return Ok(
+                json!({"txid":hex::encode(id),"state":"confirmed","height":height,
+                "confirmations":client.status()?.height.saturating_sub(height).saturating_add(1)}),
+            );
+        }
+        if rebroadcast && status != TransactionStatus::Pending {
             return Ok(submit_public(
-                &mut clients,
-                &pending.ok_or("payment-unavailable")?,
+                std::slice::from_mut(&mut client),
+                &pending.ok_or("payment-unavailable")?.tx,
             ));
         }
-        let status = if state.reported_pending(&id) {
+        let state = if status == TransactionStatus::Pending {
             "mempool"
         } else {
             "unknown"
         };
-        Ok(json!({"txid":hex::encode(id),"state":status,"height":null,"confirmations":0}))
+        Ok(
+            json!({"txid":hex::encode(id),"state":state,"height":null,"confirmations":0,
+            "time":pending.as_ref().map(|p|p.time),"retryable":pending.is_some()}),
+        )
     }
 
     fn cancel_review(&mut self) {
@@ -1674,21 +1682,40 @@ fn traffic_reading(reading: Reading) -> Value {
     })
 }
 
+// A signed payment may never have reached this node. Display its local
+// debit only when all its inputs are still available in the same snapshot.
+fn unreported_payment(
+    payment: &outbox::Payment,
+    owner: Digest,
+    available: &BTreeMap<crate::transaction::Outpoint, u64>,
+) -> RunResult<Option<Value>> {
+    let body = payment.tx.body();
+    let mut inputs = 0;
+    for point in &body.inputs {
+        let Some(amount) = available.get(point) else {
+            return Ok(None);
+        };
+        inputs = crate::transaction::add_amount(inputs, *amount)?;
+    }
+    let change = body
+        .outputs
+        .iter()
+        .filter(|output| output.owner == owner)
+        .try_fold(0, |sum, output| {
+            crate::transaction::add_amount(sum, output.amount)
+        })?;
+    let net = i128::from(change) - i128::from(inputs);
+    Ok(Some(
+        json!({"txid":hex::encode(payment.tx.id()),"net":net.to_string(),
+        "time":payment.time,"height":0,"confirmations":0,"coinbase":false,"status":"unknown","local":true}),
+    ))
+}
+
 fn submit_public(clients: &mut [Client], tx: &Transaction) -> Value {
     let accepted = clients
         .iter_mut()
         .any(|client| client.submit_transaction(tx).is_ok());
     json!({"txid":hex::encode(tx.id()),"uncertain":!accepted,"state":if accepted {"mempool"}else{"unknown"}})
-}
-
-fn lock_outbox(path: &Path) -> RunResult<fs::File> {
-    let lock = OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(path.with_extension("lock"))?;
-    lock.try_lock().map_err(|_| "payment-in-progress")?;
-    Ok(lock)
 }
 
 fn history(page: &HistoryPage, network: Network) -> Value {

@@ -61,7 +61,8 @@ struct MinerApp {
     discover: bool,
     appearance: egui::ThemePreference,
     tests: Vec<NodeTest>,
-    node_results: Vec<(Peer, String)>,
+    notice: style::Notice,
+    last_warning: Option<&'static str>,
     job: Option<Job>,
     last_session: Snapshot,
     close_when_stopped: bool,
@@ -88,7 +89,8 @@ impl Default for MinerApp {
             discover: DEFAULT_DISCOVERY,
             appearance: egui::ThemePreference::System,
             tests: Vec::new(),
-            node_results: Vec::new(),
+            notice: style::Notice::default(),
+            last_warning: None,
             job: None,
             last_session: Snapshot::default(),
             close_when_stopped: false,
@@ -321,7 +323,6 @@ impl MinerApp {
         } else {
             self.endpoints.retain(|item| *item != peer);
         }
-        self.node_results.retain(|(item, _)| *item != peer);
         Ok(())
     }
 
@@ -552,8 +553,14 @@ impl MinerApp {
         self.tests.retain(|test| match test.result.try_recv() {
             Ok(message) => {
                 if self.endpoints.contains(&test.peer) {
-                    self.node_results.retain(|(peer, _)| peer != &test.peer);
-                    self.node_results.push((test.peer, message));
+                    let theme = style::Theme::new(ctx.theme() == egui::Theme::Dark);
+                    let color = if message.starts_with("Mining service reachable") {
+                        theme.green
+                    } else {
+                        theme.red
+                    };
+                    self.notice
+                        .set(format!("{} · {message}", test.peer.endpoint), color);
                 }
                 false
             }

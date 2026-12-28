@@ -31,6 +31,9 @@ pub struct HeaderChain {
     active: Vec<Digest>,
     tip: Header,
     verifier: Option<Verifier>,
+    // Reuse the second scratch area during catch-up rather than allocating
+    // and zeroing another 64 MiB for every page.
+    secondary: Option<Verifier>,
 }
 
 impl HeaderChain {
@@ -49,11 +52,16 @@ impl HeaderChain {
             active: vec![id],
             tip,
             verifier: None,
+            secondary: None,
         })
     }
 
     pub fn tip(&self) -> &Header {
         &self.tip
+    }
+
+    pub(crate) fn finish_catch_up(&mut self) {
+        self.secondary = None;
     }
 
     pub fn head(&self, height: u32) -> Option<&Header> {
@@ -271,6 +279,7 @@ impl HeaderChain {
         loop {
             cursor = self.synchronize_page(client, cursor, stop, &mut pending, usize::MAX)?;
             if cursor.is_none() {
+                self.finish_catch_up();
                 return Ok(());
             }
         }
@@ -332,13 +341,16 @@ impl HeaderChain {
             self.verifier = Some(Verifier::new()?);
         }
         let primary = self.verifier.as_mut().ok_or("verifier-unavailable")?;
+        if page.len() >= 4 && self.secondary.is_none() {
+            self.secondary = Verifier::new().ok();
+        }
         let proofs = std::thread::scope(|scope| {
             if page.len() >= 4
-                && let Ok(mut secondary) = Verifier::new()
+                && let Some(secondary) = self.secondary.as_mut()
             {
                 let (left, right) = page.split_at(page.len().div_ceil(2));
                 if let Ok(worker) = std::thread::Builder::new()
-                    .spawn_scoped(scope, move || prove_headers(&mut secondary, right, stop))
+                    .spawn_scoped(scope, move || prove_headers(secondary, right, stop))
                 {
                     let mut proofs = prove_headers(primary, left, stop);
                     proofs.extend(worker.join().map_err(|_| "header-verifier-thread")?);

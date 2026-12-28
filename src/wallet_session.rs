@@ -1,13 +1,13 @@
 //! Shared local-wallet session for interactive clients.
 
-use std::path::Path;
+use std::{collections::BTreeSet, path::Path};
 
 use crate::{
     Digest, Network,
     crypto::{self, SpendingKey},
     node::{Balance, Client},
     payment::{Draft, Price, Review},
-    transaction::Transaction,
+    transaction::{Outpoint, Transaction},
     transport::Result,
     wallet_file,
 };
@@ -69,10 +69,22 @@ impl WalletSession {
         amount: Option<u64>,
         price: Price,
     ) -> Result<Review> {
+        self.review_excluding(client, destination, amount, price, &BTreeSet::new())
+    }
+
+    pub(crate) fn review_excluding(
+        &mut self,
+        client: &mut Client,
+        destination: &str,
+        amount: Option<u64>,
+        price: Price,
+        reserved: &BTreeSet<Outpoint>,
+    ) -> Result<Review> {
         self.cancel_review();
         self.check_network(client)?;
         let recipient = crypto::decode_address(self.network, destination)?;
-        let draft = Draft::prepare_priced(client, self.owner, recipient, amount, price)?;
+        let draft =
+            Draft::prepare_excluding(client, self.owner, recipient, amount, price, reserved)?;
         let review = draft.review();
         self.pending_review = Some(draft);
         Ok(review)
@@ -86,22 +98,32 @@ impl WalletSession {
         &self,
         draft: crate::light_wallet::LocalDraft,
         headers: &crate::header_chain::HeaderChain,
-        outbox: &Path,
     ) -> crate::RunResult<Transaction> {
-        draft.authorize(headers, &self.key, outbox)
+        draft.sign(headers, &self.key)
     }
 
     /// Consume the reviewed operation and publish the exact signed bytes before submission.
     /// An existing outbox file is preserved and never silently overwritten.
     pub fn authorize_payment(&mut self, client: &mut Client, outbox: &Path) -> Result<Transaction> {
+        let tx = self.sign_payment(client, &BTreeSet::new())?;
+        wallet_file::publish(outbox, &tx.encode())?;
+        Ok(tx)
+    }
+
+    pub(crate) fn sign_payment(
+        &mut self,
+        client: &mut Client,
+        reserved: &BTreeSet<Outpoint>,
+    ) -> Result<Transaction> {
         let draft = self
             .pending_review
             .take()
             .ok_or("payment-review-required")?;
         self.check_network(client)?;
-        let tx = draft.authorize(client, &self.key)?;
-        wallet_file::publish(outbox, &tx.encode())?;
-        Ok(tx)
+        if draft.conflicts_with(reserved) {
+            return Err("payment-inputs-changed".into());
+        }
+        draft.authorize(client, &self.key)
     }
 
     fn check_network(&self, client: &Client) -> Result<()> {

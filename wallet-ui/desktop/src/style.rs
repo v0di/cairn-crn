@@ -2,7 +2,55 @@ use eframe::egui::{
     self, Color32, FontData, FontFamily, FontId, Margin, Pos2, Rect, RichText, Stroke, StrokeKind,
     Ui, Vec2, vec2,
 };
+use std::time::{Duration, Instant};
 use std::{ops::RangeInclusive, sync::Arc};
+
+#[derive(Default)]
+pub struct Notice(Option<(Instant, String, Color32)>);
+
+impl Notice {
+    pub fn set(&mut self, message: impl Into<String>, color: Color32) {
+        self.0 = Some((Instant::now(), message.into(), color));
+    }
+
+    pub fn show(&mut self, ctx: &egui::Context, theme: Theme) {
+        let Some((start, text, color)) = self.0.as_ref() else {
+            return;
+        };
+        let age = start.elapsed().as_secs_f32();
+        if age >= 6. {
+            self.0 = None;
+            return;
+        }
+        toast(ctx, theme, text, *color, age);
+    }
+}
+
+pub fn toast(ctx: &egui::Context, theme: Theme, text: &str, color: Color32, age: f32) {
+    if age >= 6. {
+        return;
+    }
+    egui::Area::new(egui::Id::unique("system-message"))
+        .anchor(egui::Align2::CENTER_BOTTOM, vec2(0., -13.))
+        .order(egui::Order::Tooltip)
+        .interactable(false)
+        .show(ctx, |ui| {
+            theme.apply(ui);
+            ui.set_opacity((6. - age).clamp(0., 1.));
+            ui.set_max_width((ctx.content_rect().width() - 34.).min(525.));
+            egui::Frame::new()
+                .fill(theme.paper)
+                .stroke(Stroke::new(1., theme.line))
+                .corner_radius(CARD_RADIUS)
+                .inner_margin(Margin::symmetric(12, 7))
+                .show(ui, |ui| signal(ui, theme, text, color, 13.));
+        });
+    ctx.request_repaint_after(if age > 5. {
+        Duration::from_millis(33)
+    } else {
+        Duration::from_secs_f32(5. - age)
+    });
+}
 
 pub const CONTROL_RADIUS: u8 = 7;
 pub const CARD_RADIUS: u8 = 11;
@@ -286,6 +334,37 @@ pub fn card(ui: &mut Ui, theme: Theme, padding: i8, add: impl FnOnce(&mut Ui)) {
             ui.set_min_width(ui.available_width());
             add(ui);
         });
+}
+
+#[cfg(test)]
+#[test]
+fn bottom_notice_expires_without_a_new_frame_triggering_it_again() {
+    let ctx = egui::Context::default();
+    let theme = Theme::new(false);
+    let mut notice = Notice::default();
+    notice.set("Payment submitted", theme.green);
+    let paint = |notice: &mut Notice| {
+        crate::headless_frame(
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(500., 600.))),
+                ..Default::default()
+            },
+            |ui| notice.show(ui.ctx(), theme),
+        )
+    };
+    let _ = paint(&mut notice);
+    let output = paint(&mut notice);
+    assert!(
+        output
+            .shapes
+            .iter()
+            .any(|shape| matches!(&shape.shape, egui::Shape::Text(text)
+        if text.galley.text()=="Payment submitted" && text.pos.y > 500.))
+    );
+    notice.0.as_mut().unwrap().0 = Instant::now() - Duration::from_secs(7);
+    let _ = paint(&mut notice);
+    assert!(notice.0.is_none());
 }
 
 #[cfg(test)]

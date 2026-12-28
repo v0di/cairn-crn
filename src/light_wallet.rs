@@ -26,6 +26,11 @@ pub enum FilterPolicy {
     TrustConfiguredNode,
 }
 
+// Only shared between scans of the same verified branch, peer set and policy
+// in one refresh. Disagreements must still trigger a full block check.
+#[derive(Default)]
+pub(crate) struct SharedFilters(BTreeMap<Digest, Filter>);
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Movement {
     pub id: Digest,
@@ -82,7 +87,7 @@ impl WalletScan {
         policy: FilterPolicy,
         stop: &AtomicBool,
     ) -> RunResult<()> {
-        self.scan_batch(headers, clients, policy, stop, u32::MAX)
+        self.scan_batch(headers, clients, policy, stop, u32::MAX, None)
     }
 
     pub(crate) fn scan_batch(
@@ -92,6 +97,7 @@ impl WalletScan {
         policy: FilterPolicy,
         stop: &AtomicBool,
         limit: u32,
+        mut shared: Option<&mut SharedFilters>,
     ) -> RunResult<()> {
         if headers.tip().network != self.network
             || clients
@@ -123,28 +129,72 @@ impl WalletScan {
                         .ok_or("wallet-header-missing")
                 })
                 .collect::<Result<Vec<_>, _>>()?;
+            if let Some(cache) = shared.as_ref()
+                && ids.iter().all(|id| cache.0.contains_key(id))
+            {
+                for id in ids {
+                    if stop.load(Ordering::Relaxed) {
+                        return Err("wallet-scan-cancelled".into());
+                    }
+                    self.apply_filter(headers, clients, id, &cache.0[&id], false)?;
+                }
+                if last == end {
+                    break;
+                }
+                height = last + 1;
+                continue;
+            }
             let mut responses = vec![BTreeMap::new(); ids.len()];
-            for client in clients.iter_mut() {
+            // The two independent sources can answer concurrently. Only the
+            // wallet worker merges votes and advances the scan in chain order.
+            let mut sources = clients.iter_mut();
+            if let Some(first) = sources.next() {
+                let second = sources.next();
+                std::thread::scope(|scope| {
+                    let worker = second.and_then(|client| {
+                        let ids = &ids;
+                        std::thread::Builder::new()
+                            .spawn_scoped(scope, move || {
+                                (client.endpoint_id(), client.compact_filters(ids))
+                            })
+                            .ok()
+                    });
+                    if let Ok(filters) = first.compact_filters(&ids) {
+                        record_filters(&mut responses, first.endpoint_id(), filters);
+                    }
+                    if let Some(worker) = worker
+                        && let Ok((source, Ok(filters))) = worker.join()
+                    {
+                        record_filters(&mut responses, source, filters);
+                    }
+                });
+            }
+            for client in sources {
                 if stop.load(Ordering::Relaxed) {
                     return Err("wallet-scan-cancelled".into());
                 }
                 let Ok(filters) = client.compact_filters(&ids) else {
                     continue;
                 };
-                for (votes, filter) in responses.iter_mut().zip(filters) {
-                    if let Some(bytes) = filter {
-                        votes
-                            .entry(bytes)
-                            .or_insert_with(BTreeSet::new)
-                            .insert(client.endpoint_id());
-                    }
-                }
+                record_filters(&mut responses, client.endpoint_id(), filters);
             }
             for (id, votes) in ids.into_iter().zip(responses) {
                 if stop.load(Ordering::Relaxed) {
                     return Err("wallet-scan-cancelled".into());
                 }
-                self.apply_filter(headers, clients, id, votes, quorum)?;
+                let conflicting = votes.len() > 1;
+                let (bytes, sources) = votes
+                    .into_iter()
+                    .next()
+                    .ok_or("wallet-filter-unavailable")?;
+                if !conflicting && sources.len() < quorum {
+                    return Err("wallet-filter-quorum-unavailable".into());
+                }
+                let filter = Filter::decode(&bytes)?;
+                self.apply_filter(headers, clients, id, &filter, conflicting)?;
+                if !conflicting && let Some(cache) = shared.as_mut() {
+                    cache.0.insert(id, filter);
+                }
             }
             if last == end {
                 break;
@@ -159,18 +209,9 @@ impl WalletScan {
         headers: &HeaderChain,
         clients: &mut [Client],
         id: Digest,
-        responses: BTreeMap<Vec<u8>, BTreeSet<Digest>>,
-        quorum: usize,
+        filter: &Filter,
+        conflicting: bool,
     ) -> RunResult<()> {
-        let conflicting = responses.len() > 1;
-        let (bytes, sources) = responses
-            .into_iter()
-            .next()
-            .ok_or("wallet-filter-unavailable")?;
-        if !conflicting && sources.len() < quorum {
-            return Err("wallet-filter-quorum-unavailable".into());
-        }
-        let filter = Filter::decode(&bytes)?;
         if conflicting
             || self
                 .owners
@@ -516,6 +557,18 @@ pub struct LocalDraft {
     review: Review,
 }
 
+fn record_filters(
+    responses: &mut [BTreeMap<Vec<u8>, BTreeSet<Digest>>],
+    source: Digest,
+    filters: Vec<Option<Vec<u8>>>,
+) {
+    for (votes, filter) in responses.iter_mut().zip(filters) {
+        if let Some(bytes) = filter {
+            votes.entry(bytes).or_default().insert(source);
+        }
+    }
+}
+
 impl LocalDraft {
     pub(crate) fn conflicts_with(&self, reserved: &BTreeSet<Outpoint>) -> bool {
         self.body
@@ -535,14 +588,18 @@ impl LocalDraft {
         key: &SpendingKey,
         outbox: &Path,
     ) -> RunResult<Transaction> {
+        let transaction = self.sign(headers, key)?;
+        wallet_file::publish(outbox, &transaction.encode())?;
+        Ok(transaction)
+    }
+
+    pub(crate) fn sign(self, headers: &HeaderChain, key: &SpendingKey) -> RunResult<Transaction> {
         if headers.tip().id() != self.status.tip
             || crypto::owner(self.review.network, &key.public_key()) != self.review.sender
         {
             return Err("wallet-payment-context-changed".into());
         }
         let keys = vec![key; self.body.inputs.len()];
-        let transaction = Transaction::authorize(self.body, &keys)?;
-        wallet_file::publish(outbox, &transaction.encode())?;
-        Ok(transaction)
+        Ok(Transaction::authorize(self.body, &keys)?)
     }
 }

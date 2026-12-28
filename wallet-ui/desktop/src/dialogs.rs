@@ -39,32 +39,13 @@ impl Wallet {
         let Some((start, text, error)) = &self.notice else {
             return;
         };
-        let age = start.elapsed().as_secs_f32();
-        if age >= 6. {
-            return;
-        }
-        egui::Area::new(egui::Id::unique("system-message"))
-            .anchor(egui::Align2::CENTER_BOTTOM, vec2(0., -13.))
-            .order(egui::Order::Tooltip)
-            .interactable(false)
-            .show(ctx, |ui| {
-                t.apply(ui);
-                ui.set_opacity((6. - age).clamp(0., 1.));
-                ui.set_max_width((ctx.content_rect().width() - 34.).min(525.));
-                egui::Frame::new()
-                    .fill(t.paper)
-                    .stroke(Stroke::new(1., t.line))
-                    .corner_radius(style::CARD_RADIUS)
-                    .inner_margin(Margin::symmetric(12, 7))
-                    .show(ui, |ui| {
-                        style::signal(ui, t, text, if *error { t.red } else { t.green }, 13.);
-                    });
-            });
-        if age > 5. {
-            ctx.request_repaint_after(Duration::from_millis(33));
-        } else {
-            ctx.request_repaint_after(Duration::from_secs_f32(5. - age));
-        }
+        style::toast(
+            ctx,
+            t,
+            text,
+            if *error { t.red } else { t.green },
+            start.elapsed().as_secs_f32(),
+        );
     }
 
     pub(super) fn open_auth(&mut self, dialog: AuthDialog) {
@@ -316,8 +297,6 @@ impl Wallet {
             if busy {
                 ui.spinner();
                 ui.label("Verifying the node’s identity and chain…");
-            } else if !self.error.is_empty() && !changed {
-                style::signal(ui, t, public_error(&self.error), t.red, 13.);
             }
             if form.connection_mode == 2 && !self.profile["connectionIdentity"].is_null() {
                 ui.label(heading("Wallet connection identity", 12., t.quiet));
@@ -450,8 +429,6 @@ impl Wallet {
                 }
             } else if self.busy == Some("phone-info") {
                 ui.spinner();
-            } else if !self.error.is_empty() {
-                ui.label(public_error(&self.error));
             }
             ui.add_space(4.);
             let (toggle, close) = style::control_row(ui, |ui| {
@@ -559,9 +536,6 @@ impl Wallet {
                     let enabled = self.busy.is_none() && !self.password.is_empty();
                     let entered = self.password_field(ui, t, true);
                     let unlocking = self.busy == Some("unlock");
-                    if !self.error.is_empty() && !unlocking {
-                        style::signal(ui, t, public_error(&self.error), t.red, 13.);
-                    }
                     if (ui
                         .add_enabled_ui(enabled, |ui| {
                             action(
@@ -587,18 +561,12 @@ impl Wallet {
                     }
                 }
                 AuthDialog::Switch => {
-                    if !self.error.is_empty() {
-                        style::signal(ui, t, public_error(&self.error), t.red, 13.);
-                    }
                     return ui
                         .add_enabled_ui(self.busy.is_none(), |ui| self.wallet_management(ui, t))
                         .inner;
                 }
                 AuthDialog::RetryPayment => {
                     let entered = self.password_field(ui, t, true);
-                    if !self.error.is_empty() {
-                        style::signal(ui, t, public_error(&self.error), t.red, 13.);
-                    }
                     let enabled = self.busy.is_none() && !self.password.is_empty();
                     let clicked = ui
                         .add_enabled_ui(enabled, |ui| {

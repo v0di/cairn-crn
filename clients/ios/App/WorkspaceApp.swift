@@ -33,7 +33,9 @@ private enum WorkspaceError: LocalizedError {
         case "payment-review-expired", "payment-review-changed": return "Review the payment again before authorizing."
         case "fee-rate-format", "fee-rate-range": return "Enter a whole fee rate from 0 to 100,000,000 grains per kB."
         case "fee-rate-below-policy": return "This fee is below the connected node’s relay minimum."
-        case "check-previous-payment": return "Check the previous payment status before preparing another payment."
+        case "payment-limit": return "This wallet has 128 unresolved payments. Check Activity before sending again."
+        case "payment-in-progress": return "Another payment is being processed. Try again shortly."
+        case "payment-storage": return "The saved payments could not be checked. Review the wallet storage."
         case "workspace-unavailable": return "The wallet workspace could not be opened."
         default: return "Cairn could not finish the operation. Check the wallet, network, and node settings."
         }
@@ -181,10 +183,6 @@ private final class WalletWorkspace: ObservableObject {
 
     func clearPrivate() {
         snapshot = [:]; history = [:]; current = nil; catchingUp = false
-    }
-
-    func acknowledgePayment(_ id: String) {
-        if wallet["uncertain"] as? String == id { wallet["uncertain"] = nil }
     }
 
     private func send(_ access: WalletAccess, op: String, fields: [String: Any], secret: Data) async throws -> [String: Any] {
@@ -533,6 +531,8 @@ private struct WorkspaceScreen: View {
     @State private var authorization: Authorization?
     @State private var authorizeSecret = ""
     @State private var toast = ""
+    @State private var toastIsError = false
+    @State private var toastID = UUID()
     @State private var motionProgress = 1.0
     @State private var scannerMode: ScannerMode = .payment
     @State private var scannerAccess = false
@@ -615,9 +615,13 @@ private struct WorkspaceScreen: View {
             else { model.error = "The encrypted backup could not be written." }
             backup = Backup()
         }
+        .onChange(of: model.error) { _, text in
+            if !text.isEmpty { inform(text, error: true) }
+        }
         .overlay(alignment: .bottom){
             if !toast.isEmpty {
                 Text(toast).font(.footnote.weight(.semibold)).padding(10)
+                    .foregroundStyle(toastIsError ? colors.problem : colors.text)
                     .background(colors.raised, in: RoundedRectangle(cornerRadius: 9))
                     .overlay { RoundedRectangle(cornerRadius: 9).strokeBorder(colors.line) }
                     .padding(.bottom, 68).allowsHitTesting(false).accessibilityAddTraits(.updatesFrequently)
@@ -702,7 +706,6 @@ private struct WorkspaceScreen: View {
                     card("CAIRN") {
                         if model.error.isEmpty { ProgressView("Loading wallet workspace") }
                         else {
-                            issue
                             action("Retry", primary: true) { Task { await model.select(network: network) } }
                         }
                     }
@@ -772,12 +775,6 @@ private struct WorkspaceScreen: View {
         }
     }
 
-    @ViewBuilder private var issue: some View {
-        if !model.error.isEmpty {
-            Text(model.error).font(.footnote.weight(.semibold)).foregroundStyle(colors.problem)
-        }
-    }
-
     private var firstRun: some View {
         card("Set up your wallet") {
             Text(network.capitalized).font(.subheadline).foregroundStyle(colors.quiet)
@@ -796,7 +793,6 @@ private struct WorkspaceScreen: View {
             CredentialField(password: $password, colors: colors) { finishSetup(restore) }
             Text(restore ? "Use the password for the original encrypted wallet." : "Use a password with at least eight bytes.")
                 .font(.footnote).foregroundStyle(colors.quiet)
-            issue
             action(restore ? "Verify backup" : "Create encrypted wallet", primary: true) { finishSetup(restore) }
             if model.loading { ProgressView(restore ? "Verifying backup" : "Creating wallet") }
         }
@@ -831,7 +827,6 @@ private struct WorkspaceScreen: View {
                 ProgressView(model.loading ? "Verifying credentials" : "Opening your wallet")
             } else {
                 CredentialField(password: $password, colors: colors, submit: unlock)
-                issue
                 action("Unlock", primary: true, perform: unlock)
             }
         }
@@ -966,7 +961,6 @@ private struct WorkspaceScreen: View {
                     }
                 }
             }
-            issue
         }
     }
 
@@ -979,7 +973,6 @@ private struct WorkspaceScreen: View {
                             .font(.subheadline).foregroundStyle(colors.quiet)
                     }
                     CredentialField(password: $authorizeSecret, colors: colors) { finishAuthorization(operation) }
-                    issue
                     action(operation.title, primary: true) { finishAuthorization(operation) }
                 }.padding(16)
             }
@@ -1122,7 +1115,6 @@ private struct WorkspaceScreen: View {
                     }
                 }.disabled(wrongNetwork || model.loading)
             }
-            issue
         }
     }
 
@@ -1150,7 +1142,6 @@ private struct WorkspaceScreen: View {
             action("Import QR image") { importImage = true }
             field("Decoded value", text: $entry)
             action("Use decoded value", primary: true) { scanned(entry) }
-            issue
         }.task { scannerAccess = AVCaptureDevice.authorizationStatus(for: .video) == .authorized }
     }
 
@@ -1183,7 +1174,7 @@ private struct WorkspaceScreen: View {
     private var sendPage: some View {
         card {
             Text(model.name + " · " + network.capitalized).font(.footnote).foregroundStyle(colors.quiet)
-            if let outcome = outcome ?? (model.wallet["uncertain"] as? String).map({ ["txid":$0,"uncertain":true] as [String: Any] }) {
+            if let outcome {
                 let state = outcome["state"] as? String ?? ""
                 let title = outcome["uncertain"] as? Bool == true ? "Outcome unknown"
                     : state.hasPrefix("confirmed") ? "Payment confirmed"
@@ -1202,7 +1193,8 @@ private struct WorkspaceScreen: View {
                     action("Retry same transaction") {
                         retryPayment(id)
                     }
-                } else if outcome["uncertain"] as? Bool != true { action("New payment") { clearDraft() } }
+                }
+                action("New payment") { clearDraft() }
             } else if let review {
                 Text("Review and authorize").font(.title2.bold())
                 HStack { Text("Amount"); Spacer(); number(review, "amount") }
@@ -1283,7 +1275,6 @@ private struct WorkspaceScreen: View {
                 }
             }
             if model.loading { ProgressView() }
-            issue
         }
     }
 
@@ -1309,16 +1300,17 @@ private struct WorkspaceScreen: View {
     }
 
     private func refreshPayment() async {
-        guard let id = outcome?["txid"] as? String ?? model.wallet["uncertain"] as? String,
+        guard let id = outcome?["txid"] as? String,
               let update = await model.paymentStatus(id), path.last == .send,
-              (outcome?["txid"] as? String ?? model.wallet["uncertain"] as? String) == id,
+              outcome?["txid"] as? String == id,
               let state = update["state"] as? String else { return }
         var next = outcome ?? ["txid": id, "uncertain": true]
         next["state"] = state
         next["confirmations"] = update["confirmations"]
         if state == "mempool" || state.hasPrefix("confirmed") || state == "replaced" {
             next["uncertain"] = false
-            model.acknowledgePayment(id)
+        } else if state == "unknown" && update["retryable"] as? Bool == true {
+            next["uncertain"] = true
         }
         outcome = next
     }
@@ -1331,7 +1323,6 @@ private struct WorkspaceScreen: View {
             if let result = await model.call("rebroadcast", fields:["txid":id], password:secret), result["txid"] as? String == id {
                 outcome = result
                 if result["uncertain"] as? Bool == false {
-                    model.acknowledgePayment(id)
                     inform("Payment submitted")
                 }
             }
@@ -1432,6 +1423,14 @@ private struct WorkspaceScreen: View {
                 let id = detail["txid"] as? String ?? ""
                 identifier("Transaction ID",id)
                 action("Copy ID",primary:true) { UIPasteboard.general.string = id; inform("Transaction ID copied") }
+                if detail["local"] as? Bool == true && detail["confirmations"] as? Int == 0 {
+                    action("Check payment") {
+                        clearDraft()
+                        outcome = ["txid":id,"state":"unknown","uncertain":true]
+                        path = [.send]
+                        Task { await refreshPayment() }
+                    }
+                }
             }
         }
     }
@@ -1494,9 +1493,10 @@ private struct WorkspaceScreen: View {
 
     private func activityDate(_ row: [String: Any]) -> String {
         if let unix = row["time"] as? TimeInterval {
-            return Date(timeIntervalSince1970:unix).formatted(date:.abbreviated,time:.omitted)
+            return Date(timeIntervalSince1970:unix).formatted(date:.abbreviated,time:.shortened)
         }
-        return "Block " + String(row["height"] as? Int ?? 0)
+        guard let height = row["height"] as? Int, height > 0 else { return "—" }
+        return "Block " + String(height)
     }
 
     private func balanceLine(_ label: String, _ key: String) -> some View {
@@ -1542,11 +1542,14 @@ private struct WorkspaceScreen: View {
         entry = ""; review = nil; outcome = nil; detail = nil
     }
 
-    private func inform(_ text: String) {
+    private func inform(_ text: String, error: Bool = false) {
+        let id = UUID()
+        toastID = id
+        toastIsError = error
         toast = text
         Task {
-            try? await Task.sleep(for: .seconds(4))
-            if toast == text { toast = "" }
+            try? await Task.sleep(for: .seconds(error ? 6 : 4))
+            if toastID == id { toast = "" }
         }
     }
 }

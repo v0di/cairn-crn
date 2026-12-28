@@ -4,6 +4,15 @@ import static org.junit.Assert.assertEquals;
 import org.junit.Test;
 
 public final class WalletLogicTest {
+    @Test public void pendingRowsUseClockTimeAndNeverShowGenesisAsTheirDate() {
+        assertEquals("—",WalletPane.activityDate(0,0));
+        assertEquals("Block 12",WalletPane.activityDate(0,12));
+        assertEquals("—",WalletPane.activityDate(Long.MAX_VALUE,0));
+        var expected=java.time.format.DateTimeFormatter.ofPattern("MMM d · HH:mm",java.util.Locale.getDefault())
+            .withZone(java.time.ZoneOffset.UTC).format(java.time.Instant.ofEpochSecond(1795342080L));
+        assertEquals(expected,WalletPane.activityDate(1795342080L,0));
+    }
+
     @Test public void walletCreationErrorsGiveStorageRecoverySteps() {
         assertEquals("There’s no space to save the wallet. Free up some storage and try again.",
                 WalletActivity.message("wallet-storage-full"));

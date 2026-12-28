@@ -48,12 +48,6 @@ pub(super) fn show(app: &mut NodeApp, ui: &mut Ui) {
             }
         });
         ui.add_space(8.);
-        if !app.error.is_empty() {
-            style::panel(ui, theme, theme.paper, 10, |ui| {
-                style::signal(ui, theme, &app.error, theme.red, 13.);
-            });
-            ui.add_space(6.);
-        }
         egui::ScrollArea::vertical()
             .id_salt(app.screen)
             .show(ui, |ui| {
@@ -72,6 +66,13 @@ pub(super) fn show(app: &mut NodeApp, ui: &mut Ui) {
                 ui.add_space(8.);
             });
     });
+    if let Some(message) = app.wallet_notice.take() {
+        app.notice.set(message, theme.green);
+    }
+    if !app.error.is_empty() {
+        app.notice.set(std::mem::take(&mut app.error), theme.red);
+    }
+    app.notice.show(ui.ctx(), theme);
 }
 
 fn header(app: &NodeApp, ui: &mut Ui, theme: Theme) {
@@ -170,9 +171,8 @@ fn blockchain(app: &mut NodeApp, ui: &mut Ui, theme: Theme) {
                 }
                 _ => error,
             };
-            style::card(ui, theme, 12, |ui| {
-                style::signal(ui, theme, message, theme.amber, 13.)
-            });
+            app.notice.set(message, theme.amber);
+            app.inspection.result = None;
         }
         None => {}
     }
@@ -427,7 +427,6 @@ fn overview(app: &mut NodeApp, ui: &mut Ui, theme: Theme) {
                 ) {
                     record_copy(app, ui);
                 }
-                copy_feedback(app, ui, theme);
             } else {
                 ui.label("—");
             }
@@ -617,12 +616,6 @@ fn node_cards(app: &mut NodeApp, ui: &mut Ui, theme: Theme) {
                     ui.horizontal(|ui| card_endpoint(ui, theme, "Advertised", address));
                 }
                 card_metrics(ui, theme, &node.snapshot);
-                if let Some(error) = &node.snapshot.save_error {
-                    style::signal(ui, theme, error.as_ref(), theme.amber, 12.);
-                }
-                if let Some(error) = &node.error {
-                    style::signal(ui, theme, error, theme.red, 12.);
-                }
             });
         });
     };
@@ -841,7 +834,6 @@ fn network(app: &mut NodeApp, ui: &mut Ui, theme: Theme, snapshot: &Snapshot) {
                             }
                         }
                     });
-                    copy_feedback(app, ui, theme);
                 } else {
                     let message = if phase == Phase::Starting {
                         "Connection details appear after the listener starts."
@@ -1048,10 +1040,7 @@ fn wallet_permissions(app: &mut NodeApp, ui: &mut Ui, theme: Theme) {
         });
         if app.wallet_edit.is_some() {
             ui.label("Saving wallet permissions…");
-        } else if let Some(message) = app.wallet_notice {
-            ui.label(RichText::new(message).color(theme.teal));
         }
-        copy_feedback(app, ui, theme);
     });
     if let Some(id) = app.revoke {
         let dialog = style::dialog(ui.ctx(), theme, "node-wallet-revoke", 420., |ui| {
@@ -1117,17 +1106,8 @@ fn row(ui: &mut Ui, theme: Theme, label: &str, value: &str) {
 }
 
 fn record_copy(app: &mut NodeApp, ui: &Ui) {
-    app.copied = Some(std::time::Instant::now());
-    ui.ctx().request_repaint_after(Duration::from_secs(2));
-}
-
-fn copy_feedback(app: &NodeApp, ui: &mut Ui, theme: Theme) {
-    if app
-        .copied
-        .is_some_and(|instant| instant.elapsed() < Duration::from_secs(2))
-    {
-        style::signal(ui, theme, "Copied", theme.green, 13.);
-    }
+    app.notice
+        .set("Copied", Theme::new(ui.visuals().dark_mode).green);
 }
 
 fn elapsed(value: Duration) -> String {

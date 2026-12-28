@@ -58,7 +58,6 @@ final class Controls {
             case TRANSACTION->detail(ui,pane,body);
             default->throw new IllegalStateException("UI route");
         }
-        if(page!=WalletPane.Screen.NETWORK&&!owner.problem.isEmpty())ui.add(body,ui.signal(owner.problem,ui.p.red(),13),10);
     }
 
     private LinearLayout box(Ink ui,LinearLayout body,String title){
@@ -390,6 +389,7 @@ final class Controls {
         resultDetails=ui.label("",13,ui.p.quiet(),false);
         ui.add(panel,resultDetails,8);
         button(ui,panel,"Copy ID",COPY,false,()->owner.copy(id,"Transaction ID copied"));
+        button(ui,panel,"New payment",SEND,true,()->owner.navigate(WalletPane.Screen.SEND));
         retryResult=ui.button("Retry same transaction",SEND,false,()->owner.paymentStatus(true));
         ui.add(panel,retryResult,8);
         updatePaymentResult();
@@ -562,8 +562,11 @@ final class Controls {
         description(ui,panel,"Transaction ID");
         String id=row.optString("txid");ui.add(panel,ui.identifier(id),6);
         button(ui,panel,"Copy ID",COPY,true,()->owner.copy(id,"Transaction ID copied"));
-        if(row.has("height")&&!row.isNull("height"))
+        if(row.optLong("time")>0)pane.pair(panel,"Recorded at",WalletPane.activityDate(row),false);
+        if(row.optLong("height")>0)
             pane.pair(panel,"Block height",Long.toString(row.optLong("height")),true);
+        if(row.optBoolean("local")&&row.optLong("confirmations")==0)
+            button(ui,panel,"Check payment",null,false,()->owner.checkPayment(id));
         if(row.has("fee")&&!row.isNull("fee"))
             pane.pair(panel,"Network fee",owner.hidden?"•••••":WalletPane.money(row.optString("fee"))+" CRN",true);
     }

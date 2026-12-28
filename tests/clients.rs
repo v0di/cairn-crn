@@ -141,6 +141,27 @@ fn measure_wallet_catchup() {
         wallet = Workspace::open(&profile.0, network.name()).unwrap();
         wallet.execute(json!({"op":"unlock"}), password).unwrap();
     }
+    wallet
+        .execute(json!({"op":"create-wallet","name":"Empty"}), password)
+        .unwrap();
+    wallet.execute(json!({"op":"unlock"}), password).unwrap();
+    drop(wallet);
+    let mut wallet = Workspace::open(&profile.0, network.name()).unwrap();
+    wallet.execute(json!({"op":"unlock"}), password).unwrap();
+    let start = Instant::now();
+    for round in 1..=20 {
+        let view = wallet.execute(follow.clone(), &[]).unwrap();
+        let sync = &view["node"]["walletSync"];
+        if sync["complete"] == true && sync["backgroundSynced"] == 1 {
+            assert_eq!(view["view"]["balance"]["confirmed"], "0");
+            println!(
+                "two wallets: rounds={round} elapsed_ms={}",
+                start.elapsed().as_millis()
+            );
+            break;
+        }
+        assert!(round < 20);
+    }
     drop(wallet);
     drop(clients);
     node.stop().unwrap();
@@ -1204,7 +1225,7 @@ fn shared_client_connects_mines_and_sends_with_an_independent_identity() {
         let state = wallet.execute(json!({"op":"node-status"}), &[]).unwrap();
         if state["chain"]["height"]
             .as_u64()
-            .is_some_and(|height| height >= 3)
+            .is_some_and(|height| height >= 4)
         {
             break;
         }
@@ -1258,10 +1279,27 @@ fn shared_client_connects_mines_and_sends_with_an_independent_identity() {
         .execute(json!({"op":"payment-status","txid":receipt["txid"]}), &[])
         .unwrap();
     assert_eq!(payment["state"], "mempool");
+    let draft = wallet
+        .execute(
+            json!({"op":"prepare","address":destination,"amount":"0.75","fee":"500"}),
+            &[],
+        )
+        .unwrap();
+    let second = wallet
+        .execute(json!({"op":"send","approval":draft["approval"]}), password)
+        .unwrap();
+    assert_eq!(second["state"], "mempool");
+    assert_ne!(receipt["txid"], second["txid"]);
     let snapshot = wallet.execute(json!({"op":"wallet-view"}), &[]).unwrap();
     let entries = snapshot["history"]["entries"].as_array().unwrap();
+    assert_eq!(snapshot["balance"]["reserved"], "10000000000");
+    assert!(entries.iter().any(|row| row["txid"] == second["txid"]
+        && row["net"] == "-75000500"
+        && row["local"] == true
+        && row["time"].as_u64().unwrap() > 0));
     assert!(entries.iter().any(|row| row["txid"] == receipt["txid"]
         && row["net"] == "-125001000"
+        && row["time"].as_u64().unwrap() > 0
         && row["status"] == "pending"));
     operator.stop().unwrap();
     wallet.execute(json!({"op":"lock"}), &[]).unwrap();
@@ -1286,7 +1324,7 @@ fn shared_client_connects_mines_and_sends_with_an_independent_identity() {
         saved["balance"]["confirmed"],
         snapshot["balance"]["confirmed"]
     );
-    assert_eq!(saved["balance"]["reserved"], "5000000000");
+    assert_eq!(saved["balance"]["reserved"], "10000000000");
     assert!(saved["balance"]["unconfirmed"].is_null());
     assert!(saved["cachedAt"].is_u64());
     assert!(reopened.execute(json!({"op":"wallet-view"}), &[]).is_err());
@@ -1449,6 +1487,7 @@ fn unlocking_against_a_rebuilt_node_keeps_live_progress_and_previous_work_separa
 
 #[test]
 fn public_wallet_verifies_and_reserves_payments_without_an_authorized_identity() {
+    use cairn::miner::{self, Event};
     let profile = Profile::new();
     let network = Network::Regtest;
     let launch = |name: &str, bootstrap| Launch {
@@ -1463,7 +1502,7 @@ fn public_wallet_verifies_and_reserves_payments_without_an_authorized_identity()
     };
     let service = node::PublicServices {
         wallet_sync: true,
-        mining: false,
+        mining: true,
     };
     let mut first = RunningNode::start_with_services(
         launch("first", vec![]),
@@ -1617,24 +1656,67 @@ fn public_wallet_verifies_and_reserves_payments_without_an_authorized_identity()
     let receipt = wallet.execute(send.clone(), password).unwrap();
     assert_eq!(receipt["state"], "mempool");
     assert!(wallet.execute(send, password).is_err());
-    assert!(wallet.execute(prepare, &[]).is_err());
-    let pending = wallet.execute(refresh.clone(), &[]).unwrap();
-    assert_eq!(pending["view"]["balance"]["reserved"], "5000000000");
-    assert_eq!(
-        pending["view"]["history"]["entries"][0]["net"],
-        "-125001000"
+    let draft = wallet
+        .execute(
+            json!({"op":"prepare","address":destination,"amount":"0.75","fee":"500"}),
+            &[],
+        )
+        .unwrap();
+    let second_receipt = wallet
+        .execute(json!({"op":"send","approval":draft["approval"]}), password)
+        .unwrap();
+    assert_eq!(second_receipt["state"], "mempool");
+    assert_ne!(receipt["txid"], second_receipt["txid"]);
+    assert!(
+        wallet
+            .execute(
+                json!({"op":"prepare","address":destination,"amount":"max","fee":"1000"}),
+                &[]
+            )
+            .is_ok()
     );
+    drop(wallet);
+    let mut wallet = Workspace::open(&profile.0, network.name()).unwrap();
+    let reopened = wallet.execute(json!({"op":"unlock"}), password).unwrap();
+    assert_eq!(reopened["pendingPayments"].as_array().unwrap().len(), 2);
+    let retried = wallet
+        .execute(json!({"op":"rebroadcast","txid":receipt["txid"]}), password)
+        .unwrap();
+    assert_eq!(retried["txid"], receipt["txid"]);
+    assert_eq!(retried["state"], "mempool");
+    wait_until(|| {
+        wallet.execute(follow.clone(), &[]).unwrap()["view"]["balance"]["reserved"] == "10000000000"
+    });
+    let pending = wallet.execute(refresh.clone(), &[]).unwrap();
+    assert_eq!(pending["view"]["balance"]["reserved"], "10000000000");
+    assert_eq!(
+        pending["view"]["balance"]["spendable"],
+        (spendable - 10_000_000_000).to_string()
+    );
+    let outgoing = pending["view"]["history"]["entries"].as_array().unwrap();
+    for (tx, debit) in [(&receipt, "-125001000"), (&second_receipt, "-75000500")] {
+        let row = outgoing
+            .iter()
+            .find(|row| row["txid"] == tx["txid"])
+            .unwrap();
+        assert_eq!(row["net"], debit);
+        assert!(row["time"].as_u64().unwrap() > 0);
+    }
 
     let mut received = Value::Null;
     wait_until(|| {
         received = receiver.execute(follow.clone(), &[]).unwrap();
-        received["view"]["balance"]["unconfirmed"] == "125000000"
+        received["view"]["balance"]["unconfirmed"] == "200000000"
     });
     assert_eq!(received["view"]["balance"]["spendable"], "0");
-    assert_eq!(
-        received["view"]["history"]["entries"][0]["txid"],
-        receipt["txid"]
-    );
+    let incoming = received["view"]["history"]["entries"].as_array().unwrap();
+    for tx in [&receipt, &second_receipt] {
+        let row = incoming
+            .iter()
+            .find(|row| row["txid"] == tx["txid"])
+            .unwrap();
+        assert!(row["time"].as_u64().unwrap() > 0);
+    }
     assert_eq!(
         received["view"]["history"]["entries"][0]["status"],
         "pending"
@@ -1648,7 +1730,7 @@ fn public_wallet_verifies_and_reserves_payments_without_an_authorized_identity()
     assert_eq!(receiver.execute(unchanged, &[]).unwrap()["unchanged"], true);
 
     // Wait for relay from the selected endpoint to the mining node.
-    wait_until(|| first.local_status().is_ok_and(|status| status.pending == 1));
+    wait_until(|| first.local_status().is_ok_and(|status| status.pending == 2));
     receiver.execute(connect(peer, "public"), &[]).unwrap();
     assert!(receiver.execute(follow.clone(), &[]).unwrap()["view"].is_null());
     receiver.execute(connect(other, "public"), &[]).unwrap();
@@ -1657,7 +1739,7 @@ fn public_wallet_verifies_and_reserves_payments_without_an_authorized_identity()
     let background = json!({"op":"background-sync","notify":true});
     wait_until(|| {
         received = receiver.execute(observe.clone(), &[]).unwrap();
-        received["view"]["balance"]["unconfirmed"] == "125000000"
+        received["view"]["balance"]["unconfirmed"] == "200000000"
     });
     assert_eq!(received["transactionNotice"], false);
     assert_eq!(
@@ -1674,10 +1756,63 @@ fn public_wallet_verifies_and_reserves_payments_without_an_authorized_identity()
         "two-source receiving wallet caught up and showed pending after {:?}",
         two_node_started.elapsed()
     );
-    first.mine(owner, 1, 64).unwrap();
-    wait_until(|| first.status().is_ok_and(|s| s.height > tip.height));
-    first.stop_mining().unwrap();
+    // Exercise the standalone miner, including template retrieval and submission.
+    // A local operator's embedded miner takes a different path.
+    let mut accepted = None;
+    let mut offered = None;
+    let mut failure = None;
+    miner::mine(
+        miner::Config {
+            network,
+            endpoints: &[peer],
+            discover: false,
+            reward: owner,
+            workers: 1,
+            memory_kib: MEMORY_KIB,
+        },
+        &AtomicBool::new(false),
+        |event| {
+            match event {
+                Event::Template(details) => {
+                    offered = Some((details.offered_transactions, details.offered_fees))
+                }
+                Event::Accepted { id, .. } => {
+                    accepted = Some(id);
+                    return false;
+                }
+                Event::Waiting(error) => {
+                    failure = Some(error);
+                    return false;
+                }
+                _ => {}
+            }
+            true
+        },
+    )
+    .unwrap();
+    assert!(failure.is_none(), "{failure:?}");
+    assert_eq!(offered, Some((2, 1500)));
     let tip = first.status().unwrap();
+    assert_eq!(accepted, Some(tip.tip));
+    let block = first
+        .inspect_block(node::BlockQuery::Id(tip.tip))
+        .unwrap()
+        .block;
+    assert_eq!(
+        block.transactions().len(),
+        3,
+        "the standalone miner dropped the offered payment"
+    );
+    assert_eq!(hex::encode(block.transactions()[1].id()), receipt["txid"]);
+    assert_eq!(
+        hex::encode(block.transactions()[2].id()),
+        second_receipt["txid"]
+    );
+    assert_eq!(
+        block.transactions()[0].body().total_output().unwrap(),
+        5_000_001_500
+    );
+    assert_eq!(first.local_status().unwrap().pending, 0);
     wait_until(|| second.status().is_ok_and(|s| s == tip));
     wait_until(|| {
         view = wallet.execute(refresh.clone(), &[]).unwrap();
@@ -1706,7 +1841,7 @@ fn public_wallet_verifies_and_reserves_payments_without_an_authorized_identity()
     receiver.execute(json!({"op":"unlock"}), password).unwrap();
     wait_until(|| {
         received = receiver.execute(observe.clone(), &[]).unwrap();
-        received["view"]["balance"]["confirmed"] == "125000000"
+        received["view"]["balance"]["confirmed"] == "200000000"
     });
     assert_eq!(received["transactionNotice"], false);
     assert_eq!(received["view"]["balance"]["unconfirmed"], "0");
@@ -1718,6 +1853,19 @@ fn public_wallet_verifies_and_reserves_payments_without_an_authorized_identity()
         .execute(json!({"op":"payment-status","txid":receipt["txid"]}), &[])
         .unwrap();
     assert_eq!(payment["state"], "confirmed");
+    assert_eq!(
+        wallet
+            .execute(
+                json!({"op":"payment-status","txid":second_receipt["txid"]}),
+                &[]
+            )
+            .unwrap()["state"],
+        "confirmed"
+    );
+    assert_eq!(
+        wallet.execute(json!({"op":"workspace"}), &[]).unwrap()["pendingPayments"],
+        json!([])
+    );
     let fork_height = payment["height"].as_u64().unwrap() as u32 - 1;
     drop(receiver);
     second.stop().unwrap();

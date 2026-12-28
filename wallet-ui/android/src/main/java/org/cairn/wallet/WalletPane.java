@@ -900,17 +900,26 @@ final class WalletPane {
     static List<Entry> parseActivityRows(org.json.JSONArray rows){
         if(rows==null)return List.of();
         var list=new ArrayList<Entry>(rows.length());
-        var format=DateTimeFormatter.ofPattern("MMM d",Locale.getDefault()).withZone(ZoneOffset.UTC);
         for(int i=0;i<rows.length();i++){
             var item=rows.optJSONObject(i);if(item==null)continue;
             String net=item.optString("net");
             boolean received=!net.startsWith("-");
             boolean coinbase=item.optBoolean("coinbase");
             String title=coinbase?"Mining reward":received?"Received CRN":"Sent CRN";
-            String date=item.isNull("time")?"Block "+item.optLong("height"):format.format(Instant.ofEpochSecond(item.optLong("time")));
+            String date=activityDate(item);
             list.add(new Entry(title,date,net,activityStatus(item),received,coinbase,item.optString("txid")));
         }
         return list;
+    }
+
+    static String activityDate(JSONObject item){
+        return activityDate(item.optLong("time"),item.optLong("height"));
+    }
+
+    static String activityDate(long time,long height){
+        if(time<=0||time>253402300799L)return height>0?"Block "+height:"—";
+        return DateTimeFormatter.ofPattern("MMM d · HH:mm",Locale.getDefault()).withZone(ZoneOffset.UTC)
+            .format(Instant.ofEpochSecond(time));
     }
 
     static String activityStatus(JSONObject item){

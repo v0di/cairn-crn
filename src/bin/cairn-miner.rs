@@ -22,7 +22,7 @@ const HELP: &str = "Cairn Miner
   Use --replace-node-trust IP:PORT to explicitly accept a changed node identity.
   Verified headers are cached per network. Use --state-dir DIR for an isolated cache.
   Available networks are mainnet, testnet and regtest. Use Ctrl+C to stop.
-  The miner builds subsidy-only blocks with the consensus CPU algorithm.";
+  The miner includes payments and fees from the node's template.";
 
 fn main() -> ExitCode {
     let args: Vec<_> = std::env::args().skip(1).collect();

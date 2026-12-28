@@ -51,11 +51,27 @@ impl Draft {
         amount: Option<u64>,
         price: Price,
     ) -> Result<Self> {
+        Self::prepare_excluding(client, sender, recipient, amount, price, &BTreeSet::new())
+    }
+
+    pub(crate) fn prepare_excluding(
+        client: &mut Client,
+        sender: Digest,
+        recipient: Digest,
+        amount: Option<u64>,
+        price: Price,
+        reserved: &BTreeSet<transaction::Outpoint>,
+    ) -> Result<Self> {
         let network = client.network();
         let (snapshot, coins) = client.coins(&sender)?;
-        let (count, amount, fee, change) = quote(&coins, amount, price)?;
+        let available: Vec<_> = coins
+            .iter()
+            .filter(|coin| !reserved.contains(&coin.point))
+            .cloned()
+            .collect();
+        let (count, amount, fee, change) = quote(&available, amount, price)?;
         let total = transaction::add_amount(amount, fee)?;
-        let selected_coins = &coins[..count];
+        let selected_coins = &available[..count];
         let inputs: Vec<_> = selected_coins.iter().map(|coin| coin.point).collect();
         let ids: Vec<_> = inputs
             .iter()
@@ -115,6 +131,13 @@ impl Draft {
 
     pub fn review(&self) -> Review {
         self.review
+    }
+
+    pub(crate) fn conflicts_with(&self, reserved: &BTreeSet<transaction::Outpoint>) -> bool {
+        self.body
+            .inputs
+            .iter()
+            .any(|point| reserved.contains(point))
     }
 
     pub fn authorize(self, client: &mut Client, key: &SpendingKey) -> Result<Transaction> {

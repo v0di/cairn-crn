@@ -26,15 +26,6 @@ pub(super) fn show(app: &mut MinerApp, ui: &mut Ui) {
         ui.add_space(5.0);
         navigation(app, ui, theme);
         ui.add_space(8.0);
-        if !app.error.is_empty() {
-            style::panel(ui, theme, theme.paper, 10, |ui| {
-                style::signal(ui, theme, &app.error, theme.red, 13.);
-            });
-            ui.add_space(6.0);
-        }
-        if let Some(warning) = snapshot.checkpoint_warning {
-            style::signal(ui, theme, warning, theme.amber, 13.);
-        }
         egui::ScrollArea::vertical()
             .id_salt(app.screen)
             .show(ui, |ui| {
@@ -48,6 +39,22 @@ pub(super) fn show(app: &mut MinerApp, ui: &mut Ui) {
                 ui.add_space(8.0);
             });
     });
+    if snapshot.checkpoint_warning != app.last_warning {
+        app.last_warning = snapshot.checkpoint_warning;
+        if let Some(warning) = app.last_warning {
+            app.notice.set(warning, theme.amber);
+        }
+    }
+    if let Some(network) = app.node_saved_on.take() {
+        app.notice.set(
+            format!("Node saved for {}", network_name(network)),
+            theme.green,
+        );
+    }
+    if !app.error.is_empty() {
+        app.notice.set(std::mem::take(&mut app.error), theme.red);
+    }
+    app.notice.show(ui.ctx(), theme);
 }
 
 fn header(app: &mut MinerApp, ui: &mut Ui, theme: Theme, snapshot: &Snapshot) {
@@ -372,7 +379,7 @@ fn mining(app: &mut MinerApp, ui: &mut Ui, theme: Theme, snapshot: &Snapshot) {
 
 fn inspection(ui: &mut Ui, theme: Theme, snapshot: &Snapshot) {
     style::card(ui, theme, 16, |ui| {
-        egui::CollapsingHeader::new("Latest verified mining template")
+        egui::CollapsingHeader::new("Latest mining candidate")
             .default_open(true)
             .show(ui, |ui| {
                 let Some(template) = &snapshot.template else {
@@ -390,17 +397,16 @@ fn inspection(ui: &mut Ui, theme: Theme, snapshot: &Snapshot) {
                 );
                 row(ui, theme, "Candidate timestamp", &timestamp(header.time));
                 row(ui, theme, "Subsidy (grains)", &template.subsidy.to_string());
-                row(ui, theme, "Included fee (grains)", "0");
                 row(
                     ui,
                     theme,
-                    "Provider-offered transactions",
+                    "Included payments",
                     &template.offered_transactions.to_string(),
                 );
                 row(
                     ui,
                     theme,
-                    "Provider-offered fees (grains)",
+                    "Included fees (grains)",
                     &template.offered_fees.to_string(),
                 );
                 for (label, value) in [
@@ -543,15 +549,6 @@ fn connections(app: &mut MinerApp, ui: &mut Ui, theme: Theme, snapshot: &Snapsho
                 app.error = error.to_string();
             }
         });
-        if let Some(network) = app.node_saved_on {
-            style::signal(
-                ui,
-                theme,
-                &format!("Node saved for {}", network_name(network)),
-                theme.green,
-                13.,
-            );
-        }
         if active {
             ui.label(
                 RichText::new(format!(
@@ -587,13 +584,6 @@ fn node_card(app: &mut MinerApp, ui: &mut Ui, theme: Theme, active: bool, peer: 
     let testing = app.tests.iter().any(|test| test.peer == peer);
     if testing {
         ui.label(RichText::new("Testing the authenticated mining service…").color(theme.quiet));
-    } else if let Some((_, result)) = app.node_results.iter().find(|(node, _)| *node == peer) {
-        let hue = if result.starts_with("Mining service reachable") {
-            theme.green
-        } else {
-            theme.red
-        };
-        style::signal(ui, theme, result, hue, 13.);
     }
     style::control_row(ui, |ui| {
         ui.add_enabled_ui(!testing && app.tests.len() < MAX_CONNECTIONS, |ui| {

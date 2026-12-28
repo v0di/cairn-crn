@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.9.17
+
+- Include pending payments and their fees in standalone Miner candidates. Refresh empty jobs when new payments arrive and show the included totals in the desktop inspector.
+- Send another payment using separate confirmed funds while earlier payments await confirmation. Check individual payments in Activity and retry the original signed transaction if its status is unknown.
+- Show times on pending receipts and sends, keep reservations across restarts and migrate the previous single pending record on first access.
+- Scan up to 48 blocks per catch-up round. Reuse agreed filters for a background wallet in the same refresh and retain the second desktop proof verifier only during catch-up.
+- Show transient feedback at the bottom of Wallet, Node and Miner. Keep ongoing sync and connection information visible.
+
 ## 0.9.16
 
 - Android and iOS schedule locked wallet scans for Public and Trusted connections. **Background sync** defaults to on under Settings → Synchronization.

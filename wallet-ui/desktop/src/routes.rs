@@ -129,6 +129,15 @@ impl Wallet {
                     ui.ctx().copy_text(id.to_owned());
                     self.feedback("Transaction ID copied");
                 }
+                if n == 0
+                    && row["local"] == true
+                    && action(ui, t, "Check payment", None, false, vec2(0., 39.)).clicked()
+                {
+                    self.forms.detail_open = false;
+                    self.forms.outgoing = json!({"txid":id,"state":"unknown","uncertain":true});
+                    self.next_refresh = Instant::now();
+                    self.nav_to(Page::Result);
+                }
             });
         });
     }
@@ -198,6 +207,8 @@ impl Wallet {
                 self.reviewed = Value::Null;
                 self.forms.outgoing = value;
                 self.page = Page::Result;
+                self.watch_after = Instant::now();
+                self.wallet_revision = None;
                 self.next_refresh = Instant::now();
             }
             "payment-status" => {
@@ -213,6 +224,8 @@ impl Wallet {
                 ) {
                     self.forms.outgoing["uncertain"] = json!(false);
                     self.profile["uncertain"] = Value::Null;
+                } else if state == "unknown" && value["retryable"] == true {
+                    self.forms.outgoing["uncertain"] = json!(true);
                 }
             }
             "rebroadcast" => {
@@ -452,9 +465,6 @@ impl Wallet {
                 (false, true) => "Set up a wallet on this network before switching.",
                 (false, false) => "Choose a wallet on this network before switching.",
             });
-        }
-        if !self.error.is_empty() {
-            style::signal(ui, t, public_error(&self.error), t.red, 13.);
         }
         ui.add_space(4.);
 
@@ -789,9 +799,6 @@ impl Wallet {
                 }).color(t.quiet));
                 ui.add_space(4.);
                 let enter = self.password_field(ui, t, true);
-                if !self.error.is_empty() {
-                    style::signal(ui, t, public_error(&self.error), t.red, 13.);
-                }
                 let label = if remove { "Delete wallet file" } else { "Choose backup destination" };
                 let enabled = self.busy.is_none() && !self.password.is_empty();
                 let submit = ui.add_enabled_ui(enabled, |ui| {
@@ -1094,9 +1101,6 @@ impl Wallet {
             if available && std::mem::take(&mut rename.focus) {
                 field.request_focus();
             }
-            if !self.error.is_empty() {
-                style::signal(ui, t, public_error(&self.error), t.red, 13.);
-            }
             ui.horizontal_wrapped(|ui| {
                 let save = ui
                     .add_enabled_ui(available && !rename.name.trim().is_empty(), |ui| {
@@ -1315,7 +1319,7 @@ impl Wallet {
     }
 
     pub(super) fn send_details(&mut self, ui: &mut Ui, t: Theme) {
-        if self.profile["uncertain"].is_string() {
+        if self.profile["uncertain"].is_string() && self.profile["pendingPayments"].is_null() {
             if self.forms.outgoing["txid"] != self.profile["uncertain"] {
                 self.forms.outgoing = json!({
                     "txid": self.profile["uncertain"],
@@ -1589,16 +1593,23 @@ impl Wallet {
                     {
                         self.open_auth(AuthDialog::RetryPayment);
                     }
-                    if !uncertain
-                        && action(
-                            ui,
-                            t,
-                            "View activity",
-                            Some(Icon::Activity),
-                            false,
-                            vec2(130., 39.),
-                        )
-                        .clicked()
+                    if action(ui, t, "New payment", Some(Icon::Send), true, vec2(0., 39.)).clicked()
+                    {
+                        self.forms.recipient.clear();
+                        self.forms.amount.clear();
+                        self.forms.outgoing = Value::Null;
+                        self.reviewed = Value::Null;
+                        self.nav_to(Page::Details);
+                    }
+                    if action(
+                        ui,
+                        t,
+                        "View activity",
+                        Some(Icon::Activity),
+                        false,
+                        vec2(130., 39.),
+                    )
+                    .clicked()
                     {
                         self.nav_to(Page::Activity);
                     }

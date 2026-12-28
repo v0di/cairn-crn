@@ -349,31 +349,50 @@ fn round(
     // Status is a scheduling hint only. A faster endpoint cannot change
     // the independently verified best tip or relax template checks.
     synced.sort_by_key(|(_, _, advertised, duration)| (*advertised != Some(tip), *duration));
-    let template = synced
-        .iter_mut()
-        .find_map(|(peer, client, _, _)| {
-            let started = Instant::now();
-            let template = client.mining_template().ok()?;
-            if template.header.parent != tip
-                || headers.check_next(&template.header, crate::now()).is_err()
-            {
-                return None;
-            }
-            Some((*peer, template, started.elapsed()))
-        })
-        .ok_or("no-template-for-verified-tip")?;
-    let (source, template, request_time) = template;
     let mut extra = [0u8; 8];
     getrandom::getrandom(&mut extra).map_err(|_| "os-entropy")?;
-    let mut block = template.subsidy_only(config.reward, u64::from_be_bytes(extra))?;
+    let mut candidate = None;
+    for (peer, client, _, _) in &mut synced {
+        if stop.load(Ordering::Relaxed) {
+            return Ok(None);
+        }
+        let started = Instant::now();
+        let Ok(template) = client.mining_template() else {
+            continue;
+        };
+        if template.header.parent != tip
+            || headers.check_next(&template.header, crate::now()).is_err()
+        {
+            continue;
+        }
+        let offered_transactions = template.transactions().len();
+        let offered_fees = template.advertised_fees;
+        let Ok(block) = template.candidate(config.reward, u64::from_be_bytes(extra)) else {
+            continue;
+        };
+        candidate = Some((
+            *peer,
+            block,
+            started.elapsed(),
+            offered_transactions,
+            offered_fees,
+        ));
+        // A fast provider with an empty pool should not mask another
+        // synchronized provider offering payments on the same verified tip.
+        if offered_transactions != 0 {
+            break;
+        }
+    }
+    let (source, mut block, request_time, offered_transactions, offered_fees) =
+        candidate.ok_or("no-template-for-verified-tip")?;
     if !report(Event::Template(Box::new(TemplateDetails {
         source,
         request_time,
         header: block.header.clone(),
         coinbase: block.transactions()[0].id(),
         subsidy: crate::ledger::subsidy(block.header.height),
-        offered_transactions: template.transactions().len(),
-        offered_fees: template.advertised_fees,
+        offered_transactions,
+        offered_fees,
     }))) {
         return Ok(None);
     }
@@ -384,6 +403,7 @@ fn round(
     let batch = u64::from(config.workers) * 16;
     let mut first = 0u64;
     let mut discover_at = Instant::now() + Duration::from_secs(30);
+    let mut refresh_at = Instant::now() + Duration::from_secs(5);
     if !report(Event::Hashing {
         height: block.header.height,
         peers: clients.len(),
@@ -468,6 +488,26 @@ fn round(
         });
         if clients.is_empty() || headers.tip().id() != tip {
             return Ok(None);
+        }
+        // An empty job can run for minutes. Check for newly relayed payments
+        // without restarting work for an unchanged pool or a timestamp alone.
+        if offered_transactions == 0 && Instant::now() >= refresh_at {
+            refresh_at = Instant::now() + Duration::from_secs(5);
+            for (_, client) in &mut clients {
+                if stop.load(Ordering::Relaxed) {
+                    return Ok(None);
+                }
+                if let Ok(next) = client.mining_template()
+                    && next.header.parent == tip
+                    && !next.transactions().is_empty()
+                    && headers.check_next(&next.header, crate::now()).is_ok()
+                    && next
+                        .candidate(config.reward, u64::from_be_bytes(extra))
+                        .is_ok()
+                {
+                    return Ok(None);
+                }
+            }
         }
         if config.discover
             && clients.len() < service_discovery::MAX_CONNECTIONS

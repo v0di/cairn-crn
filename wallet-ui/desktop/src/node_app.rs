@@ -68,7 +68,7 @@ struct NodeApp {
     nodes: Sessions,
     selected: Option<usize>,
     close_when_stopped: bool,
-    copied: Option<Instant>,
+    notice: style::Notice,
     connection_qr: Option<egui::TextureHandle>,
     wallet_input: String,
     revoke: Option<Digest>,
@@ -102,7 +102,7 @@ impl Default for NodeApp {
             nodes: Sessions::default(),
             selected: None,
             close_when_stopped: false,
-            copied: None,
+            notice: style::Notice::default(),
             connection_qr: None,
             wallet_input: String::new(),
             revoke: None,
@@ -212,6 +212,11 @@ impl NodeSession {
             return true;
         }
         if let Ok(view) = job.view.try_lock() {
+            if self.snapshot.save_error != view.save_error
+                && let Some(error) = &view.save_error
+            {
+                self.error = Some(error.to_string());
+            }
             self.snapshot = Arc::clone(&view);
             if let Some(connection) = &self.snapshot.connection {
                 self.config.prune = connection.prune;
@@ -501,7 +506,6 @@ impl NodeApp {
         self.wallet_notice = None;
         self.inspection = Inspection::default();
         self.selected = Some(index);
-        self.copied = None;
         self.connection_qr = None;
     }
 
@@ -647,8 +651,11 @@ impl NodeApp {
             }
         }
         for (index, node) in self.nodes.0.iter_mut().enumerate() {
-            if node.poll() && self.selected == Some(index) {
-                self.copied = None;
+            let stopped = node.poll();
+            if stopped && let Some(error) = node.error.take() {
+                self.error = error;
+            }
+            if stopped && self.selected == Some(index) {
                 self.connection_qr = None;
                 self.inspection = Inspection::default();
             }
