@@ -29,7 +29,41 @@ pub enum FilterPolicy {
 // Only shared between scans of the same verified branch, peer set and policy
 // in one refresh. Disagreements must still trigger a full block check.
 #[derive(Default)]
-pub(crate) struct SharedFilters(BTreeMap<Digest, Filter>);
+pub(crate) struct SharedFilters {
+    agreed: BTreeMap<Digest, Filter>,
+    // Untrusted bytes are a single source's response, never an extra vote.
+    prefetched: BTreeMap<(Digest, Digest), Vec<u8>>,
+}
+
+impl SharedFilters {
+    pub(crate) fn prefetch(&mut self, client: &mut Client, ids: &[Digest]) {
+        let peer = client.endpoint_id();
+        for page in ids.chunks(FILTER_PAGE) {
+            let Ok(filters) = client.compact_filters(page) else {
+                break;
+            };
+            for (&id, bytes) in page.iter().zip(filters) {
+                if let Some(bytes) = bytes {
+                    self.prefetched.insert((peer, id), bytes);
+                }
+            }
+        }
+    }
+
+    fn take_page(&mut self, peer: Digest, ids: &[Digest]) -> Option<Vec<Option<Vec<u8>>>> {
+        if !ids
+            .iter()
+            .all(|id| self.prefetched.contains_key(&(peer, *id)))
+        {
+            return None;
+        }
+        Some(
+            ids.iter()
+                .map(|id| self.prefetched.remove(&(peer, *id)))
+                .collect(),
+        )
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Movement {
@@ -130,13 +164,13 @@ impl WalletScan {
                 })
                 .collect::<Result<Vec<_>, _>>()?;
             if let Some(cache) = shared.as_ref()
-                && ids.iter().all(|id| cache.0.contains_key(id))
+                && ids.iter().all(|id| cache.agreed.contains_key(id))
             {
                 for id in ids {
                     if stop.load(Ordering::Relaxed) {
                         return Err("wallet-scan-cancelled".into());
                     }
-                    self.apply_filter(headers, clients, id, &cache.0[&id], false)?;
+                    self.apply_filter(headers, clients, id, &cache.agreed[&id], false)?;
                 }
                 if last == end {
                     break;
@@ -159,7 +193,10 @@ impl WalletScan {
                             })
                             .ok()
                     });
-                    if let Ok(filters) = first.compact_filters(&ids) {
+                    let cached = shared
+                        .as_mut()
+                        .and_then(|cache| cache.take_page(first.endpoint_id(), &ids));
+                    if let Ok(filters) = cached.map_or_else(|| first.compact_filters(&ids), Ok) {
                         record_filters(&mut responses, first.endpoint_id(), filters);
                     }
                     if let Some(worker) = worker
@@ -193,7 +230,7 @@ impl WalletScan {
                 let filter = Filter::decode(&bytes)?;
                 self.apply_filter(headers, clients, id, &filter, conflicting)?;
                 if !conflicting && let Some(cache) = shared.as_mut() {
-                    cache.0.insert(id, filter);
+                    cache.agreed.insert(id, filter);
                 }
             }
             if last == end {

@@ -293,12 +293,34 @@ impl HeaderChain {
         pending: &mut VecDeque<Header>,
         limit: usize,
     ) -> crate::RunResult<Option<Digest>> {
+        self.queue_page(client, cursor, stop, pending)?;
+        self.verify_queued(client.service(), cursor, stop, pending, limit)
+    }
+
+    pub(crate) fn queue_page(
+        &self,
+        client: &mut Client,
+        cursor: Option<Digest>,
+        stop: &AtomicBool,
+        pending: &mut VecDeque<Header>,
+    ) -> crate::RunResult<()> {
         if stop.load(Ordering::Relaxed) {
             return Err("header-sync-cancelled".into());
         }
         if pending.is_empty() {
             *pending = self.request_page(client, cursor)?.into();
         }
+        Ok(())
+    }
+
+    pub(crate) fn verify_queued(
+        &mut self,
+        service: Service,
+        cursor: Option<Digest>,
+        stop: &AtomicBool,
+        pending: &mut VecDeque<Header>,
+        limit: usize,
+    ) -> crate::RunResult<Option<Digest>> {
         let Some(last) = pending.get(pending.len().min(limit).saturating_sub(1)) else {
             return Ok(None);
         };
@@ -308,7 +330,7 @@ impl HeaderChain {
         }
         let clock = crate::now();
         let count = pending.len().min(limit);
-        if client.service() == Service::WalletSync
+        if service == Service::WalletSync
             && count >= 4
             && !cfg!(any(target_os = "android", target_os = "ios"))
             && std::thread::available_parallelism().is_ok_and(|n| n.get() >= 4)

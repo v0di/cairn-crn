@@ -473,6 +473,7 @@ impl PublicWallet {
         self.checkpoint_probes
             .retain(|id| sessions.iter().any(|(peer, _)| peer.id == *id));
         let mut fork_budget = false;
+        let mut shared = SharedFilters::default();
         for (index, (peer, mut client)) in sessions.into_iter().enumerate() {
             let known = if wait && index == 0 {
                 self.wait_revision
@@ -496,7 +497,35 @@ impl PublicWallet {
             } else {
                 let pending = self.pages.entry(peer.id).or_default();
                 self.headers
-                    .synchronize_page(&mut client, cursor, &stop, pending, header_limit)
+                    .queue_page(&mut client, cursor, &stop, pending)
+                    .and_then(|()| {
+                        // Only prefetch a direct extension of an already scanned prefix.
+                        // The scan still consumes the winning, verified IDs in order.
+                        let service = client.service();
+                        let tip = self.headers.tip();
+                        let prefetch = burst
+                            && usable.is_empty()
+                            && self.scan.scanned_tip() == tip.id()
+                            && pending.front().is_some_and(|head| head.parent == tip.id())
+                            && pending.len() >= crate::node::FILTER_PAGE;
+                        let verify = |chain: &mut HeaderChain, pending: &mut VecDeque<Header>| {
+                            chain.verify_queued(service, cursor, &stop, pending, header_limit)
+                        };
+                        if !prefetch {
+                            return verify(&mut self.headers, pending);
+                        }
+                        let ids: Vec<_> =
+                            pending.iter().take(header_limit).map(Header::id).collect();
+                        std::thread::scope(|scope| {
+                            let worker = std::thread::Builder::new()
+                                .spawn_scoped(scope, || shared.prefetch(&mut client, &ids));
+                            let result = verify(&mut self.headers, pending);
+                            if let Ok(worker) = worker {
+                                worker.join().map_err(|_| "wallet-filter-worker")?;
+                            }
+                            result
+                        })
+                    })
             };
             match page {
                 Ok(Some(last)) => {
@@ -578,7 +607,6 @@ impl PublicWallet {
             }
         }
         let serving_prefix = matches_winner.is_none() && self.node_behind(remote);
-        let mut shared = SharedFilters::default();
         if usable.len() < minimum {
             self.scan.rewind(&self.headers);
             self.issue = Some("wallet-filter-quorum-unavailable");
@@ -600,7 +628,7 @@ impl PublicWallet {
                 policy,
                 &stop,
                 limit,
-                background.then_some(&mut shared),
+                Some(&mut shared),
             ) {
                 Ok(()) if serving_prefix && self.scan.scanned_height() >= remote.height => {
                     self.issue = Some("wallet-node-behind");

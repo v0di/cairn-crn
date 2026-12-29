@@ -1,8 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.9.18
 
 - Android updates the open synchronization dialog and offers a visible, stoppable continuous locked scan alongside scheduled background checks.
+- Wallet downloads compact filters during header proof verification on a direct chain extension. Filter agreement and block verification still apply before balances change.
 
 ## 0.9.17
 
