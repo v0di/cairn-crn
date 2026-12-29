@@ -4,6 +4,20 @@ import static org.junit.Assert.assertEquals;
 import org.junit.Test;
 
 public final class WalletLogicTest {
+    @Test public void syncDetailsReportEachCursorIndependently(){
+        assertEquals("Wallet verified height · 17\nWallet scanned height · 8",WalletActivity.scanHeights(17,8));
+        assertEquals("Wallet verified height · 17\nWallet scanned height · 17",WalletActivity.scanHeights(17,17));
+    }
+
+    @Test public void continuousSyncBacksOffAndStopsWithoutSchedulingAnotherScan(){
+        assertEquals(350L,WalletSyncService.delay(WalletSyncJob.Result.MORE,0));
+        assertEquals(15000L,WalletSyncService.delay(WalletSyncJob.Result.CURRENT,3));
+        assertEquals(15000L,WalletSyncService.delay(WalletSyncJob.Result.OFFLINE,0));
+        assertEquals(30000L,WalletSyncService.delay(WalletSyncJob.Result.OFFLINE,1));
+        assertEquals(300000L,WalletSyncService.delay(WalletSyncJob.Result.OFFLINE,30));
+        assertEquals(-1L,WalletSyncService.delay(WalletSyncJob.Result.STOP,0));
+    }
+
     @Test public void pendingRowsUseClockTimeAndNeverShowGenesisAsTheirDate() {
         assertEquals("—",WalletPane.activityDate(0,0));
         assertEquals("Block 12",WalletPane.activityDate(0,12));

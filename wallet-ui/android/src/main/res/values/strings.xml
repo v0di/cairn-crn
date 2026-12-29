@@ -2,6 +2,10 @@
 <resources>
     <string name="sync_all_wallets">Sync all saved wallets</string>
     <string name="background_sync">Background sync</string>
+    <string name="sync_channel">Continuous wallet sync</string>
+    <string name="sync_active">Checking for wallet updates</string>
+    <string name="sync_paused">Waiting for a wallet connection</string>
+    <string name="sync_stop">Stop</string>
     <string name="transaction_notifications">Transaction notifications</string>
     <string name="transaction_notice">A wallet transaction was confirmed. Open Cairn to view activity.</string>
     <string name="wallet_unlock_verifying">Verifying…</string>

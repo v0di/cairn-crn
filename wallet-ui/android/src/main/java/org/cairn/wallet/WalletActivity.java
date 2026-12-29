@@ -50,6 +50,7 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
     private WalletPane pane;
     private Ink ink;
     private WalletDialog dialog;
+    private WalletDialog syncDialog;
     private QrReader camera;
     private long version;
     private boolean foreground, refreshed, showingSnapshot, requestingRefresh, nativeUnlocked;
@@ -154,6 +155,7 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
     @Override protected void onResume(){
         super.onResume();foreground=true;
         WalletSyncJob.resume(this);
+        if(screen==SETTINGS&&pane!=null)render();
         worker.execute(()->{
             var retained=WalletSyncJob.take(network);
             if(retained!=null&&retained!=core)retained.close();
@@ -351,6 +353,7 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
     }
 
     private void refreshVisibleStatus(boolean walletDataChanged){
+        if(dialog!=null&&dialog==syncDialog)dialog.updateDetails(syncDetails());
         if(pane==null)return;
         String state=node.optString("state");
         String label=connectionLabel(state);
@@ -770,6 +773,24 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
         }
     };
 
+    void toggleContinuousSync(){
+        if(!foreground||busy)return;
+        var service=new Intent(this,WalletSyncService.class);
+        if(WalletSyncService.running()){
+            stopService(service);
+        }else{
+            try{
+                startForegroundService(service.setAction("start"));
+            }catch(IllegalStateException|SecurityException unavailable){
+                showFeedback("Android blocked continuous sync. Check battery restrictions and try again.",WalletPane.NoticeTone.ERROR);
+                return;
+            }
+        }
+        cycle.postDelayed(()->{
+            if(foreground&&screen==SETTINGS)render();
+        },350);
+    }
+
     void setTransactionNotifications(boolean enabled){
         if(enabled&&Build.VERSION.SDK_INT>=33&&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED){
@@ -968,6 +989,7 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
         prompt.window.setOnDismissListener(ignored->{
             if(field!=null)field.getText().clear();
             if(dialog==prompt){
+                if(prompt==syncDialog)syncDialog=null;
                 pickerOpen=false;
                 dialog=null;
                 if(prompt==feePicker){feePicker=null;feeButtons.clear();}
@@ -985,6 +1007,7 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
         if(dialog==null)return;
         pickerOpen=false;
         WalletDialog current=dialog;
+        if(current==syncDialog)syncDialog=null;
         dialog=null;
         if(current==feePicker){feePicker=null;feeButtons.clear();}
         current.clearBackdrop();
@@ -1678,14 +1701,22 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
     }
 
     private String syncDetails(){
+        String state=node.optString("state");
+        if(state.equals("disconnected")||state.equals("retrying"))
+            return connectionLabel(state)+"\nWaiting for a connection to refresh synchronization.";
+        if(profile.optString("mode").equals("authorized")&&isLocked())
+            return "Unlock the wallet to sync through this authorized connection.\n"+heightLabel(node.optJSONObject("chain"));
+        return syncProgress()+(WalletSyncService.running()?"\nContinuous background sync is on.":"");
+    }
+
+    private String syncProgress(){
         if(node.optString("problem").equals("wallet-fallback-behind"))
             return "The backup node is behind. Waiting for it to catch up.";
         var chain=node.optJSONObject("chain");
         var sync=chain==null?null:chain.optJSONObject("sync");
         var walletSync=node.optJSONObject("walletSync");
         if(walletSync!=null){
-            String progress="Wallet verified height · "+heightLabelValue(walletSync.optLong("verifiedHeight"))+
-                "\nWallet scanned height · "+heightLabelValue(walletSync.optLong("scannedHeight"));
+            String progress=scanHeights(walletSync.optLong("verifiedHeight"),walletSync.optLong("scannedHeight"));
             if(!walletSync.isNull("previousVerifiedHeight"))
                 progress+="\nPreviously verified height · "+heightLabelValue(walletSync.optLong("previousVerifiedHeight"));
             if(walletSync.optString("problem").equals("wallet-filter-quorum-unavailable"))
@@ -1694,6 +1725,10 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
                 progress+="\nWaiting for a node with the previously verified chain work. Payments are paused.";
             if(walletSync.optString("problem").equals("wallet-history-pruned"))
                 progress+="\nA historical block was pruned. Add an archival wallet-sync node to continue.";
+            if(walletSync.optString("problem").equals("wallet-filter-scan-unavailable"))
+                progress+="\nWaiting for the node to provide the missing filters or blocks.";
+            if(walletSync.optInt("backgroundTotal")>0)
+                progress+="\nOther wallets synced · "+walletSync.optInt("backgroundSynced")+" / "+walletSync.optInt("backgroundTotal");
             return "Node chain · "+heightLabel(chain)+"\n"+progress;
         }
         if(sync==null)return "Synchronization information is unavailable from this node.\n"+heightLabel(chain);
@@ -1703,6 +1738,11 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
         if(sync.optLong("lastProgress")>0)detail+="\nLast chain progress · "+elapsed(java.util.concurrent.TimeUnit.SECONDS.toMillis(sync.optLong("lastProgress")));
         if(sync.optString("phase").equals("caught-up"))detail+="\nConnected peers offered no further blocks.";
         return detail;
+    }
+
+    static String scanHeights(long verified,long scanned){
+        return "Wallet verified height · "+heightLabelValue(verified)+
+            "\nWallet scanned height · "+heightLabelValue(scanned);
     }
 
     void render(){
@@ -1761,6 +1801,8 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
                 var prompt=new WalletDialog(this,ink,"Chain synchronization",syncDetails());
                 prompt.action("Close",false,this::closeDialog);
                 showDialog(prompt,null);
+                syncDialog=prompt;
+                requestStatus(false);
             }
             case "SCANNER"->startScan();
             default->{try{navigate(WalletPane.Screen.valueOf(operation));}catch(IllegalArgumentException ignored){}}

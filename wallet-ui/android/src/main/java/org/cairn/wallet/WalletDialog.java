@@ -30,6 +30,7 @@ final class WalletDialog {
     private View notice;
     boolean privacyBackdrop;
     TextView unlockStatus;
+    private TextView details;
 
     WalletDialog(Activity owner,Ink ink,String title,String description) {
         this.owner=owner;
@@ -49,7 +50,10 @@ final class WalletDialog {
         var heading=ink.sectionTitle(title,25);
         heading.setGravity(Gravity.CENTER);
         ink.add(content,heading,walletPrompt?10:0);
-        if(!description.isEmpty())ink.add(content,ink.centered(description,14,ink.p.quiet(),false),9);
+        if(!description.isEmpty()){
+            details=ink.centered(description,14,ink.p.quiet(),false);
+            ink.add(content,details,9);
+        }
         var scroll=new ScrollView(owner);
         scroll.setFillViewport(true);
         scroll.addView(content);
@@ -60,6 +64,10 @@ final class WalletDialog {
         flags.setDimAmount(.52f);
         flags.setGravity(Gravity.CENTER);
         flags.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+    }
+
+    void updateDetails(String text){
+        if(details!=null&&!text.contentEquals(details.getText()))details.setText(text);
     }
 
     void action(String label,boolean primary,Runnable handler) {

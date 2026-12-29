@@ -45,6 +45,10 @@ public final class WalletSyncJob extends JobService {
 
     static void enable(Context context, boolean enabled) {
         settings(context).edit().putBoolean(BACKGROUND, enabled).apply();
+        if (!enabled) {
+            context.stopService(new Intent(context, WalletSyncService.class));
+            context.getSystemService(JobScheduler.class).cancel(JOB);
+        }
     }
 
     static boolean alerts(Context context) {
@@ -84,12 +88,18 @@ public final class WalletSyncJob extends JobService {
         context.getSystemService(JobScheduler.class).cancel(JOB);
     }
 
+    static boolean supported(JSONObject profile) {
+        String mode = profile.optString("mode");
+        return !profile.isNull("endpoint") && (mode.equals("trusted") || mode.equals("public"));
+    }
+
     static long suspend(Context context, JSONObject profile) {
         visible = false;
         long stamp = ++generation;
-        String mode = profile.optString("mode");
-        if (!enabled(context) || profile.isNull("endpoint")
-                || !(mode.equals("trusted") || mode.equals("public"))) return -1;
+        if (!enabled(context) || !supported(profile)) {
+            context.stopService(new Intent(context, WalletSyncService.class));
+            return -1;
+        }
         var job = new JobInfo.Builder(JOB, new ComponentName(context, WalletSyncJob.class))
             .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
             .setPeriodic(15 * 60_000L).build();
@@ -114,18 +124,53 @@ public final class WalletSyncJob extends JobService {
             retained = bridge;
             retainedNetwork = network;
         }
-        // Check once at handoff, before the OS starts periodic work.
+        if (!WalletSyncService.wake(stamp)) scan(context, stamp, () -> true);
+    }
+
+    enum Result { STOP, OFFLINE, MORE, CURRENT }
+
+    private static boolean active(Context context, long stamp, java.util.function.BooleanSupplier allowed) {
+        return !visible && generation == stamp && enabled(context) && allowed.getAsBoolean();
+    }
+
+    // All three entry points use the same locked operation and the same
+    // bounded worker. Never queue a second batch behind an in-flight scan.
+    static Result scan(Context context, long stamp, java.util.function.BooleanSupplier allowed) {
+        if (!active(context, stamp, allowed)) return Result.STOP;
+        if (!running.compareAndSet(false, true)) return Result.MORE;
         try {
-            if (!visible && generation == stamp && enabled(context)) {
+            RustBridge bridge;
+            synchronized (WalletSyncJob.class) {
+                if (!active(context, stamp, allowed)) return Result.STOP;
+                String network = settings(context).getString("network", "testnet");
+                if (retained == null || !network.equals(retainedNetwork)) {
+                    if (retained != null) retained.close();
+                    retained = new RustBridge(context.getNoBackupFilesDir().getAbsolutePath(), network);
+                    retainedNetwork = network;
+                }
+                bridge = retained;
+            }
+            long deadline = SystemClock.elapsedRealtime() + 20_000;
+            for (int round = 0; round < 8; ++round) {
+                if (!active(context, stamp, allowed)) return Result.STOP;
                 var result = bridge.request(WalletActivity.command("background-sync",
                     "notify", alerts(context)), new byte[0]);
-                if (!visible && generation == stamp && result.optBoolean("transactionNotice"))
-                    notifyTransaction(context);
+                if (!active(context, stamp, allowed) || !result.optBoolean("eligible"))
+                    return Result.STOP;
+                if (result.optBoolean("transactionNotice")) notifyTransaction(context);
+                if (!result.optBoolean("online")) return Result.OFFLINE;
+                if (!result.optBoolean("more")) return Result.CURRENT;
+                if (SystemClock.elapsedRealtime() >= deadline) break;
             }
-        } catch (Exception ignored) {
-            // The scheduled job can retry a transient failure.
+            return Result.MORE;
+        } catch (Exception failure) {
+            return Result.OFFLINE;
+        } finally {
+            running.set(false);
         }
     }
+
+    static long pausedGeneration() { return visible ? -1 : generation; }
 
     static synchronized boolean retained(RustBridge bridge) {
         return retained == bridge && bridge != null;
@@ -136,35 +181,13 @@ public final class WalletSyncJob extends JobService {
     }
 
     @Override public boolean onStartJob(JobParameters params) {
-        if (visible || !enabled(this) || !running.compareAndSet(false, true)) return false;
+        if (visible || !enabled(this) || WalletSyncService.running() || current != null) return false;
         current = params;
         long stamp = generation;
         new Thread(() -> {
             try {
-                String network = settings(this).getString("network", "testnet");
-                if (!active(params, stamp)) return;
-                RustBridge bridge;
-                synchronized (WalletSyncJob.class) {
-                    if (!active(params, stamp)) return;
-                    if (retained == null || !network.equals(retainedNetwork)) {
-                        if (retained != null) retained.close();
-                        retained = new RustBridge(getNoBackupFilesDir().getAbsolutePath(), network);
-                        retainedNetwork = network;
-                    }
-                    bridge = retained;
-                }
-                long deadline = SystemClock.elapsedRealtime() + 20_000;
-                for (int round = 0; round < 8 && active(params, stamp); ++round) {
-                    JSONObject result = bridge.request(WalletActivity.command("background-sync",
-                        "notify", alerts(this)), new byte[0]);
-                    if (result.optBoolean("transactionNotice") && active(params, stamp))
-                        notifyTransaction(this);
-                    if (!result.optBoolean("more") || SystemClock.elapsedRealtime() >= deadline) break;
-                }
-            } catch (Exception ignored) {
-                // A later scheduled run or foreground refresh can retry an offline node.
+                scan(this, stamp, () -> active(params, stamp) && !WalletSyncService.running());
             } finally {
-                running.set(false);
                 main.post(() -> {
                     if (current == params) {
                         current = null;

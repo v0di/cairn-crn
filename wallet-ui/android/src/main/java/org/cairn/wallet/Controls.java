@@ -501,9 +501,17 @@ final class Controls {
         background.setTextSize(14);
         background.setMinHeight(ui.dp(48));
         background.setChecked(WalletSyncJob.enabled(owner));
-        background.setOnCheckedChangeListener((control,enabled)->WalletSyncJob.enable(owner,enabled));
+        background.setOnCheckedChangeListener((control,enabled)->{
+            WalletSyncJob.enable(owner,enabled);
+            owner.render();
+        });
         ui.add(sync,background,8);
-        description(ui,sync,"Android schedules locked scans when Cairn is in the background. Authorized nodes require an unlocked wallet.");
+        description(ui,sync,"Android schedules periodic scans for Public and Trusted connections. Authorized nodes require an unlocked wallet.");
+        if(WalletSyncJob.enabled(owner)&&WalletSyncJob.supported(owner.profile)){
+            boolean active=WalletSyncService.running();
+            button(ui,sync,active?"Stop continuous sync":"Sync continuously",null,false,owner::toggleContinuousSync);
+            description(ui,sync,"Keep checking while the phone is locked or another app is open. This uses more battery and data. Android can limit the session.");
+        }
         var alerts=new androidx.appcompat.widget.SwitchCompat(owner);
         alerts.setText(R.string.transaction_notifications);
         alerts.setTextColor(ui.p.text());

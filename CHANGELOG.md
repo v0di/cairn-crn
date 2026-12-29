@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Android updates the open synchronization dialog and offers a visible, stoppable continuous locked scan alongside scheduled background checks.
+
 ## 0.9.17
 
 - Include pending payments and their fees in standalone Miner candidates. Refresh empty jobs when new payments arrive and show the included totals in the desktop inspector.
