@@ -1,6 +1,6 @@
 [package]
 name = "cairn-wallet-desktop"
-version = "0.9.18"
+version = "0.9.19"
 edition = "2024"
 rust-version = "1.100"
 license = "MIT"
@@ -35,6 +35,9 @@ rfd = { version = "=0.18.0", default-features = false, features = ["xdg-portal"]
 qrcode = { version = "=0.14.1", default-features = false }
 hex = "=0.4.3"
 time = { version = "=0.3.55", default-features = false, features = ["std"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "=0.61.2", features = ["Win32_System_Power", "Win32_System_ProcessStatus", "Win32_System_Threading"] }
 
 [profile.release]
 codegen-units = 1

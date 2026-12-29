@@ -32,7 +32,7 @@ fn capture(args: &[OsString]) -> eframe::Result<()> {
     };
     let screen = match screen.to_str() {
         Some("overview") => Screen::Overview,
-        Some("setup") => Screen::Setup,
+        Some("setup") => Screen::Network,
         Some("network") => Screen::Network,
         Some("blockchain") => Screen::Blockchain,
         Some("settings") => Screen::Settings,
@@ -61,6 +61,7 @@ fn capture(args: &[OsString]) -> eframe::Result<()> {
         .with_active(false)
         .with_visible(false)
         .with_clamp_size_to_monitor_size(false);
+    let setup = args[0] == "setup";
     eframe::run_native(
         "CAIRN Node visual fixture",
         options,
@@ -85,7 +86,11 @@ fn capture(args: &[OsString]) -> eframe::Result<()> {
                 .expect("save Node visual fixture");
                 close.send_viewport_cmd(egui::ViewportCommand::Close);
             });
-            Ok(Box::new(example(screen, appearance)))
+            let mut app = example(screen, appearance);
+            if setup {
+                app.add_node();
+            }
+            Ok(Box::new(app))
         }),
     )
 }

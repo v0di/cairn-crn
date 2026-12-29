@@ -1,4 +1,4 @@
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 #![cfg_attr(all(target_os = "windows", not(test)), windows_subsystem = "windows")]
 
 use std::{
@@ -16,7 +16,7 @@ use std::{
 use cairn::{
     Digest, Network, RunResult, address_connection, crypto,
     miner::{self, Event},
-    miner_profiles::{self, Profiles},
+    miner_profiles::{self, Limits, Profiles},
     node::{Client, Peer},
     pow,
     service_discovery::{DEFAULT_DISCOVERY, MAX_CONNECTIONS},
@@ -29,6 +29,8 @@ use eframe::egui::{self, Ui};
 #[cfg(feature = "visual-fixtures")]
 #[path = "miner_fixture.rs"]
 mod fixture;
+#[path = "miner_hardware.rs"]
+mod hardware;
 #[path = "miner_view.rs"]
 mod view;
 
@@ -59,6 +61,9 @@ struct MinerApp {
     workers: u16,
     memory_mib: u32,
     discover: bool,
+    limits: Limits,
+    draft_limits: Limits,
+    invalid_limits: bool,
     appearance: egui::ThemePreference,
     tests: Vec<NodeTest>,
     notice: style::Notice,
@@ -87,6 +92,9 @@ impl Default for MinerApp {
             workers: 1,
             memory_mib: pow::MEMORY_KIB / 1024,
             discover: DEFAULT_DISCOVERY,
+            limits: Limits::default(),
+            draft_limits: Limits::default(),
+            invalid_limits: false,
             appearance: egui::ThemePreference::System,
             tests: Vec::new(),
             notice: style::Notice::default(),
@@ -110,7 +118,11 @@ enum Stage {
 
 #[derive(Clone)]
 enum ActivityKind {
-    Accepted { height: u32, id: Digest },
+    Accepted {
+        height: u32,
+        id: Digest,
+        details: miner::BlockDetails,
+    },
     Paused(String),
 }
 
@@ -122,6 +134,8 @@ struct Activity {
 
 #[derive(Clone, Default)]
 struct Snapshot {
+    hardware: hardware::Reading,
+    stop_reason: Option<&'static str>,
     stage: Stage,
     checking_since: Option<Duration>,
     check: Option<ChainCheck>,
@@ -210,14 +224,22 @@ impl Snapshot {
             }
             Event::Workers(workers) => self.workers = Arc::new(workers),
             Event::Submitting { id, nonce } => self.submission = Some((id, nonce, false)),
-            Event::Accepted { height, id } => {
+            Event::Accepted {
+                height,
+                id,
+                details,
+            } => {
                 if let Some((submitted, _, accepted)) = &mut self.submission
                     && *submitted == id
                 {
                     *accepted = true;
                 }
                 self.accepted = self.accepted.saturating_add(1);
-                self.push_activity(ActivityKind::Accepted { height, id });
+                self.push_activity(ActivityKind::Accepted {
+                    height,
+                    id,
+                    details,
+                });
             }
             Event::Waiting(error) => {
                 self.stage = Stage::Waiting;
@@ -284,6 +306,73 @@ struct Job {
     rates: Sampler,
 }
 
+fn stop_condition(
+    limits: Limits,
+    elapsed: Duration,
+    reading: hardware::Reading,
+) -> Option<&'static str> {
+    if limits.minutes > 0 && elapsed >= Duration::from_secs(u64::from(limits.minutes) * 60) {
+        return Some("Session time limit reached");
+    }
+    if limits.ac_only && reading.ac != Some(true) {
+        return Some("External power disconnected or unavailable");
+    }
+    if limits.temperature > 0 {
+        match reading.temperature {
+            None => return Some("CPU temperature reading unavailable"),
+            Some(value) if value >= f64::from(limits.temperature) => {
+                return Some("CPU temperature limit reached");
+            }
+            _ => (),
+        }
+    }
+    None
+}
+
+fn monitor_session(
+    limits: Limits,
+    started: Instant,
+    state: &Mutex<Snapshot>,
+    stop: &AtomicBool,
+    mine: impl FnOnce() -> RunResult<()>,
+) -> RunResult<()> {
+    let mut monitor = hardware::Monitor::default();
+    let mut check = || -> RunResult<bool> {
+        let sample = monitor.sample();
+        let mut snapshot = state.lock().map_err(|_| "Mining telemetry unavailable")?;
+        snapshot.hardware = sample;
+        if let Some(reason) = stop_condition(limits, started.elapsed(), sample) {
+            snapshot.stop_reason = Some(reason);
+            stop.store(true, Ordering::Relaxed);
+        }
+        Ok(!stop.load(Ordering::Relaxed))
+    };
+    if !check()? {
+        return Ok(());
+    }
+    thread::scope(|scope| {
+        let (finished, receiver) = mpsc::channel::<()>();
+        let worker = thread::Builder::new()
+            .name("cairn-miner-monitor".into())
+            .spawn_scoped(scope, move || {
+                while let Err(mpsc::RecvTimeoutError::Timeout) =
+                    receiver.recv_timeout(Duration::from_secs(1))
+                {
+                    if !check().unwrap_or(false) {
+                        stop.store(true, Ordering::Relaxed);
+                        break;
+                    }
+                }
+            })?;
+        let result = mine();
+        drop(finished);
+        worker
+            .join()
+            .map_err(|_| "Mining monitor stopped unexpectedly")?;
+        result
+    })
+}
+
 impl MinerApp {
     fn open(state_root: RunResult<PathBuf>) -> Self {
         let mut app = Self::default();
@@ -297,6 +386,18 @@ impl MinerApp {
                     }
                     Err(_) => app.error = "Could not read saved mining connections.".into(),
                 }
+                match Profiles::new(&root).limits() {
+                    Ok(limits) => {
+                        app.limits = limits;
+                        app.draft_limits = limits;
+                    }
+                    Err(_) => {
+                        app.invalid_limits = true;
+                        app.error =
+                            "Cannot read mining safeguards. Check limits.json before starting."
+                                .into();
+                    }
+                }
                 app.state_root = Some(root);
             }
             Err(_) => app.error = "Mining settings storage is unavailable.".into(),
@@ -305,10 +406,15 @@ impl MinerApp {
     }
 
     fn select_network(&mut self, network: Network) -> RunResult<()> {
+        if self.job.is_some() || self.node_connect.is_some() {
+            return Err("Wait for the current session to finish before switching networks.".into());
+        }
         if let Some(root) = &self.state_root {
             self.endpoints = Profiles::new(root).select_network(network)?;
         }
         self.network = network;
+        self.reward.clear();
+        self.tests.clear();
         self.last_session = Snapshot::default();
         self.node_input.clear();
         self.node_trust = None;
@@ -453,7 +559,37 @@ impl MinerApp {
         Ok(())
     }
 
+    fn set_limits(&mut self, limits: Limits) -> RunResult<()> {
+        if self.job.is_some() {
+            return Err("Stop mining before changing safeguards.".into());
+        }
+        if let Some(root) = &self.state_root {
+            Profiles::new(root).save_limits(limits)?;
+        } else {
+            return Err("Mining settings storage is unavailable.".into());
+        }
+        self.limits = limits;
+        self.draft_limits = limits;
+        self.invalid_limits = false;
+        Ok(())
+    }
+
     fn start(&mut self) -> RunResult<()> {
+        if self.job.is_some() {
+            return Err("Mining is already running.".into());
+        }
+        if let Some(root) = &self.state_root
+            && Profiles::new(root).limits()? != self.limits
+        {
+            return Err("Mining safeguards changed. Reopen Miner to load the new settings.".into());
+        }
+        if self.invalid_limits {
+            return Err("Check the saved safeguards before mining.".into());
+        }
+        if self.draft_limits != self.limits {
+            return Err("Save or discard the safeguard changes before mining.".into());
+        }
+        let limits = self.limits;
         let network = self.network;
         let reward = crypto::decode_address(network, self.reward.trim())
             .map_err(|_| "Enter a valid CAIRN reward address for the selected network.")?;
@@ -467,8 +603,12 @@ impl MinerApp {
             return Err("Add a mining node on the selected network.".into());
         }
         let workers = self.workers;
-        let memory_kib = self.memory_mib * 1024;
-        if workers == 0
+        let memory_kib = self
+            .memory_mib
+            .checked_mul(1024)
+            .ok_or("Invalid memory limit.")?;
+        if self.memory_mib > 4096
+            || workers == 0
             || workers > self.cpu_capacity
             || u32::from(workers) * pow::MEMORY_KIB > memory_kib
         {
@@ -502,15 +642,19 @@ impl MinerApp {
                 let report = |event| {
                     if let Ok(mut state) = worker_state.lock() {
                         state.record(event, started.elapsed());
+                        if limits.blocks > 0 && state.accepted >= u64::from(limits.blocks) {
+                            state.stop_reason = Some("Accepted block limit reached");
+                            signal.store(true, Ordering::Relaxed);
+                        }
                     } else {
                         signal.store(true, Ordering::Relaxed);
                     }
                     !signal.load(Ordering::Relaxed)
                 };
-                match root {
+                monitor_session(limits, started, &worker_state, &signal, || match root {
                     Some(root) => miner::mine_cached(config, &signal, report, &root, Some(&meter)),
                     None => miner::mine_metered(config, &signal, report, &meter),
-                }
+                })
                 .map_err(|error| error.to_string())
             })?;
         self.last_session = Snapshot::default();
@@ -590,6 +734,12 @@ impl MinerApp {
                 final_snapshot.stage = Stage::Idle;
                 final_snapshot.elapsed = job.started.elapsed();
                 final_snapshot.peers = 0;
+                if let Some(reason) = final_snapshot.stop_reason {
+                    self.notice.set(
+                        reason,
+                        style::Theme::new(ctx.global_style().visuals.dark_mode).amber,
+                    );
+                }
                 self.last_session = std::mem::take(&mut *final_snapshot);
             }
             if self.close_when_stopped {
@@ -654,6 +804,137 @@ mod tests {
     use super::*;
 
     #[test]
+    fn limits_fail_closed_and_session_time_stops_a_busy_worker() -> RunResult<()> {
+        let limits = Limits {
+            minutes: 1,
+            ac_only: true,
+            temperature: 80,
+            ..Default::default()
+        };
+        let mut sample = hardware::Reading {
+            ac: Some(true),
+            temperature: Some(79.9),
+            ..Default::default()
+        };
+        assert_eq!(
+            stop_condition(limits, Duration::from_secs(59), sample),
+            None
+        );
+        assert!(stop_condition(limits, Duration::from_secs(60), sample).is_some());
+        sample.temperature = Some(80.);
+        assert!(stop_condition(limits, Duration::ZERO, sample).is_some());
+        sample.temperature = None;
+        assert!(stop_condition(limits, Duration::ZERO, sample).is_some());
+        sample.temperature = Some(67.);
+        sample.ac = Some(false);
+        assert!(stop_condition(limits, Duration::ZERO, sample).is_some());
+        sample.ac = None;
+        assert!(stop_condition(limits, Duration::ZERO, sample).is_some());
+        let state = Mutex::new(Snapshot::default());
+        let stop = AtomicBool::new(false);
+        let started = Instant::now() - Duration::from_secs(59);
+        monitor_session(
+            Limits {
+                minutes: 1,
+                ..Default::default()
+            },
+            started,
+            &state,
+            &stop,
+            || {
+                while !stop.load(Ordering::Relaxed) && started.elapsed() < Duration::from_secs(65) {
+                    thread::sleep(Duration::from_millis(10));
+                }
+                Ok(())
+            },
+        )?;
+        assert!(stop.load(Ordering::Relaxed));
+        let state = state.lock().unwrap();
+        assert_eq!(state.stop_reason, Some("Session time limit reached"));
+        let sample = state.hardware;
+        println!(
+            "Miner readings: CPU {:?}, working set {:?}, clock {:?}, thermal {:?}, power available {}",
+            sample.cpu_percent,
+            sample.resident,
+            sample.clock_mhz,
+            sample.temperature,
+            sample.ac.is_some()
+        );
+        #[cfg(windows)]
+        {
+            assert!(sample.resident.is_some_and(|bytes| bytes > 0));
+            assert!(
+                sample
+                    .cpu_percent
+                    .is_some_and(|usage| (0.0..=100.0).contains(&usage))
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn miner_stops_after_one_accepted_block() -> RunResult<()> {
+        use cairn::{
+            node::PublicServices,
+            operator::{Launch, RunningNode},
+        };
+        let network = Network::Regtest;
+        let root = std::env::temp_dir().join(format!(
+            "cairn-stop-{}-{}",
+            std::process::id(),
+            cairn::now()
+        ));
+        std::fs::create_dir(&root)?;
+        let mut node = RunningNode::start_with_services(
+            Launch {
+                network,
+                directory: root.join("node"),
+                bind: "127.0.0.1:0".parse()?,
+                advertise: None,
+                bootstrap: vec![],
+                wallet_ids: Default::default(),
+                open_peers: true,
+                prune: None,
+            },
+            b"isolated operator fixture",
+            true,
+            PublicServices {
+                wallet_sync: false,
+                mining: true,
+            },
+        )?;
+        let mut app = MinerApp::open(Ok(root.join("miner")));
+        app.add_node(node.advertised_peer())?;
+        app.reward = crypto::address(network, &[7; 64]);
+        app.set_limits(Limits {
+            blocks: 1,
+            ..Default::default()
+        })?;
+        app.start()?;
+        assert!(app.start().is_err());
+        let deadline = Instant::now() + Duration::from_secs(90);
+        let ctx = egui::Context::default();
+        while app.job.is_some() && Instant::now() < deadline {
+            app.update_jobs(&ctx);
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(app.job.is_none());
+        assert_eq!(app.last_session.accepted, 1);
+        assert_eq!(node.status()?.height, 1);
+        assert_eq!(
+            app.last_session.stop_reason,
+            Some("Accepted block limit reached")
+        );
+        assert!(
+            matches!(app.last_session.activity[0].kind,ActivityKind::Accepted{details,..} if details.transactions==1 && details.fees==0)
+        );
+        node.stop()?;
+        drop(app);
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
     fn reopening_miner_restores_the_network_and_saved_nodes_without_dialing() -> RunResult<()> {
         let directory = std::env::temp_dir().join(format!(
             "cairn-miner-desktop-{}-{}",
@@ -671,14 +952,33 @@ mod tests {
             let mut app = MinerApp::open(Ok(directory.clone()));
             app.select_network(peer.network)?;
             app.add_node(peer)?;
+            let limits = Limits {
+                minutes: 10,
+                blocks: 2,
+                ac_only: true,
+                temperature: 0,
+            };
+            app.set_limits(limits)?;
+            assert!(
+                app.set_limits(Limits {
+                    temperature: 101,
+                    ..limits
+                })
+                .is_err()
+            );
             drop(app);
             let mut reopened = MinerApp::open(Ok(directory.clone()));
             assert_eq!(reopened.network, peer.network);
+            assert_eq!(reopened.limits, limits);
             assert_eq!(reopened.endpoints, [peer]);
             assert!(reopened.job.is_none() && reopened.node_connect.is_none());
             reopened.remove_node(peer)?;
             drop(reopened);
             assert!(MinerApp::open(Ok(directory.clone())).endpoints.is_empty());
+            std::fs::write(directory.join("limits.json"), b"{")?;
+            let mut damaged = MinerApp::open(Ok(directory.clone()));
+            assert!(damaged.invalid_limits);
+            assert!(damaged.start().is_err());
             Ok(())
         })();
         std::fs::remove_dir_all(directory)?;
@@ -703,6 +1003,7 @@ mod tests {
         for height in 1..200 {
             model.record(
                 Event::Accepted {
+                    details: Default::default(),
                     height,
                     id: [1; 64],
                 },
@@ -811,6 +1112,7 @@ mod tests {
         );
         snapshot.record(
             Event::Accepted {
+                details: Default::default(),
                 id: [1; 64],
                 height: 2,
             },
@@ -819,6 +1121,7 @@ mod tests {
         assert_eq!(snapshot.submission, Some(([2; 64], 9, false)));
         snapshot.record(
             Event::Accepted {
+                details: Default::default(),
                 id: [2; 64],
                 height: 3,
             },
@@ -873,6 +1176,7 @@ mod tests {
         );
         app.last_session.record(
             Event::Accepted {
+                details: Default::default(),
                 height: 40,
                 id: [0x13; 64],
             },

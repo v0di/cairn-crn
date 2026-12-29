@@ -35,7 +35,6 @@ mod view;
 enum Screen {
     #[default]
     Overview,
-    Setup,
     Network,
     Blockchain,
     Settings,
@@ -51,6 +50,8 @@ enum Phase {
 
 struct NodeApp {
     screen: Screen,
+    setup_open: bool,
+    restart_target: Option<usize>,
     appearance: egui::ThemePreference,
     network: Network,
     directory: String,
@@ -82,6 +83,8 @@ impl Default for NodeApp {
     fn default() -> Self {
         Self {
             screen: Screen::Overview,
+            setup_open: false,
+            restart_target: None,
             appearance: egui::ThemePreference::System,
             network: Network::Regtest,
             directory: String::new(),
@@ -382,6 +385,16 @@ impl NodeApp {
         if existing.is_some_and(|index| self.nodes.0[index].job.is_some()) {
             return Err("This profile already has a node session.".into());
         }
+        if self.restart_target.is_some() && self.restart_target != existing {
+            return Err("Choose Add node to start a different profile.".into());
+        }
+        if self.restart_target.is_none()
+            && let Some(index) = existing
+        {
+            self.select(index);
+            self.prepare_restart(index);
+            return Err("Review the saved permissions and enter the password to restart.".into());
+        }
         if let Some(index) = existing {
             let saved = &self.nodes.0[index].config;
             if config.network != saved.network {
@@ -501,6 +514,7 @@ impl NodeApp {
     }
 
     fn select(&mut self, index: usize) {
+        self.close_setup();
         self.wallet_input.clear();
         self.revoke = None;
         self.wallet_notice = None;
@@ -601,7 +615,33 @@ impl NodeApp {
             (!submitted).then(|| Err("The selected node cannot inspect blocks right now.".into()));
     }
 
+    fn close_setup(&mut self) {
+        self.setup_open = false;
+        self.restart_target = None;
+        self.password.clear();
+        self.reveal_password = false;
+    }
+
+    fn add_node(&mut self) {
+        let defaults = Self::default();
+        self.close_setup();
+        self.directory.clear();
+        self.bootstrap.clear();
+        self.known_bootstrap.clear();
+        self.advertise.clear();
+        self.bind = defaults.bind;
+        self.network = defaults.network;
+        self.prune = false;
+        self.prune_mib = defaults.prune_mib;
+        self.services = defaults.services;
+        self.open_peers = defaults.open_peers;
+        self.setup_open = true;
+        self.screen = Screen::Network;
+    }
+
     fn prepare_restart(&mut self, index: usize) {
+        self.setup_open = true;
+        self.restart_target = Some(index);
         let node = &self.nodes.0[index];
         self.network = node.config.network;
         self.directory = node.config.directory.to_string_lossy().into_owned();
@@ -625,7 +665,7 @@ impl NodeApp {
         self.password = Zeroizing::default();
         self.reveal_password = false;
         self.error.clear();
-        self.screen = Screen::Setup;
+        self.screen = Screen::Network;
     }
 
     fn stop(&self) {
@@ -1085,6 +1125,24 @@ mod tests {
     }
 
     #[test]
+    fn switching_nodes_clears_setup_and_keeps_permissions_local() {
+        let mut app = fixture::example(Screen::Network, egui::ThemePreference::Dark);
+        app.prepare_restart(0);
+        app.password = Zeroizing::new("temporary test password".into());
+        app.select(1);
+        assert!(app.password.is_empty());
+        assert!(!app.setup_open);
+        assert!(!app.selected_node().unwrap().services.mining);
+        app.prepare_restart(1);
+        assert!(!app.services.mining);
+        app.add_node();
+        assert!(app.services.mining);
+        assert!(app.directory.is_empty());
+        assert!(app.restart_target.is_none());
+        assert!(!app.selected_node().unwrap().services.mining);
+    }
+
+    #[test]
     fn reopening_a_saved_node_restores_its_disabled_public_roles() {
         let mut app = fixture::example(Screen::Overview, egui::ThemePreference::Dark);
         let saved = &mut app.nodes.0[0];
@@ -1149,7 +1207,6 @@ mod tests {
             ctx.set_theme(appearance);
             for screen in [
                 Screen::Overview,
-                Screen::Setup,
                 Screen::Network,
                 Screen::Blockchain,
                 Screen::Settings,

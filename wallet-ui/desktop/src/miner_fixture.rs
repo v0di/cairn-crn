@@ -133,6 +133,14 @@ fn example(screen: Screen, appearance: egui::ThemePreference) -> MinerApp {
             kind: ActivityKind::Accepted {
                 height,
                 id: [id; 64],
+                details: cairn::miner::BlockDetails {
+                    transactions: 4,
+                    fees: 7000,
+                    reward: 5_000_007_000,
+                    bytes: 18_540,
+                    timestamp: at,
+                    nonce: 73,
+                },
             },
         });
     }

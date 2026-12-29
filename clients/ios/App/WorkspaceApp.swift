@@ -1419,6 +1419,8 @@ private struct WorkspaceScreen: View {
             if let detail {
                 number(detail,"net",large:true)
                 Text(txStatus(detail) + " · " + network.capitalized).font(.footnote)
+                let height = detail["height"] as? Int ?? 0
+                Text(height > 0 ? "Block height \(height)" : "Block height · Unconfirmed").font(.footnote)
                 Text(activityDate(detail)).font(.footnote).foregroundStyle(colors.quiet)
                 let id = detail["txid"] as? String ?? ""
                 identifier("Transaction ID",id)

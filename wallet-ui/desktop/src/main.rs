@@ -2555,6 +2555,30 @@ use cairn_wallet_desktop::headless_frame;
 #[cfg(test)]
 mod interface_tests {
     #[test]
+    fn transaction_detail_distinguishes_an_unconfirmed_payment_from_a_block() {
+        let ctx = egui::Context::default();
+        let mut app = Wallet::new(&ctx, PathBuf::new());
+        for (height, label) in [(0, "Unconfirmed"), (143, "143")] {
+            app.forms.detail = json!({"txid":"fixture","net":"100","height":height,"confirmations":u32::from(height>0)});
+            let output = crate::headless_frame(&ctx, egui::RawInput::default(), |ui| {
+                app.transaction(ui, Theme::new(false))
+            });
+            let labels: Vec<_> = output
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) => Some(text.galley.text()),
+                    _ => None,
+                })
+                .collect();
+            assert!(
+                labels.contains(&"Block height") && labels.contains(&label),
+                "{labels:?}"
+            );
+        }
+    }
+
+    #[test]
     fn multiple_pending_payments_do_not_redirect_a_new_send() {
         let ctx = egui::Context::default();
         let mut app = Wallet::new(&ctx, PathBuf::new());

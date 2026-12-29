@@ -80,8 +80,21 @@ pub enum Event {
     Accepted {
         height: u32,
         id: Digest,
+        details: BlockDetails,
     },
     Waiting(String),
+}
+
+/// Data from the exact block acknowledged by a node, captured before the
+/// next template can replace it. Acceptance is not a maturity guarantee.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct BlockDetails {
+    pub transactions: usize,
+    pub fees: u64,
+    pub reward: u64,
+    pub bytes: usize,
+    pub timestamp: u64,
+    pub nonce: u64,
 }
 
 #[derive(Debug)]
@@ -255,9 +268,13 @@ fn mine_inner(
         );
         persist(&mut checkpoint, &headers, false, &mut report);
         match result {
-            Ok(Some((height, id))) => {
+            Ok(Some((height, id, details))) => {
                 backoff = 1;
-                if !report(Event::Accepted { height, id }) {
+                if !report(Event::Accepted {
+                    height,
+                    id,
+                    details,
+                }) {
                     break Ok(());
                 }
             }
@@ -293,7 +310,7 @@ fn round(
     traffic: Option<&Traffic>,
     checkpoint: &mut Option<Checkpoint>,
     discovery: &mut service_discovery::Resolver,
-) -> RunResult<Option<(u32, Digest)>> {
+) -> RunResult<Option<(u32, Digest, BlockDetails)>> {
     let mut sessions = discovery.resolve(
         config.endpoints,
         config.endpoints,
@@ -477,7 +494,15 @@ fn round(
             }
             if accepted {
                 headers.accept(block.header.clone(), crate::now())?;
-                return Ok(Some((block.header.height, block.header.id())));
+                let details = BlockDetails {
+                    transactions: block.transactions().len(),
+                    fees: offered_fees,
+                    reward: block.transactions()[0].body().total_output()?,
+                    bytes: block.encoded_len(),
+                    timestamp: block.header.time,
+                    nonce: block.header.nonce,
+                };
+                return Ok(Some((block.header.height, block.header.id(), details)));
             }
             return Err("candidate-not-confirmed-by-submission-endpoints".into());
         }

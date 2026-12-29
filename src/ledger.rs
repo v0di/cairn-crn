@@ -70,7 +70,7 @@ impl Block {
         bytes
     }
 
-    fn encoded_len(&self) -> usize {
+    pub(crate) fn encoded_len(&self) -> usize {
         HEADER_BYTES
             + 4
             + self

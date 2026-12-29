@@ -126,99 +126,174 @@ fn overview(app: &mut MinerApp, ui: &mut Ui, theme: Theme, snapshot: &Snapshot) 
     style::split(
         ui,
         app,
-        700.,
-        0.64,
-        |_, ui| {
-            style::panel(ui, theme, theme.balance_fill, 16, |ui| {
-                ui.label(style::heading("Latest batch rate", 17., theme.ink));
-                let current = snapshot.samples.back().copied();
-                ui.label(style::figure(format_rate(current), 34., theme.balance_ink));
-                ui.label(
-                    RichText::new(format!(
-                        "Average during hashing  {}",
-                        format_rate(snapshot.average())
-                    ))
-                    .color(theme.balance_quiet),
-                );
-                hash_chart(ui, theme, snapshot);
-            });
-        },
+        720.,
+        0.52,
         |app, ui| {
-            style::card(ui, theme, 16, |ui| {
-                ui.label(style::heading("Mining session", 17., theme.ink));
-                row(ui, theme, "Elapsed", &elapsed(snapshot.elapsed));
-                row(
-                    ui,
-                    theme,
-                    "Latest candidate height",
-                    &snapshot
-                        .height
-                        .map_or_else(|| "—".into(), |height| height.to_string()),
-                );
-                row(ui, theme, "Usable nodes", &snapshot.peers.to_string());
-                row(ui, theme, "CPU workers", &app.workers.to_string());
-                ui.add_space(3.0);
+            style::panel(ui, theme, theme.balance_fill, 12, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(style::figure(
+                        format_rate(snapshot.samples.back().copied()),
+                        29.,
+                        theme.balance_ink,
+                    ));
+                    ui.label(
+                        RichText::new(format!("Avg {}", format_rate(snapshot.average())))
+                            .color(theme.balance_quiet),
+                    );
+                });
+                hash_chart(ui, theme, snapshot);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        RichText::new(format!("{} hashes", snapshot.hashes))
+                            .color(theme.balance_ink),
+                    );
+                    ui.label(
+                        RichText::new(format!("{} accepted", snapshot.accepted))
+                            .color(theme.balance_ink),
+                    );
+                    ui.label(RichText::new(elapsed(snapshot.elapsed)).color(theme.balance_quiet));
+                });
                 if !active {
                     start_or_configure(app, ui, theme);
-                } else {
-                    let (message, tone) = if snapshot.note.is_empty() {
-                        ("Watching for new work", theme.quiet)
-                    } else {
-                        (snapshot.note.as_str(), theme.amber)
-                    };
-                    ui.add(egui::Label::new(RichText::new(message).color(tone)).truncate())
-                        .on_hover_text(message);
                 }
             });
         },
+        |app, ui| {
+            style::card(ui, theme, 12, |ui| {
+                icon_label(ui, theme, Icon::Cpu, "Miner resources");
+                let sample = if active {
+                    snapshot.hardware
+                } else {
+                    Default::default()
+                };
+                let missing = || "—".to_owned();
+                let stats = egui::Grid::new("resources")
+                    .num_columns(2)
+                    .spacing(vec2(14., 4.));
+                stats.show(ui, |ui| {
+                    for (title, value) in [
+                        (
+                            "Process CPU",
+                            sample
+                                .cpu_percent
+                                .map_or_else(missing, |v| format!("{v:.1}%")),
+                        ),
+                        (
+                            "Resident memory",
+                            sample.resident.map_or_else(missing, |v| {
+                                format!("{:.1} MiB", v as f64 / 1048576.)
+                            }),
+                        ),
+                        (
+                            "CPU clock",
+                            sample
+                                .clock_mhz
+                                .map_or_else(missing, |v| format!("{v} MHz")),
+                        ),
+                        (
+                            "CPU temperature",
+                            sample
+                                .temperature
+                                .map_or_else(missing, |v| format!("{v:.1} °C")),
+                        ),
+                        (
+                            "Power",
+                            sample.ac.map_or_else(missing, |ac| {
+                                let source = if ac { "Plugged in" } else { "Battery" };
+                                sample
+                                    .battery
+                                    .map_or_else(|| source.into(), |p| format!("{source} · {p}%"))
+                            }),
+                        ),
+                        ("Workers", format!("{} / {}", app.workers, app.cpu_capacity)),
+                    ] {
+                        ui.label(RichText::new(title).color(theme.quiet));
+                        ui.label(style::heading(value, 14., theme.ink));
+                        ui.end_row();
+                    }
+                });
+                ui.label(
+                    RichText::new(if active {
+                        "—  Reading unavailable"
+                    } else {
+                        "Live readings appear while mining."
+                    })
+                    .size(12.)
+                    .color(theme.quiet),
+                );
+            });
+        },
     );
-
-    ui.add_space(8.0);
-    let observed = [
-        ("Hashes evaluated", snapshot.hashes.to_string(), Icon::Cpu),
-        (
-            "Accepted blocks",
-            snapshot.accepted.to_string(),
-            Icon::Reward,
-        ),
-    ];
-    ui.columns(2, |columns| {
-        for (column, (label, value, glyph)) in columns.iter_mut().zip(observed) {
-            style::card(column, theme, 14, |ui| {
-                icon_label(ui, theme, glyph, label);
-                ui.label(style::figure(value, 25., theme.ink));
+    ui.add_space(6.);
+    style::card(ui, theme, 10, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            row(
+                ui,
+                theme,
+                "Candidate",
+                &snapshot
+                    .height
+                    .map_or_else(|| "—".into(), |h| h.to_string()),
+            );
+            row(ui, theme, "Nodes", &snapshot.peers.to_string());
+            if let Some(template) = &snapshot.template {
+                row(
+                    ui,
+                    theme,
+                    "Payments",
+                    &template.offered_transactions.to_string(),
+                );
+                row(
+                    ui,
+                    theme,
+                    "Fees",
+                    &format!("{} grains", template.offered_fees),
+                );
+                row(ui, theme, "Provider", &template.source.endpoint.to_string());
+            }
+        });
+        if let Some(reason) = snapshot.stop_reason {
+            style::signal(ui, theme, reason, theme.amber, 13.);
+        } else if !snapshot.note.is_empty() && active {
+            ui.label(RichText::new(&snapshot.note).color(theme.amber));
+        }
+        if let Some(latest) = snapshot
+            .activity
+            .iter()
+            .find(|item| matches!(item.kind, ActivityKind::Accepted { .. }))
+            && let ActivityKind::Accepted {
+                height, details, ..
+            } = latest.kind
+        {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(style::heading(
+                    format!("Block {height} accepted"),
+                    14.,
+                    theme.ink,
+                ));
+                ui.label(
+                    RichText::new(format!(
+                        "{} transactions · {}",
+                        details.transactions,
+                        timestamp(latest.at)
+                    ))
+                    .color(theme.quiet),
+                );
+                if style::action(
+                    ui,
+                    theme,
+                    "View activity",
+                    Some(Icon::Activity),
+                    false,
+                    vec2(0., 32.),
+                )
+                .clicked()
+                {
+                    app.screen = Screen::Activity;
+                }
             });
         }
     });
-    ui.add_space(7.0);
-    if let Some(latest) = snapshot
-        .activity
-        .iter()
-        .find(|item| matches!(item.kind, ActivityKind::Accepted { .. }))
-    {
-        style::card(ui, theme, 14, |ui| {
-            if let ActivityKind::Accepted { height, .. } = latest.kind {
-                ui.label(style::heading(
-                    format!("Latest accepted block · {height}"),
-                    16.,
-                    theme.ink,
-                ));
-                ui.label(RichText::new(timestamp(latest.at)).color(theme.quiet));
-            }
-            if style::action(
-                ui,
-                theme,
-                "View activity",
-                Some(Icon::Activity),
-                false,
-                vec2(0., 32.),
-            )
-            .clicked()
-            {
-                app.screen = Screen::Activity;
-            }
-        });
-    }
 }
 
 fn start_or_configure(app: &mut MinerApp, ui: &mut Ui, theme: Theme) {
@@ -264,7 +339,7 @@ fn hash_chart(ui: &mut Ui, theme: Theme, snapshot: &Snapshot) {
         return;
     }
     let (rect, _) = ui.allocate_exact_size(
-        vec2(ui.available_width().max(80.), 78.),
+        vec2(ui.available_width().max(80.), 54.),
         egui::Sense::hover(),
     );
     let graph = rect.shrink2(vec2(2., 8.));
@@ -295,7 +370,6 @@ fn hash_chart(ui: &mut Ui, theme: Theme, snapshot: &Snapshot) {
 }
 
 fn mining(app: &mut MinerApp, ui: &mut Ui, theme: Theme, snapshot: &Snapshot) {
-    inspection(ui, theme, snapshot);
     ui.label(style::heading("Mining setup", 21., theme.ink));
     let active = app.job.is_some();
     ui.add_enabled_ui(!active, |ui| {
@@ -375,6 +449,7 @@ fn mining(app: &mut MinerApp, ui: &mut Ui, theme: Theme, snapshot: &Snapshot) {
     } else {
         start_or_configure(app, ui, theme);
     }
+    inspection(ui, theme, snapshot);
 }
 
 fn inspection(ui: &mut Ui, theme: Theme, snapshot: &Snapshot) {
@@ -487,6 +562,27 @@ fn inspection(ui: &mut Ui, theme: Theme, snapshot: &Snapshot) {
 
 fn connections(app: &mut MinerApp, ui: &mut Ui, theme: Theme, snapshot: &Snapshot) {
     ui.label(style::heading("Mining nodes", 21., theme.ink));
+    style::card(ui, theme, 15, |ui| {
+        ui.label(style::heading("Network", 16., theme.ink));
+        ui.add_enabled_ui(app.job.is_none() && app.node_connect.is_none(), |ui| {
+            egui::ComboBox::from_id_salt("miner-network")
+                .selected_text(network_name(app.network))
+                .show_ui(ui, |ui| {
+                    for network in [Network::Mainnet, Network::Testnet, Network::Regtest] {
+                        if ui
+                            .selectable_label(app.network == network, network_name(network))
+                            .clicked()
+                            && app.network != network
+                        {
+                            app.error = app
+                                .select_network(network)
+                                .err()
+                                .map_or_else(String::new, |error| error.to_string());
+                        }
+                    }
+                });
+        });
+    });
     let active = app.job.is_some();
     let nodes: Vec<_> = app
         .endpoints
@@ -629,7 +725,11 @@ fn activity(ui: &mut Ui, theme: Theme, snapshot: &Snapshot) {
     for item in &snapshot.activity {
         style::card(ui, theme, 13, |ui| {
             match &item.kind {
-                ActivityKind::Accepted { height, id } => {
+                ActivityKind::Accepted {
+                    height,
+                    id,
+                    details,
+                } => {
                     style::signal(
                         ui,
                         theme,
@@ -637,6 +737,29 @@ fn activity(ui: &mut Ui, theme: Theme, snapshot: &Snapshot) {
                         theme.green,
                         14.,
                     );
+                    ui.horizontal_wrapped(|ui| {
+                        row(ui, theme, "Transactions", &details.transactions.to_string());
+                        row(
+                            ui,
+                            theme,
+                            "Payments",
+                            &details.transactions.saturating_sub(1).to_string(),
+                        );
+                        row(ui, theme, "Size", &format!("{} bytes", details.bytes));
+                    });
+                    ui.horizontal_wrapped(|ui| {
+                        row(
+                            ui,
+                            theme,
+                            "Reward incl. fees",
+                            &format!("{} grains", details.reward),
+                        );
+                        row(ui, theme, "Fees", &format!("{} grains", details.fees));
+                    });
+                    ui.horizontal_wrapped(|ui| {
+                        row(ui, theme, "Block time", &timestamp(details.timestamp));
+                        row(ui, theme, "Nonce", &details.nonce.to_string());
+                    });
                     style::copy_value(ui, theme, &hex::encode(id), "Copy block ID");
                 }
                 ActivityKind::Paused(reason) => {
@@ -666,26 +789,74 @@ fn settings(app: &mut MinerApp, ui: &mut Ui, theme: Theme) {
             }
         }
     });
-    style::card(ui, theme, 15, |ui| {
-        ui.label(style::heading("Network", 16., theme.ink));
-        ui.add_enabled_ui(app.job.is_none() && app.node_connect.is_none(), |ui| {
-            egui::ComboBox::from_id_salt("miner-network")
-                .selected_text(network_name(app.network))
-                .show_ui(ui, |ui| {
-                    for network in [Network::Mainnet, Network::Testnet, Network::Regtest] {
-                        if ui
-                            .selectable_label(app.network == network, network_name(network))
-                            .clicked()
-                            && app.network != network
-                        {
-                            app.error = app
-                                .select_network(network)
-                                .err()
-                                .map_or_else(String::new, |error| error.to_string());
+    safeguards(app, ui, theme);
+}
+
+fn safeguards(app: &mut MinerApp, ui: &mut Ui, theme: Theme) {
+    style::card(ui, theme, 14, |ui| {
+        icon_label(ui, theme, Icon::Lock, "Automatic stop");
+        ui.label(
+            RichText::new("Applies to each new session. Zero disables a limit.").color(theme.quiet),
+        );
+        ui.add_enabled_ui(app.job.is_none(), |ui| {
+            let draft = &mut app.draft_limits;
+            ui.horizontal_wrapped(|ui| {
+                let label = ui.label("Session duration");
+                ui.add(
+                    egui::DragValue::new(&mut draft.minutes)
+                        .range(0..=10080)
+                        .suffix(" min"),
+                )
+                .labelled_by(label.id);
+                let label = ui.label("Accepted blocks");
+                ui.add(egui::DragValue::new(&mut draft.blocks).range(0..=10000))
+                    .labelled_by(label.id);
+            });
+            style::toggle(ui, theme, &mut draft.ac_only, "Require external power");
+            if cfg!(target_os = "linux") || draft.temperature > 0 {
+                ui.horizontal_wrapped(|ui| {
+                    let label = ui.label("CPU temperature limit");
+                    ui.add(
+                        egui::DragValue::new(&mut draft.temperature)
+                            .range(0..=100)
+                            .suffix(" °C"),
+                    )
+                    .labelled_by(label.id);
+                });
+                ui.label(
+                    "Choose 50–100 °C or zero. Mining stops if the required sensor is unavailable.",
+                );
+            } else {
+                ui.label(
+                    RichText::new("CPU temperature limits require a supported Linux CPU sensor.")
+                        .color(theme.quiet),
+                );
+            }
+            ui.label(
+                RichText::new("External power mode stops mining if power status is unknown.")
+                    .color(theme.quiet),
+            );
+            if app.draft_limits != app.limits || app.invalid_limits {
+                style::control_row(ui, |ui| {
+                    if style::action(ui, theme, "Save safeguards", None, true, vec2(0., 34.))
+                        .clicked()
+                    {
+                        match app.set_limits(app.draft_limits) {
+                            Ok(()) => app.notice.set("Safeguards saved", theme.green),
+                            Err(error) => app.error = error.to_string(),
                         }
                     }
+                    if style::action(ui, theme, "Discard changes", None, false, vec2(0., 34.))
+                        .clicked()
+                    {
+                        app.draft_limits = app.limits;
+                    }
                 });
+            }
         });
+        if app.job.is_some() {
+            ui.label("Stop mining to edit safeguards.");
+        }
     });
 }
 

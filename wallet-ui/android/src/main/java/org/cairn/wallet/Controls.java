@@ -566,6 +566,8 @@ final class Controls {
         ui.add(panel,ui.figures(owner.hidden?"•••••":WalletPane.money(row.optString("net"))+" CRN",27,ui.p.text(),true),10);
         pane.pair(panel,"Wallet",owner.profile.optString("name"),false);
         pane.pair(panel,"Network",owner.networkTitle(),false);
+        long height=row.optLong("height");
+        pane.pair(panel,"Block height",height>0?Long.toString(height):"Unconfirmed",true);
         pane.pair(panel,"Confirmations",Long.toString(row.optLong("confirmations")),true);
         description(ui,panel,"Transaction ID");
         String id=row.optString("txid");ui.add(panel,ui.identifier(id),6);

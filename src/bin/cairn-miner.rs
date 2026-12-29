@@ -110,7 +110,7 @@ fn run(args: &[&str]) -> RunResult<()> {
         &stop,
         |event| {
             match event {
-                miner::Event::Accepted { height, id } => {
+                miner::Event::Accepted { height, id, .. } => {
                     println!("accepted height={height} block={}", hex::encode(id));
                     return !once;
                 }

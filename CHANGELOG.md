@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.9.19
+
+- Node combines setup and service permissions under Network. The header identifies the selected profile.
+- Miner shows session, process and hardware readings together. Connections now contains the network selector. Settings saves optional time, block, power and supported thermal limits.
+- Miner Activity records the accepted block's transactions, reward, fees, size, timestamp and nonce.
+- Wallet transaction details show the block height or Unconfirmed on desktop, Android and iOS.
+
 ## 0.9.18
 
 - Android updates the open synchronization dialog and offers a visible, stoppable continuous locked scan alongside scheduled background checks.

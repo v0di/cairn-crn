@@ -105,6 +105,11 @@ impl Wallet {
                 ui.separator();
                 self.data_row(ui, t, "Wallet", str_field(&self.profile, "name"), false);
                 self.data_row(ui, t, "Network", network_name(&self.network), false);
+                let height = row["height"]
+                    .as_u64()
+                    .filter(|h| *h > 0)
+                    .map_or_else(|| "Unconfirmed".into(), |h| h.to_string());
+                self.data_row(ui, t, "Block height", &height, true);
                 self.data_row(ui, t, "Confirmations", &n.to_string(), true);
                 if let Some(when) = date(row["time"].as_u64(), true) {
                     self.data_row(ui, t, "Recorded at", &format!("{when} UTC"), false);

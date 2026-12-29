@@ -13,9 +13,8 @@ use eframe::egui::{self, RichText, Ui, vec2};
 
 use super::{Inspection, NodeApp, Phase, Screen, Snapshot};
 
-const DESTINATIONS: [(Screen, &str, Icon); 5] = [
+const DESTINATIONS: [(Screen, &str, Icon); 4] = [
     (Screen::Overview, "Overview", Icon::Dashboard),
-    (Screen::Setup, "Node setup", Icon::Folder),
     (Screen::Network, "Network", Icon::Network),
     (Screen::Blockchain, "Blockchain", Icon::Activity),
     (Screen::Settings, "Settings", Icon::Settings),
@@ -41,6 +40,9 @@ pub(super) fn show(app: &mut NodeApp, ui: &mut Ui) {
                 )
                 .clicked()
                 {
+                    if screen != Screen::Network {
+                        app.close_setup();
+                    }
                     app.screen = screen;
                     app.reveal_password = false;
                     app.connection_qr = None;
@@ -53,7 +55,6 @@ pub(super) fn show(app: &mut NodeApp, ui: &mut Ui) {
             .show(ui, |ui| {
                 match app.screen {
                     Screen::Overview => overview(app, ui, theme),
-                    Screen::Setup => setup(app, ui, theme),
                     Screen::Network => {
                         let snapshot = app
                             .selected_node()
@@ -83,12 +84,22 @@ fn header(app: &NodeApp, ui: &mut Ui, theme: Theme) {
         Phase::Running => ("Running", theme.green),
         Phase::Stopping => ("Stopping", theme.amber),
     };
-    let narrow = ui.available_width() < 480.;
+    let narrow = ui.available_width() < 680.;
     let status = |ui: &mut Ui| {
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             if let Some(node) = app.selected_node() {
+                let folder = &node.config.directory;
+                let name = folder
+                    .file_name()
+                    .map_or_else(|| folder.to_string_lossy(), |name| name.to_string_lossy());
+                ui.add(
+                    egui::Label::new(style::heading(name.into_owned(), 15., theme.ink)).truncate(),
+                )
+                .on_hover_text(folder.to_string_lossy());
                 ui.label(RichText::new(network_name(node.config.network)).color(theme.quiet));
                 style::signal(ui, theme, label, hue, 13.);
+            } else {
+                ui.label(RichText::new("No node selected").color(theme.quiet));
             }
         });
     };
@@ -502,7 +513,7 @@ fn node_cards(app: &mut NodeApp, ui: &mut Ui, theme: Theme) {
     style::control_row(ui, |ui| {
         ui.label(style::heading("Local nodes", 19., theme.ink));
         if style::action(ui, theme, "Add node", Some(Icon::Plus), true, vec2(0., 32.)).clicked() {
-            app.screen = Screen::Setup;
+            app.add_node();
         }
     });
     if app.nodes.0.is_empty() {
@@ -660,6 +671,9 @@ fn setup(app: &mut NodeApp, ui: &mut Ui, theme: Theme) {
                 ("Create or start node", Icon::Plus, true),
                 ("Start existing node", Icon::Folder, false),
             ] {
+                if app.restart_target.is_some() && create {
+                    continue;
+                }
                 if style::action(ui, theme, label, Some(icon), create, vec2(0., 37.)).clicked() {
                     app.error = app
                         .start(create)
@@ -692,21 +706,28 @@ fn profile_card(app: &mut NodeApp, ui: &mut Ui, theme: Theme) {
                 "Use a new folder or an existing pruned profile. Indexes use additional disk space.",
             ).color(theme.quiet)).wrap());
         }
-        operator_shell::field(
-            ui,
-            "Profile folder",
-            &mut app.directory,
-            "Choose a new or existing profile folder",
-        );
-        if style::action(
-            ui,
-            theme,
-            "Browse folders",
-            Some(Icon::Folder),
-            false,
-            vec2(0., 33.),
-        )
-        .clicked()
+        if app.restart_target.is_some() {
+            field_label(ui, theme, "Profile folder");
+            ui.add(egui::Label::new(&app.directory).truncate())
+                .on_hover_text(&app.directory);
+        } else {
+            operator_shell::field(
+                ui,
+                "Profile folder",
+                &mut app.directory,
+                "Choose a new or existing profile folder",
+            );
+        }
+        if app.restart_target.is_none()
+            && style::action(
+                ui,
+                theme,
+                "Browse folders",
+                Some(Icon::Folder),
+                false,
+                vec2(0., 33.),
+            )
+            .clicked()
             && let Some(directory) = rfd::FileDialog::new().pick_folder()
         {
             app.directory = directory.to_string_lossy().into_owned();
@@ -759,12 +780,79 @@ fn listener_card(app: &mut NodeApp, ui: &mut Ui, theme: Theme) {
                 .desired_rows(3),
         )
         .labelled_by(label.id);
-        ui.label(RichText::new("Service permissions are in Settings.").color(theme.quiet));
+        icon_label(ui, theme, Icon::Lock, "Service permissions");
+        style::toggle(
+            ui,
+            theme,
+            &mut app.open_peers,
+            "Accept authenticated public peers",
+        );
+        style::toggle(
+            ui,
+            theme,
+            &mut app.services.wallet_sync,
+            "Serve public wallet synchronization",
+        );
+        style::toggle(ui, theme, &mut app.services.mining, "Serve public mining");
     });
 }
 
 fn network(app: &mut NodeApp, ui: &mut Ui, theme: Theme, snapshot: &Snapshot) {
+    if app.setup_open || app.selected_node().is_none() {
+        style::control_row(ui, |ui| {
+            ui.label(style::heading(
+                if app.restart_target.is_some() {
+                    "Restart selected node"
+                } else {
+                    "Add node"
+                },
+                19.,
+                theme.ink,
+            ));
+            if app.selected_node().is_some()
+                && style::action(ui, theme, "Cancel setup", None, false, vec2(0., 32.)).clicked()
+            {
+                app.close_setup();
+            }
+        });
+        if app.setup_open || app.selected_node().is_none() {
+            setup(app, ui, theme);
+            return;
+        }
+    }
     let phase = app.phase();
+    style::control_row(ui, |ui| {
+        ui.label(style::heading("Selected node", 19., theme.ink));
+        if style::action(
+            ui,
+            theme,
+            "Add node",
+            Some(Icon::Plus),
+            false,
+            vec2(0., 32.),
+        )
+        .clicked()
+        {
+            app.add_node();
+        }
+        if phase == Phase::Stopped
+            && style::action(
+                ui,
+                theme,
+                "Configure and restart",
+                Some(Icon::Folder),
+                true,
+                vec2(0., 32.),
+            )
+            .clicked()
+            && let Some(index) = app.selected
+        {
+            app.prepare_restart(index);
+        }
+    });
+    if app.setup_open {
+        return;
+    }
     let (network, public_peers, services) = app
         .selected_node()
         .map_or((app.network, app.open_peers, app.services), |node| {
@@ -841,25 +929,12 @@ fn network(app: &mut NodeApp, ui: &mut Ui, theme: Theme, snapshot: &Snapshot) {
                         "Start the node to see its endpoint."
                     };
                     ui.label(RichText::new(message).color(theme.quiet));
-                    if phase == Phase::Stopped
-                        && style::action(
-                            ui,
-                            theme,
-                            "Set up node",
-                            Some(Icon::Folder),
-                            true,
-                            vec2(0., 34.),
-                        )
-                        .clicked()
-                    {
-                        app.screen = Screen::Setup;
-                    }
                 }
             });
         },
         |_, ui| {
             style::card(ui, theme, 16, |ui| {
-                icon_label(ui, theme, Icon::Lightning, "Service access");
+                icon_label(ui, theme, Icon::Lightning, "Service permissions");
                 for (name, enabled) in [
                     ("Authenticated public peers", public_peers),
                     ("Public wallet sync", services.wallet_sync),
@@ -919,59 +994,30 @@ fn network(app: &mut NodeApp, ui: &mut Ui, theme: Theme, snapshot: &Snapshot) {
 }
 
 fn settings(app: &mut NodeApp, ui: &mut Ui, theme: Theme) {
-    style::split(
-        ui,
-        app,
-        760.,
-        0.44,
-        |app, ui| {
-            style::card(ui, theme, 16, |ui| {
-                icon_label(ui, theme, Icon::Settings, "Appearance");
-                style::control_row(ui, |ui| {
-                    for (label, preference) in [
-                        ("System", egui::ThemePreference::System),
-                        ("Light", egui::ThemePreference::Light),
-                        ("Dark", egui::ThemePreference::Dark),
-                    ] {
-                        if style::action(
-                            ui,
-                            theme,
-                            label,
-                            None,
-                            app.appearance == preference,
-                            vec2(0., 34.),
-                        )
-                        .clicked()
-                        {
-                            app.appearance = preference;
-                            ui.ctx().set_theme(preference);
-                        }
-                    }
-                });
-            });
-        },
-        |app, ui| {
-            style::card(ui, theme, 16, |ui| {
-                icon_label(ui, theme, Icon::Lock, "Service permissions for node setup");
-                let editable = !app.close_when_stopped;
-                ui.add_enabled_ui(editable, |ui| {
-                    style::toggle(
-                        ui,
-                        theme,
-                        &mut app.open_peers,
-                        "Accept authenticated public peers",
-                    );
-                    style::toggle(
-                        ui,
-                        theme,
-                        &mut app.services.wallet_sync,
-                        "Serve public wallet synchronization",
-                    );
-                    style::toggle(ui, theme, &mut app.services.mining, "Serve public mining");
-                });
-            });
-        },
-    );
+    style::card(ui, theme, 16, |ui| {
+        icon_label(ui, theme, Icon::Settings, "Appearance");
+        style::control_row(ui, |ui| {
+            for (label, preference) in [
+                ("System", egui::ThemePreference::System),
+                ("Light", egui::ThemePreference::Light),
+                ("Dark", egui::ThemePreference::Dark),
+            ] {
+                if style::action(
+                    ui,
+                    theme,
+                    label,
+                    None,
+                    app.appearance == preference,
+                    vec2(0., 34.),
+                )
+                .clicked()
+                {
+                    app.appearance = preference;
+                    ui.ctx().set_theme(preference);
+                }
+            }
+        });
+    });
 }
 
 fn wallet_permissions(app: &mut NodeApp, ui: &mut Ui, theme: Theme) {

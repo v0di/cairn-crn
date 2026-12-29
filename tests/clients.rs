@@ -1759,6 +1759,7 @@ fn public_wallet_verifies_and_reserves_payments_without_an_authorized_identity()
     // Exercise the standalone miner, including template retrieval and submission.
     // A local operator's embedded miner takes a different path.
     let mut accepted = None;
+    let mut mined_details = None;
     let mut offered = None;
     let mut failure = None;
     miner::mine(
@@ -1776,7 +1777,8 @@ fn public_wallet_verifies_and_reserves_payments_without_an_authorized_identity()
                 Event::Template(details) => {
                     offered = Some((details.offered_transactions, details.offered_fees))
                 }
-                Event::Accepted { id, .. } => {
+                Event::Accepted { id, details, .. } => {
+                    mined_details = Some(details);
                     accepted = Some(id);
                     return false;
                 }
@@ -1803,6 +1805,13 @@ fn public_wallet_verifies_and_reserves_payments_without_an_authorized_identity()
         3,
         "the standalone miner dropped the offered payment"
     );
+    let details = mined_details.unwrap();
+    assert_eq!(details.transactions, 3);
+    assert_eq!(details.reward, 5_000_001_500);
+    assert_eq!(details.fees, 1_500);
+    assert_eq!(details.nonce, block.header.nonce);
+    assert_eq!(details.timestamp, block.header.time);
+    assert_eq!(details.bytes, block.encode().len());
     assert_eq!(hex::encode(block.transactions()[1].id()), receipt["txid"]);
     assert_eq!(
         hex::encode(block.transactions()[2].id()),
