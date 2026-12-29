@@ -1018,6 +1018,24 @@ fn settings(app: &mut NodeApp, ui: &mut Ui, theme: Theme) {
             }
         });
     });
+    ui.add_space(8.);
+    style::card(ui, theme, 16, |ui| {
+        icon_label(ui, theme, Icon::Dashboard, "Cairn Node");
+        row(ui, theme, "Version", env!("CARGO_PKG_VERSION"));
+        row(ui, theme, "Saved profiles", &app.nodes.0.len().to_string());
+        if style::action(
+            ui,
+            theme,
+            "Manage node permissions",
+            Some(Icon::Network),
+            false,
+            vec2(0., 34.),
+        )
+        .clicked()
+        {
+            app.screen = Screen::Network;
+        }
+    });
 }
 
 fn wallet_permissions(app: &mut NodeApp, ui: &mut Ui, theme: Theme) {
