@@ -10,7 +10,18 @@ use crate::{
     wallet::{ENVELOPE_BYTES, Recovery},
 };
 
+pub fn check_new_password(password: &[u8]) -> io::Result<()> {
+    if !(12..=1024).contains(&password.len()) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "password-length-12-to-1024",
+        ));
+    }
+    Ok(())
+}
+
 pub fn create_identity(network: Network, path: &Path, password: &[u8]) -> io::Result<Digest> {
+    check_new_password(password)?;
     let recovery = Recovery::generate(network).map_err(io::Error::other)?;
     let envelope = recovery.seal_identity(password).map_err(io::Error::other)?;
     let id = recovery.identity_key().map_err(io::Error::other)?.id();
@@ -31,6 +42,7 @@ pub fn load(network: Network, path: &Path, password: &[u8]) -> io::Result<Recove
 }
 
 pub fn create(path: &Path, wallet: &Recovery, password: &[u8]) -> io::Result<()> {
+    check_new_password(password)?;
     let envelope = wallet.seal(password).map_err(io::Error::other)?;
     publish(path, &envelope)
 }
@@ -47,6 +59,7 @@ pub fn change_password(
     current: &[u8],
     replacement: &[u8],
 ) -> io::Result<()> {
+    check_new_password(replacement)?;
     let parent = parent_dir(path)?;
     require_directory(parent)?;
     let _lock = mutation_lock(path)?;
@@ -174,25 +187,28 @@ impl Drop for Temp {
     }
 }
 
+// Android app storage disallows hard links. Never replace a file that
+// appeared at the destination during publication or deletion rollback.
+pub(crate) fn move_without_replacing(source: &Path, destination: &Path) -> io::Result<()> {
+    #[cfg(target_os = "android")]
+    {
+        use rustix::fs::{CWD, RenameFlags, renameat_with};
+        renameat_with(CWD, source, CWD, destination, RenameFlags::NOREPLACE)?;
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        fs::hard_link(source, destination)?;
+        fs::remove_file(source)?;
+    }
+    Ok(())
+}
+
 pub(crate) fn publish(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let parent = parent_dir(path)?;
     require_directory(parent)?;
     let temp = write_temporary(parent, bytes)?;
 
-    // Android blocks hard links in app storage. A no-replace rename publishes
-    // the same fully synced file without overwriting an existing destination.
-    #[cfg(target_os = "android")]
-    let temp = {
-        use rustix::fs::{CWD, RenameFlags, renameat_with};
-
-        let mut temp = temp;
-        renameat_with(CWD, &temp.0, CWD, path, RenameFlags::NOREPLACE)?;
-        temp.0.clear();
-        temp
-    };
-    #[cfg(not(target_os = "android"))]
-    fs::hard_link(&temp.0, path)?;
-
+    move_without_replacing(&temp.0, path)?;
     drop(temp);
     sync_directory(parent)
 }

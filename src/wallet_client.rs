@@ -299,6 +299,7 @@ impl Workspace {
                     }
                     Recovery::open(self.network, &STANDARD.decode(raw)?, password)?
                 } else {
+                    wallet_file::check_new_password(password)?;
                     Recovery::generate(self.network)?
                 };
                 self.create_wallet(prefs, name, recovery, password)
@@ -623,7 +624,11 @@ impl Workspace {
         let mut issue = None;
         match fs::read_dir(&directory) {
             Ok(items) => {
-                for entry in items.take(MAX_CATALOG * 8) {
+                for (index, entry) in items.enumerate() {
+                    if index == MAX_CATALOG * 8 {
+                        issue.get_or_insert("wallet-list-limit");
+                        break;
+                    }
                     let entry = entry?;
                     if entry
                         .file_name()
@@ -641,15 +646,9 @@ impl Workspace {
                     else {
                         continue;
                     };
-                    let Ok(raw) = self.read_wallet(prefs, &id) else {
-                        continue;
-                    };
-                    let reference = reference(&raw);
-                    let data = prefs
-                        .names
-                        .get(&id)
-                        .filter(|label| label.reference == reference);
-                    wallets.push(json!({"id":id,"name":data.map_or(id.as_str(), |w| w.name.as_str()),"active":prefs.wallet.as_ref()==Some(&id),"type":"Encrypted","address":data.map(|w|w.address.as_str()).filter(|a|!a.is_empty()),"fileRef":reference}));
+                    if let Some(row) = self.wallet_row(prefs, &id) {
+                        wallets.push(row);
+                    }
                     if wallets.len() == MAX_CATALOG {
                         issue.get_or_insert("wallet-list-limit");
                         break;
@@ -657,6 +656,14 @@ impl Workspace {
                 }
             }
             Err(_) => issue = Some("wallet-directory-unavailable"),
+        }
+        if issue.is_some()
+            && let Some(id) = &prefs.wallet
+            && !wallets.iter().any(|row| row["active"] == true)
+            && let Some(row) = self.wallet_row(prefs, id)
+        {
+            wallets.truncate(MAX_CATALOG - 1);
+            wallets.push(row);
         }
         wallets.sort_by(|left, right| {
             right["active"]
@@ -682,6 +689,18 @@ impl Workspace {
         Ok(
             json!({"network":self.network.name(),"hasWallet":current.is_some(),"locked":self.selected.is_none(),"name":current.map(|row| &row["name"]),"walletId":current.map(|row| &row["id"]),"wallets":wallets,"address":address,"endpoint":endpoint,"mode":self.mode(prefs),"nodes":nodes,"savedCatalog":nodes,"walletDirectory":directory,"walletDirectoryIssue":issue,"lastContact":self.last_contact,"pendingPayments":pending,"uncertain":null,"connectionIdentity":self.identity_public(),"localConnection":self.local_peer.is_some(),"recipients":recipients,"syncAllWallets":prefs.sync_all()}),
         )
+    }
+
+    fn wallet_row(&self, prefs: &Preferences, id: &str) -> Option<Value> {
+        let raw = self.read_wallet(prefs, id).ok()?;
+        let reference = reference(&raw);
+        let data = prefs
+            .names
+            .get(id)
+            .filter(|label| label.reference == reference);
+        Some(json!({"id":id,"name":data.map_or(id, |w| w.name.as_str()),
+            "active":prefs.wallet.as_deref()==Some(id),"type":"Encrypted",
+            "address":data.map(|w|w.address.as_str()).filter(|a|!a.is_empty()),"fileRef":reference}))
     }
 
     fn create_wallet(
@@ -719,7 +738,8 @@ impl Workspace {
                 },
             );
             Ok(())
-        })?;
+        })
+        .map_err(|_| "wallet-saved-registration-failed")?;
         self.change_wallet(&prefs);
         self.profile(&self.preferences()?)
     }
@@ -819,10 +839,9 @@ impl Workspace {
             Ok(())
         });
         if let Err(error) = result {
-            if fs::hard_link(&staged, &path).is_err() {
+            if wallet_file::move_without_replacing(&staged, &path).is_err() {
                 return Err("wallet-delete-recovery-required".into());
             }
-            fs::remove_file(&staged)?;
             fs::remove_dir(&quarantine)?;
             wallet_file::sync_directory(&parent)?;
             return Err(error);
@@ -1317,13 +1336,18 @@ impl Workspace {
                         if row.height > 0 {
                             confirmed.push(payment);
                         }
-                    } else if matches!(
-                        client.transaction_status(id)?,
-                        TransactionStatus::Confirmed(_)
-                    ) {
-                        confirmed.push(payment);
                     } else {
-                        missing.push(payment);
+                        match client.transaction_status(id)? {
+                            TransactionStatus::Confirmed(_) => confirmed.push(payment),
+                            TransactionStatus::Unknown => missing.push(payment),
+                            TransactionStatus::Pending => {
+                                // A payment outside the node's recent page is still
+                                // pending. Its reserved inputs are absent from coins().
+                                let mut row = pending_outside_page(client, payment, owner);
+                                row["status"] = json!("pending");
+                                local.push(row);
+                            }
+                        }
                     }
                 }
                 if !pending.is_empty() {
@@ -1450,9 +1474,13 @@ impl Workspace {
             .ok_or("wallet-locked")?
             .wallet
             .owner();
-        let valid = crypto::decode_address(self.network, text(request, "address")?)
+        // The destination cannot change the size of a maximum payment.
+        let address = text(request, "address")?;
+        let valid = requested_amount(text(request, "amount")?)
             .ok()
-            .and_then(|_| requested_amount(text(request, "amount").ok()?).ok());
+            .filter(|amount| {
+                amount.is_none() || crypto::decode_address(self.network, address).is_ok()
+            });
         let coins = if valid.is_some() && self.mode(prefs).enabled() {
             let state = self
                 .public_wallet
@@ -1480,15 +1508,16 @@ impl Workspace {
             let Ok(price) = price_for(request, name) else {
                 continue;
             };
-            let amount = match valid {
-                None => payment::quoted_fee(price, 1, 2).ok(),
-                Some(amount) => payment::quote(&coins, amount, price)
-                    .ok()
-                    .map(|(_, _, fee, _)| fee),
+            let (amount, fee) = match valid {
+                None => (None, payment::quoted_fee(price, 1, 2).ok()),
+                Some(amount) => match payment::quote(&coins, amount, price) {
+                    Ok((_, value, fee, _)) => (Some(value), Some(fee)),
+                    Err(_) => (None, None),
+                },
             };
             options.insert(
                 name,
-                json!({"fee":amount.map(|fee|fee.to_string()),"example":valid.is_none()}),
+                json!({"amount":amount.map(|value|value.to_string()),"fee":fee.map(|fee|fee.to_string()),"example":valid.is_none()}),
             );
         }
         Ok(json!({"options":options}))
@@ -1498,6 +1527,7 @@ impl Workspace {
         let mut reserved = outbox::reserved(&self.pending()?);
         let address = text(request, "address")?;
         let amount = requested_amount(text(request, "amount")?)?;
+        let maximum = amount.is_none();
         let price = if let Some(fee) = request.get("fee").and_then(Value::as_str) {
             Price::Fee(fee.parse()?)
         } else {
@@ -1549,7 +1579,7 @@ impl Workspace {
         let approval = random_id()?;
         self.review = Some((approval.clone(), Instant::now()));
         Ok(
-            json!({"approval":approval,"address":address,"amount":amount.to_string(),"fee":fee.to_string(),"total":total.to_string(),"inputs":input_count}),
+            json!({"approval":approval,"address":address,"amount":amount.to_string(),"maximum":maximum,"fee":fee.to_string(),"total":total.to_string(),"inputs":input_count}),
         )
     }
 
@@ -1761,6 +1791,33 @@ fn traffic_reading(reading: Reading) -> Value {
 
 // A signed payment may never have reached this node. Display its local
 // debit only when all its inputs are still available in the same snapshot.
+fn pending_outside_page(client: &mut Client, payment: &outbox::Payment, owner: Digest) -> Value {
+    let inputs = &payment.tx.body().inputs;
+    let mut available = BTreeMap::new();
+    for chunk in inputs.chunks(node::HISTORY_PAGE) {
+        let ids: Vec<_> = chunk.iter().map(|input| input.txid).collect();
+        let Ok(bodies) = client.previous_bodies(&ids) else {
+            break;
+        };
+        for (point, body) in chunk.iter().zip(bodies) {
+            if let Some(output) = body.outputs.get(point.index as usize)
+                && output.owner == owner
+            {
+                available.insert(*point, output.amount);
+            }
+        }
+    }
+    // A pruned node may no longer have the source blocks. Keep the ID and
+    // status visible without inventing a debit or treating it as zero.
+    unreported_payment(payment, owner, &available)
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| {
+            json!({"txid":hex::encode(payment.tx.id()),"net":null,"sent":true,"time":payment.time,
+        "height":0,"confirmations":0,"coinbase":false,"local":true})
+        })
+}
+
 fn unreported_payment(
     payment: &outbox::Payment,
     owner: Digest,
@@ -1801,7 +1858,7 @@ fn history(page: &HistoryPage, network: Network) -> Value {
         let status=if confirmations==0{"pending"}else if row.coinbase&&confirmations<network.maturity(){"immature"}else{"confirmed"};
         json!({"txid":hex::encode(row.id),"net":row.net.to_string(),"time":row.timestamp,"height":row.height,"confirmations":confirmations,"coinbase":row.coinbase,"status":status})
     }).collect();
-    json!({"entries":rows,"tip":hex::encode(page.status.tip),"cursor":page.next.map(|(height,id)|format!("{height}:{}",hex::encode(id))),"pendingKnown":true})
+    json!({"entries":rows,"tip":hex::encode(page.status.tip),"cursor":page.next.map(|(height,id)|format!("{height}:{}",hex::encode(id))),"pendingKnown":true,"pendingSupported":true})
 }
 
 fn wallet_view_data(
@@ -1826,7 +1883,7 @@ fn price_for(request: &Value, name: &str) -> RunResult<Price> {
 }
 
 fn requested_amount(text: &str) -> RunResult<Option<u64>> {
-    if text == "max" {
+    if matches!(text, "maximum" | "max") {
         Ok(None)
     } else {
         Ok(Some(amount(text)?))

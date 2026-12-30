@@ -599,8 +599,14 @@ impl Node {
         })
     }
 
-    pub(crate) fn mining_template(&self, owner: &Digest, extra: u64) -> Result<Block> {
-        self.lock()?.template(owner, extra)
+    pub(crate) fn mining_template(&self, owner: &Digest, extra: u64) -> Result<(Block, u64)> {
+        let state = self.lock()?;
+        Ok((state.template(owner, extra)?, state.pool.revision))
+    }
+
+    pub(crate) fn mining_job_current(&self, parent: Digest, revision: u64) -> Result<bool> {
+        let state = self.lock()?;
+        Ok(state.store.tip_id() == parent && state.pool.revision == revision)
     }
 
     pub(crate) fn submit_mined(&self, block: Block) -> Result<Option<bool>> {
@@ -1986,14 +1992,9 @@ impl State {
                         timestamp: entry.timestamp,
                         coinbase: false,
                     });
-                    if pending.len() == ACTIVITY_PAGE {
-                        break;
-                    }
                 }
             }
-            pending.sort_unstable_by(|a, b| {
-                b.timestamp.cmp(&a.timestamp).then_with(|| a.id.cmp(&b.id))
-            });
+            newest_pending(&mut pending);
         }
         write_status(out, status);
         out.push(u8::from(next.is_some()));
@@ -2041,6 +2042,16 @@ impl State {
         }
         Ok(())
     }
+}
+
+fn newest_pending(rows: &mut Vec<Activity>) {
+    let order =
+        |a: &Activity, b: &Activity| b.timestamp.cmp(&a.timestamp).then_with(|| a.id.cmp(&b.id));
+    if rows.len() > ACTIVITY_PAGE {
+        rows.select_nth_unstable_by(ACTIVITY_PAGE, order);
+        rows.truncate(ACTIVITY_PAGE);
+    }
+    rows.sort_unstable_by(order);
 }
 
 fn now() -> Result<u64> {
@@ -2737,6 +2748,24 @@ pub fn parse_invitation(text: &str) -> Result<Peer> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pending_page_keeps_newest_even_when_ids_sort_first() {
+        let mut rows: Vec<_> = (0..=ACTIVITY_PAGE)
+            .rev()
+            .map(|index| Activity {
+                id: [index as u8; 64],
+                net: -1,
+                height: 0,
+                coinbase: false,
+                timestamp: if index == 0 { 100 } else { 1 },
+            })
+            .collect();
+        newest_pending(&mut rows);
+        assert_eq!(rows.len(), ACTIVITY_PAGE);
+        assert_eq!(rows[0].id, [0; 64]);
+        assert_eq!(rows.last().unwrap().id, [(ACTIVITY_PAGE - 1) as u8; 64]);
+    }
 
     #[test]
     fn wallet_pacing_counts_each_filter_and_caps_idle_credit() {

@@ -790,9 +790,9 @@ final class WalletPane {
         ui.add(content,details,Ink.SECTION_GAP);
 
         var totals=ui.card(16);
-        pair(totals,"You send",display(a.amount)+" CRN",true);
-        pair(totals,"Network fee",display(a.fee)+" CRN",true);
         var feeReview=input.feeReview();
+        pair(totals,feeReview!=null&&feeReview.optBoolean("maximum")?"Maximum":"You send",display(a.amount)+" CRN",true);
+        pair(totals,"Network fee",display(a.fee)+" CRN",true);
         if(feeReview!=null){
             var selection=feeReview.optJSONObject("feeSelection");
             if(selection!=null){
@@ -904,7 +904,7 @@ final class WalletPane {
         for(int i=0;i<rows.length();i++){
             var item=rows.optJSONObject(i);if(item==null)continue;
             String net=item.optString("net");
-            boolean received=!net.startsWith("-");
+            boolean received=!item.optBoolean("sent")&&!net.startsWith("-");
             boolean coinbase=item.optBoolean("coinbase");
             String title=coinbase?"Mining reward":received?"Received CRN":"Sent CRN";
             String date=activityDate(item);

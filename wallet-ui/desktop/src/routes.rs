@@ -1333,11 +1333,14 @@ impl Wallet {
 
     fn request_fee_preview(&mut self, ctx: &egui::Context) {
         if !self.profile["endpoint"].is_string() {
+            self.forms.fee_preview = Value::Null;
+            self.forms.fee_draft = Value::Null;
             return;
         }
         let draft = json!({
             "op":"fee-preview", "address":self.forms.recipient.trim(),
             "amount":self.forms.amount.trim(), "feeRate":self.forms.fee_rate.trim(),
+            "endpoint":self.profile["endpoint"], "spendable":self.balance["spendable"],
         });
         let now = Instant::now();
         if self.forms.fee_draft != draft {
@@ -1494,19 +1497,38 @@ impl Wallet {
                     self.forms.recipient_name = None;
                 }
                 self.recipients(ui, t);
-                Self::edit(
-                    ui,
-                    t,
-                    "Amount in CRN",
-                    "0.00",
-                    &mut self.forms.amount,
-                    false,
-                );
-                if action(ui, t, "Use maximum", None, false, vec2(0., 32.)).clicked() {
-                    self.forms.amount = "max".into();
+                const PRIORITIES: [&str; 4] = ["standard", "economy", "priority", "custom"];
+                if self.forms.amount == "maximum" {
+                    self.request_fee_preview(ui.ctx());
+                    let option =
+                        &self.forms.fee_preview["options"][PRIORITIES[self.forms.fee_priority]];
+                    let value = if !self.profile["endpoint"].is_string() {
+                        "Connect a node".to_owned()
+                    } else if option["amount"].is_string() {
+                        format!("{} CRN", self.money(option, "amount"))
+                    } else if self.forms.fee_preview.is_object() {
+                        "Unavailable".to_owned()
+                    } else {
+                        "Calculating…".to_owned()
+                    };
+                    self.data_row(ui, t, "Maximum", &value, true);
+                    if action(ui, t, "Enter an amount", None, false, vec2(0., 32.)).clicked() {
+                        self.forms.amount.clear();
+                    }
+                } else {
+                    Self::edit(
+                        ui,
+                        t,
+                        "Amount in CRN",
+                        "0.00",
+                        &mut self.forms.amount,
+                        false,
+                    );
+                    if action(ui, t, "Use maximum", None, false, vec2(0., 32.)).clicked() {
+                        self.forms.amount = "maximum".into();
+                    }
                 }
                 ui.label(heading("Network fee", 13., t.ink));
-                const PRIORITIES: [&str; 4] = ["standard", "economy", "priority", "custom"];
                 ui.horizontal_wrapped(|ui| {
                     for (index, label) in [
                         (1, "Economy"),
@@ -1996,6 +2018,33 @@ impl Wallet {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn maximum_quote_is_invalidated_on_balance_change_and_ignores_old_replies() {
+        let ctx = egui::Context::default();
+        let mut app = Wallet::new(&ctx, PathBuf::new());
+        app.profile["endpoint"] = json!("127.0.0.1:4000");
+        app.forms.amount = "maximum".into();
+        app.balance["spendable"] = json!("200000000");
+        app.request_fee_preview(&ctx);
+        app.forms.fee_in_flight = Some(app.forms.fee_draft.clone());
+        let quote = json!({"options":{"standard":{"amount":"199999999","fee":"1"}}});
+        app.apply_fee_preview(Ok(quote.clone()));
+        assert_eq!(
+            app.money(&app.forms.fee_preview["options"]["standard"], "amount"),
+            "1.99999999"
+        );
+        app.hidden = true;
+        assert_eq!(
+            app.money(&app.forms.fee_preview["options"]["standard"], "amount"),
+            "•••••"
+        );
+        app.forms.fee_in_flight = Some(app.forms.fee_draft.clone());
+        app.balance["spendable"] = json!("100000000");
+        app.request_fee_preview(&ctx);
+        app.apply_fee_preview(Ok(quote));
+        assert!(app.forms.fee_preview.is_null());
+    }
 
     #[test]
     fn saved_node_symbols_show_kind_and_confirmed_status() {

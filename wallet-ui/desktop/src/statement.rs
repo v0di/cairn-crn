@@ -215,7 +215,11 @@ impl Wallet {
                     wallet.data_row(
                         ui,
                         theme,
-                        "You send",
+                        if wallet.reviewed["maximum"] == true {
+                            "Maximum"
+                        } else {
+                            "You send"
+                        },
                         &format!("{} CRN", wallet.money(&wallet.reviewed, "amount")),
                         true,
                     );

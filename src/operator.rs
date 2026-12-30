@@ -284,10 +284,10 @@ impl RunningNode {
                 while !cancel.load(Ordering::Relaxed) {
                     let mut entropy = [0; 8];
                     getrandom::getrandom(&mut entropy).map_err(|_| "os-entropy")?;
-                    let mut candidate =
+                    let (mut candidate, revision) =
                         node.mining_template(&owner, u64::from_be_bytes(entropy))?;
                     while !cancel.load(Ordering::Relaxed)
-                        && node.status()?.tip == candidate.header.parent
+                        && node.mining_job_current(candidate.header.parent, revision)?
                     {
                         let last = candidate
                             .header

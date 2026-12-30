@@ -91,7 +91,7 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
     private JSONObject feePreview=new JSONObject();
     private String feePreviewKey="";
     private boolean feePreviewBusy;
-    private android.widget.TextView feeCaption;
+    private android.widget.TextView feeCaption,maximumCaption;
     private static final List<String> FEE_OPTIONS=List.of("economy","standard","priority","custom");
     private final ArrayList<LinearLayout> feeButtons=new ArrayList<>();
     private WalletDialog feePicker;
@@ -461,6 +461,7 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
     private void applyWalletView(JSONObject data){
         applyActivityRefresh(data);
         view=data;refreshed=true;showingSnapshot=false;refreshedAt=System.currentTimeMillis();
+        if(screen==SEND)editFeeDraft();
     }
 
     @Override public boolean pendingSupported(){
@@ -554,7 +555,7 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
         view=new JSONObject();review=new JSONObject();outcome=new JSONObject();selected=new JSONObject();
         clearNodeForm();scanned="";recipient="";amount="";query="";
         feePriority="standard";feeRate="";sendMaximum=false;
-        feePreview=new JSONObject();feePreviewKey="";feeCaption=null;
+        feePreview=new JSONObject();feePreviewKey="";feeCaption=null;maximumCaption=null;
         cycle.removeCallbacks(feePreviewJob);
         imagePick=null;recipientAfterUnlock="";localNetworkRetry=null;localNetworkResume=null;
         activityScroll=new WalletPane.ActivityPosition(0,0);
@@ -1271,7 +1272,14 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
     }
 
     private JSONObject feeDraft(){
-        return command("fee-preview","address",recipient.trim(),"amount",sendMaximum?"max":amount.trim(),"feeRate",feeRate.trim());
+        return command("fee-preview","address",recipient.trim(),"amount",sendMaximum?"maximum":amount.trim(),
+            "feeRate",feeRate.trim(),"endpoint",profile.optString("endpoint"),
+            "spendable",number(view.optJSONObject("balance"),"spendable"));
+    }
+
+    void bindMaximum(android.widget.TextView label){
+        maximumCaption=label;
+        showFeeCaption();
     }
 
     void bindFeeCaption(android.widget.TextView label){
@@ -1290,8 +1298,8 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
     }
 
     private void fetchFees(){
-        if(screen!=SEND||busy||!foreground||isLocked()||profile.isNull("endpoint"))return;
-        if(feePreviewBusy){cycle.postDelayed(feePreviewJob,320);return;}
+        if(screen!=SEND||!foreground||isLocked()||profile.isNull("endpoint"))return;
+        if(busy||feePreviewBusy){cycle.postDelayed(feePreviewJob,320);return;}
         JSONObject draft=feeDraft();
         String key=draft.toString();
         long scope=version;
@@ -1322,8 +1330,16 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
     }
 
     private void showFeeCaption(){
-        if(feeCaption==null)return;
         JSONObject option=feeOption(feePriority);
+        if(maximumCaption!=null){
+            String value;
+            if(profile.isNull("endpoint"))value="Connect a node";
+            else if(!feeDraft().toString().equals(feePreviewKey))value="Calculating…";
+            else if(option==null||option.isNull("amount"))value="Unavailable";
+            else value=hidden?"•••••":WalletPane.money(option.optString("amount"))+" CRN";
+            maximumCaption.setText("Maximum · "+value);
+        }
+        if(feeCaption==null)return;
         String label;
         if(option!=null&&!option.isNull("fee")){
             label=(option.optBoolean("example")?"Example fee (one input, two outputs) · ":"Estimated network fee · ")+feeAmount(option);
@@ -1378,7 +1394,7 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
             JSONObject funding=next.optJSONObject("funding");
             if(funding!=null){problem=funding.isNull("singlePayment")?"The available outputs cannot cover the amount and fee.":"One transaction cannot use that many outputs. Try a smaller amount.";}
             else{review=next;screen=REVIEW;}
-        },"prepare","address",recipient.trim(),"amount",sendMaximum?"max":amount.trim(),
+        },"prepare","address",recipient.trim(),"amount",sendMaximum?"maximum":amount.trim(),
             "feePriority",feePriority,"feeRate",feeRate.trim());
     }
     void submitPayment(EditText password){
@@ -1656,7 +1672,9 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
             case "wallet-save-failed"->"Cairn couldn’t save the wallet. Try the default wallet folder in Settings.";
             case "wallet-password-length","wallet-password-size"->"Enter a wallet password of up to 1,024 bytes.";
             case "wallet-already-listed"->"A wallet with this address is already in your wallet directory.";
-            case "wallet-directory-limit"->"The wallet directory is too large. Choose a folder with fewer files.";
+            case "wallet-saved-registration-failed"->"The encrypted wallet was saved. Reopen Choose wallet to find it before trying again.";
+            case "wallet-directory-unavailable"->"Check access to your wallet directory in Settings.";
+            case "wallet-list-limit","wallet-directory-limit"->"The wallet directory is too large. Choose a folder with fewer files.";
             case "wallet-file-changed"->"The wallet file changed. Reopen Choose wallet and confirm the current entry.";
             case "wallet-delete-duplicate"->"More than one copy of this wallet is in the folder. Move backups to another folder before deleting.";
             case "wallet-delete-filesystem"->"Cairn couldn’t delete the wallet file. Check folder permissions and close apps using it.";
@@ -1830,7 +1848,7 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
             balanceFreshness(),balanceCached(),
             entries,review.optString("amount"),review.optString("fee"),review.optString("total"),review.optString("address"),problem);
         if(ink==null||ink.dark!=dark)ink=new Ink(this,dark);
-        feeCaption=null;
+        feeCaption=null;maximumCaption=null;
         var page=screen==LOCKED?unlockBackground:screen;
         var historyPosition=pane!=null&&page==ACTIVITY&&renderedPage==ACTIVITY?pane.activityPosition():null;
         int scrollPosition=pane!=null&&page==renderedPage&&network.equals(renderedNetwork)

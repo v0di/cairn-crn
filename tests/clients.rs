@@ -1,3 +1,4 @@
+use base64::{Engine, engine::general_purpose::STANDARD};
 use cairn::{
     Network, crypto,
     header_chain::HeaderChain,
@@ -1006,6 +1007,59 @@ fn address_only_wallet_trust_is_explicit_persistent_and_bound_to_the_review() {
 }
 
 #[test]
+fn password_policy_applies_to_new_secrets_but_preserves_legacy_recovery() {
+    let profile = Profile::new();
+    let mut wallet = Workspace::open(&profile.0, "regtest").unwrap();
+    let create = json!({"op":"create-wallet","name":"New"});
+    for length in [0, 1, 8, 11, 1025] {
+        let password = vec![b'x'; length];
+        assert!(wallet.execute(create.clone(), &password).is_err());
+        assert!(
+            wallet
+                .execute(json!({"op":"connection-identity"}), &password)
+                .is_err()
+        );
+    }
+    assert_eq!(
+        wallet.execute(json!({"op":"workspace"}), &[]).unwrap()["wallets"],
+        json!([])
+    );
+    assert!(cairn::wallet_file::check_new_password(&[b'x'; 1024]).is_ok());
+    let created = wallet.execute(create, "éééééé".as_bytes()).unwrap();
+    assert_eq!(created["hasWallet"], true);
+    let legacy = Recovery::generate(Network::Regtest)
+        .unwrap()
+        .seal(b"old")
+        .unwrap();
+    wallet
+        .execute(
+            json!({"op":"restore-wallet","name":"Older","envelope":STANDARD.encode(legacy)}),
+            b"old",
+        )
+        .unwrap();
+    assert!(wallet.execute(json!({"op":"unlock"}), b"old").is_ok());
+}
+
+#[test]
+fn directory_limit_is_visible_and_does_not_hide_the_selected_wallet() {
+    let profile = Profile::new();
+    let mut wallet = Workspace::open(&profile.0, "regtest").unwrap();
+    let created = wallet
+        .execute(
+            json!({"op":"create-wallet","name":"Selected"}),
+            b"isolated fixture",
+        )
+        .unwrap();
+    let folder = PathBuf::from(created["walletDirectory"].as_str().unwrap());
+    for index in 0..1024 {
+        std::fs::write(folder.join(format!("{index}.txt")), b"").unwrap();
+    }
+    let view = wallet.execute(json!({"op":"workspace"}), &[]).unwrap();
+    assert_eq!(view["walletDirectoryIssue"], "wallet-list-limit");
+    assert_eq!(view["walletId"], created["walletId"]);
+}
+
+#[test]
 fn recipients_are_network_scoped_and_survive_restart_without_changing_the_address() {
     let profile = Profile::new();
     let password = b"recipient fixture password";
@@ -1745,6 +1799,22 @@ fn public_wallet_verifies_and_reserves_payments_without_an_authorized_identity()
         .unwrap();
     assert_eq!(second_receipt["state"], "mempool");
     assert_ne!(receipt["txid"], second_receipt["txid"]);
+    let preview = wallet
+        .execute(
+            json!({"op":"fee-preview","address":"","amount":"maximum","feeRate":"10"}),
+            &[],
+        )
+        .unwrap();
+    for priority in ["economy", "standard", "priority", "custom"] {
+        let quote = &preview["options"][priority];
+        let review = wallet.execute(json!({"op":"prepare","address":destination,"amount":"maximum","feePriority":priority,"feeRate":"10"}), &[]).unwrap();
+        assert_eq!(review["maximum"], true);
+        assert_eq!(quote["example"], false);
+        assert_eq!(quote["amount"], review["amount"]);
+        assert_eq!(quote["fee"], review["fee"]);
+        let grains = |field: &str| review[field].as_str().unwrap().parse::<u64>().unwrap();
+        assert_eq!(grains("amount") + grains("fee"), spendable - 10_000_000_000);
+    }
     assert!(
         wallet
             .execute(

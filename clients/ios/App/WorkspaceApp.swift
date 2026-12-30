@@ -11,6 +11,8 @@ private enum WorkspaceError: LocalizedError {
         guard case let .code(key) = self else { return nil }
         switch key {
         case "wallet-authentication-failed": return "That password did not unlock this wallet."
+        case "password-length-12-to-1024": return "Use a password between 12 and 1,024 bytes."
+        case "wallet-saved-registration-failed": return "The encrypted wallet was saved. Reopen Wallets to find it before trying again."
         case "wallet-format-network-kdf", "phone-network", "address-network", "node-network":
             return "Select the network that matches the wallet, node, or address."
         case "wallet-file-missing": return "The selected wallet file could not be found."
@@ -802,7 +804,7 @@ private struct WorkspaceScreen: View {
             Text(network.capitalized).font(.subheadline).foregroundStyle(colors.quiet)
             field("Wallet name", text: $name)
             CredentialField(password: $password, colors: colors) { finishSetup(restore) }
-            Text(restore ? "Use the password for the original encrypted wallet." : "Use a password with at least eight bytes.")
+            Text(restore ? "Use the password for the original encrypted wallet." : "Use a password between 12 and 1,024 bytes.")
                 .font(.footnote).foregroundStyle(colors.quiet)
             action(restore ? "Verify backup" : "Create encrypted wallet", primary: true) { finishSetup(restore) }
             if model.loading { ProgressView(restore ? "Verifying backup" : "Creating wallet") }
@@ -1211,7 +1213,7 @@ private struct WorkspaceScreen: View {
                 action("New payment") { clearDraft() }
             } else if let review {
                 Text("Review and authorize").font(.title2.bold())
-                HStack { Text("Amount"); Spacer(); number(review, "amount") }
+                HStack { Text(review["maximum"] as? Bool == true ? "Maximum" : "Amount"); Spacer(); number(review, "amount") }
                 HStack { Text("Network fee"); Spacer(); number(review, "fee") }
                 if let selection = review["feeSelection"] as? [String: Any] {
                     if let priority = selection["priority"] as? String {
@@ -1278,14 +1280,27 @@ private struct WorkspaceScreen: View {
                     }
                 }
                 action("Scan address") { scan(.payment) }
-                field("Amount in CRN", text: $amount, decimal: true)
-                action("Use maximum") { amount = "max" }
+                if amount == "maximum" {
+                    HStack {
+                        Text("Maximum")
+                        Spacer()
+                        if model.endpoint == nil { Text("Connect a node") }
+                        else if let option = feeOptions?[feePriority] as? [String: Any], option["amount"] is String {
+                            number(option, "amount")
+                        } else { Text(feeOptions == nil ? "Calculating…" : "Unavailable") }
+                    }
+                    action("Enter an amount") { amount = ""; feeOptions = nil }
+                } else {
+                    field("Amount in CRN", text: $amount, decimal: true)
+                    action("Use maximum") { amount = "maximum"; feeOptions = nil }
+                }
                 Picker("Network fee", selection: $feePriority) {
                     ForEach(["economy", "standard", "priority", "custom"], id: \.self) { priority in
                         Text(feeOptionTitle(priority)).tag(priority)
                     }
                 }
-                .task(id: [model.address, model.endpoint ?? "", recipient, amount, feeRate]) {
+                .task(id: [model.address, model.endpoint ?? "", recipient, amount, feeRate,
+                           (model.snapshot["balance"] as? [String: Any])?["spendable"] as? String ?? ""]) {
                     feeOptions = nil
                     try? await Task.sleep(for: .milliseconds(320))
                     guard !Task.isCancelled else { return }
@@ -1425,7 +1440,7 @@ private struct WorkspaceScreen: View {
             }
             let rows = model.history["entries"] as? [[String: Any]] ?? []
             let selected = recent ? Array(rows.prefix(4)) : rows.filter { row in
-                let sent = (row["net"] as? String ?? "").hasPrefix("-")
+                let sent = isSent(row)
                 return (filter == "All" || (filter == "Sent") == sent)
                     && (search.isEmpty || (row["txid"] as? String ?? "").contains(search.lowercased()))
             }
@@ -1437,7 +1452,7 @@ private struct WorkspaceScreen: View {
                     card {
                         HStack(alignment: .firstTextBaseline) {
                             let reward = row["coinbase"] as? Bool == true
-                            let sent = (row["net"] as? String ?? "").hasPrefix("-")
+                            let sent = isSent(row)
                             Image(systemName: reward ? "cube.fill" : sent ? "arrow.up.right" : "arrow.down.left")
                                 .foregroundStyle(reward ? colors.warning : sent ? colors.problem : colors.accent)
                                 .accessibilityHidden(true)
@@ -1475,7 +1490,7 @@ private struct WorkspaceScreen: View {
                     if let sender, sender.count > 100 {
                         identifier("Sender",sender)
                         action("Copy sender") { UIPasteboard.general.string = sender; inform("Sender copied") }
-                        if (detail["net"] as? String)?.hasPrefix("-") == false {
+                        if !isSent(detail) {
                             action("Pay this address") {
                                 clearDraft()
                                 recipient = sender
@@ -1589,8 +1604,12 @@ private struct WorkspaceScreen: View {
         }
     }
 
+    private func isSent(_ row: [String:Any]) -> Bool {
+        row["sent"] as? Bool == true || (row["net"] as? String ?? "").hasPrefix("-")
+    }
+
     private func direction(_ row: [String:Any]) -> String {
-        (row["coinbase"] as? Bool == true) ? "Mining reward" : (row["net"] as? String ?? "").hasPrefix("-") ? "Sent" : "Received"
+        (row["coinbase"] as? Bool == true) ? "Mining reward" : isSent(row) ? "Sent" : "Received"
     }
 
     private func txStatus(_ row: [String:Any]) -> String {

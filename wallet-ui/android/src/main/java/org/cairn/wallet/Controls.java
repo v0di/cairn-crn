@@ -359,7 +359,11 @@ final class Controls {
         ui.adjacent(tools,ui.button("Recipients",null,false,owner::recipients),true);
         ui.add(details,tools,6);
         if(!owner.sendMaximum)field(ui,details,"Amount in CRN",owner.amount,InputType.TYPE_CLASS_NUMBER|InputType.TYPE_NUMBER_FLAG_DECIMAL,value->{owner.amount=value;owner.editFeeDraft();});
-        else description(ui,details,"The review will show the maximum send amount after fees.");
+        else {
+            var maximum=ui.figures("",15,ui.p.text(),true);
+            ui.add(details,maximum,6);
+            owner.bindMaximum(maximum);
+        }
         button(ui,details,owner.sendMaximum?"Enter an amount":"Use maximum",null,false,()->{
             owner.sendMaximum=!owner.sendMaximum;owner.render();
         });
@@ -592,7 +596,7 @@ final class Controls {
             if(sender.length()>100){
                 ui.add(panel,ui.identifier(sender),4);
                 button(ui,panel,"Copy sender",COPY,false,()->owner.copy(sender,"Sender copied"));
-                if(!row.optString("net").startsWith("-"))
+                if(!row.optBoolean("sent")&&!row.optString("net").startsWith("-"))
                     button(ui,panel,"Pay this address",SEND,false,()->{
                         owner.recipient=sender;
                         owner.amount="";

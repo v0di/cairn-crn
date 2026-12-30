@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.9.21
+
+- **Use maximum** shows the exact sendable CRN after the selected fee. Review shows the final amount and fee before authorization.
+- New wallet and connection passwords require 12–1,024 bytes. Existing encrypted wallets and backups retain their original passwords.
+- Pending activity prioritizes recent payments. The wallet retains local pending transfers outside the node's first page, even if an old input amount is unavailable.
+- Wallet discovery reports directory limits and keeps the active wallet visible. Failed registrations explain when the encrypted file was saved. Android deletion rollback uses a non-overwriting rename.
+- CPU mining refreshes jobs for improved payment offers, including when the current job already contains transactions.
+
 ## 0.9.20
 
 - Wallet shows the sender in payment details, distinguishes multiple signers, and uses local transaction times. Save, rename and select recipient addresses per network from Send.

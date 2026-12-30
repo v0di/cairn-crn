@@ -241,6 +241,7 @@ fn run(args: &[String]) -> Result<()> {
 
 fn new_password() -> Result<Zeroizing<String>> {
     let password = password()?;
+    wallet_file::check_new_password(password.as_bytes())?;
     let confirm = Zeroizing::new(rpassword::prompt_password("Confirm password: ")?);
     if *password != *confirm {
         return Err("password confirmation differs".into());

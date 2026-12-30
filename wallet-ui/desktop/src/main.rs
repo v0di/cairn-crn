@@ -1412,7 +1412,7 @@ impl Wallet {
             .flatten()
             .enumerate()
             .filter_map(|(index, row)| {
-                let sent = str_field(row, "net").starts_with('-');
+                let sent = row["sent"] == true || str_field(row, "net").starts_with('-');
                 ((direction == 0 || (direction == 1) == sent)
                     && (normalized.is_empty() || str_field(row, "txid").contains(&normalized)))
                 .then_some(index)
@@ -1554,7 +1554,7 @@ impl Wallet {
                         .hline(bounds.x_range(), bounds.top(), Stroke::new(1., theme.line));
                 }
                 let delta = str_field(row, "net");
-                let incoming = !delta.starts_with('-');
+                let incoming = row["sent"] != true && !delta.starts_with('-');
                 let (kind, glyph) = if row["coinbase"] == true {
                     ("Mining reward", Icon::Reward)
                 } else if incoming {
@@ -2164,7 +2164,11 @@ fn public_error(code: &str) -> &str {
         "wallet-directory-unreadable" => {
             "Cairn couldn’t read the wallet directory. Check access or choose another folder."
         }
-        "wallet-directory-limit" => {
+        "wallet-saved-registration-failed" => {
+            "The encrypted wallet was saved. Reopen Choose wallet to find it before trying again."
+        }
+        "wallet-directory-unavailable" => "Check access to your wallet directory in Settings.",
+        "wallet-list-limit" | "wallet-directory-limit" => {
             "The wallet directory is too large. Choose a folder with fewer files."
         }
         "wallet-file-changed" => {

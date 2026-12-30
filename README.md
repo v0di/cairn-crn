@@ -62,7 +62,7 @@ cairn recover-db node.redb recovered.redb
 cairn verify recovered.redb
 ```
 
-The recovery tool refuses existing destinations, incompatible archive identities and invalid replay results. It copies at most 256 MiB. To verify the original live chain after a change, stop its node cleanly before using `verify`.
+The recovery tool refuses existing destinations, incompatible archive identities and invalid replay results. To verify the original live chain after a change, stop its node cleanly before using `verify`.
 
 ## Reproduce measurements
 

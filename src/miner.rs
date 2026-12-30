@@ -514,9 +514,9 @@ fn round(
         if clients.is_empty() || headers.tip().id() != tip {
             return Ok(None);
         }
-        // An empty job can run for minutes. Check for newly relayed payments
-        // without restarting work for an unchanged pool or a timestamp alone.
-        if offered_transactions == 0 && Instant::now() >= refresh_at {
+        // A nonempty job can also miss later payments. Avoid restarting for
+        // a timestamp change or oscillating between equally valuable jobs.
+        if Instant::now() >= refresh_at {
             refresh_at = Instant::now() + Duration::from_secs(5);
             for (_, client) in &mut clients {
                 if stop.load(Ordering::Relaxed) {
@@ -524,7 +524,12 @@ fn round(
                 }
                 if let Ok(next) = client.mining_template()
                     && next.header.parent == tip
-                    && !next.transactions().is_empty()
+                    && better_offer(
+                        offered_transactions,
+                        offered_fees,
+                        next.transactions().len(),
+                        next.advertised_fees,
+                    )
                     && headers.check_next(&next.header, crate::now()).is_ok()
                     && next
                         .candidate(config.reward, u64::from_be_bytes(extra))
@@ -559,4 +564,17 @@ fn round(
         }
         first = last.checked_add(1).ok_or("mining-nonce-range")?;
     }
+}
+
+fn better_offer(count: usize, fees: u64, next_count: usize, next_fees: u64) -> bool {
+    next_fees > fees || (next_fees == fees && next_count > count)
+}
+
+#[test]
+fn refresh_only_for_more_fees_or_more_payments_at_equal_fees() {
+    assert!(better_offer(0, 0, 1, 1));
+    assert!(better_offer(1, 5, 2, 7));
+    assert!(better_offer(1, 5, 2, 5));
+    assert!(!better_offer(2, 7, 2, 7));
+    assert!(!better_offer(2, 7, 3, 6));
 }
