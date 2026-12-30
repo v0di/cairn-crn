@@ -283,6 +283,27 @@ impl Transaction {
     }
 }
 
+pub(crate) fn add_amount(a: u64, b: u64) -> Result<u64> {
+    a.checked_add(b)
+        .filter(|sum| *sum <= MAX_MONEY)
+        .ok_or("amount-range")
+}
+
+pub(crate) fn witness_root(transactions: &[Transaction]) -> Digest {
+    fn tree(ids: &[Digest]) -> Digest {
+        match ids {
+            [] => crypto::hash(4, &[]),
+            [id] => crypto::hash(5, &[id]),
+            _ => {
+                let (left, right) = ids.split_at(ids.len().next_power_of_two() / 2);
+                crypto::hash(6, &[&tree(left), &tree(right)])
+            }
+        }
+    }
+    let ids: Vec<_> = transactions.iter().map(Transaction::witness_id).collect();
+    crypto::hash(7, &[&(ids.len() as u32).to_be_bytes(), &tree(&ids)])
+}
+
 #[cfg(test)]
 mod sender_tests {
     use super::*;
@@ -319,25 +340,4 @@ mod sender_tests {
         body.inputs.clear();
         assert!(Transaction::authorize(body, &[]).unwrap().sender() == Sender::Reward);
     }
-}
-
-pub(crate) fn add_amount(a: u64, b: u64) -> Result<u64> {
-    a.checked_add(b)
-        .filter(|sum| *sum <= MAX_MONEY)
-        .ok_or("amount-range")
-}
-
-pub(crate) fn witness_root(transactions: &[Transaction]) -> Digest {
-    fn tree(ids: &[Digest]) -> Digest {
-        match ids {
-            [] => crypto::hash(4, &[]),
-            [id] => crypto::hash(5, &[id]),
-            _ => {
-                let (left, right) = ids.split_at(ids.len().next_power_of_two() / 2);
-                crypto::hash(6, &[&tree(left), &tree(right)])
-            }
-        }
-    }
-    let ids: Vec<_> = transactions.iter().map(Transaction::witness_id).collect();
-    crypto::hash(7, &[&(ids.len() as u32).to_be_bytes(), &tree(&ids)])
 }

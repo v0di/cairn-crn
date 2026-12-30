@@ -1655,7 +1655,6 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
             case "wallet-save-conflict"->"Cairn kept the existing file. Tap Continue to try saving again.";
             case "wallet-save-failed"->"Cairn couldn’t save the wallet. Try the default wallet folder in Settings.";
             case "wallet-password-length","wallet-password-size"->"Enter a wallet password of up to 1,024 bytes.";
-            case "name-length-or-character"->"Use a wallet name of up to 48 characters.";
             case "wallet-already-listed"->"A wallet with this address is already in your wallet directory.";
             case "wallet-directory-limit"->"The wallet directory is too large. Choose a folder with fewer files.";
             case "wallet-file-changed"->"The wallet file changed. Reopen Choose wallet and confirm the current entry.";

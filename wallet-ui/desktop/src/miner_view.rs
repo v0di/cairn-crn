@@ -305,68 +305,66 @@ fn overview(app: &mut MinerApp, ui: &mut Ui, theme: Theme, snapshot: &Snapshot) 
     });
     ui.add_space(4.);
     egui::CollapsingHeader::new("Miner resources").show(ui, |ui| {
-        style::card(ui, theme, 12, |ui| {
-            let sample = if active {
-                snapshot.hardware
-            } else {
-                Default::default()
-            };
-            let missing = || "—".to_owned();
-            let stats = egui::Grid::new("resources")
-                .num_columns(2)
-                .spacing(vec2(14., 4.));
-            stats.show(ui, |ui| {
-                for (title, value) in [
-                    (
-                        "Process CPU",
+        let sample = if active {
+            snapshot.hardware
+        } else {
+            Default::default()
+        };
+        let missing = || "—".to_owned();
+        let stats = egui::Grid::new("resources")
+            .num_columns(2)
+            .spacing(vec2(14., 4.));
+        stats.show(ui, |ui| {
+            for (title, value) in [
+                (
+                    "Process CPU",
+                    sample
+                        .cpu_percent
+                        .map_or_else(missing, |v| format!("{v:.1}%")),
+                ),
+                (
+                    "Resident memory",
+                    sample
+                        .resident
+                        .map_or_else(missing, |v| format!("{:.1} MiB", v as f64 / 1048576.)),
+                ),
+                (
+                    "CPU clock",
+                    sample
+                        .clock_mhz
+                        .map_or_else(missing, |v| format!("{v} MHz")),
+                ),
+                (
+                    "CPU temperature",
+                    sample
+                        .temperature
+                        .map_or_else(missing, |v| format!("{v:.1} °C")),
+                ),
+                (
+                    "Power",
+                    sample.ac.map_or_else(missing, |ac| {
+                        let source = if ac { "Plugged in" } else { "Battery" };
                         sample
-                            .cpu_percent
-                            .map_or_else(missing, |v| format!("{v:.1}%")),
-                    ),
-                    (
-                        "Resident memory",
-                        sample
-                            .resident
-                            .map_or_else(missing, |v| format!("{:.1} MiB", v as f64 / 1048576.)),
-                    ),
-                    (
-                        "CPU clock",
-                        sample
-                            .clock_mhz
-                            .map_or_else(missing, |v| format!("{v} MHz")),
-                    ),
-                    (
-                        "CPU temperature",
-                        sample
-                            .temperature
-                            .map_or_else(missing, |v| format!("{v:.1} °C")),
-                    ),
-                    (
-                        "Power",
-                        sample.ac.map_or_else(missing, |ac| {
-                            let source = if ac { "Plugged in" } else { "Battery" };
-                            sample
-                                .battery
-                                .map_or_else(|| source.into(), |p| format!("{source} · {p}%"))
-                        }),
-                    ),
-                    ("Workers", format!("{} / {}", app.workers, app.cpu_capacity)),
-                ] {
-                    ui.label(RichText::new(title).color(theme.quiet));
-                    ui.label(style::heading(value, 14., theme.ink));
-                    ui.end_row();
-                }
-            });
-            ui.label(
-                RichText::new(if active {
-                    "—  Reading unavailable"
-                } else {
-                    "Live readings appear while mining."
-                })
-                .size(12.)
-                .color(theme.quiet),
-            );
+                            .battery
+                            .map_or_else(|| source.into(), |p| format!("{source} · {p}%"))
+                    }),
+                ),
+                ("Workers", format!("{} / {}", app.workers, app.cpu_capacity)),
+            ] {
+                ui.label(RichText::new(title).color(theme.quiet));
+                ui.label(style::heading(value, 14., theme.ink));
+                ui.end_row();
+            }
         });
+        ui.label(
+            RichText::new(if active {
+                "—  Reading unavailable"
+            } else {
+                "Live readings appear while mining."
+            })
+            .size(12.)
+            .color(theme.quiet),
+        );
     });
 }
 
