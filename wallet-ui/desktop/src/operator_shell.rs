@@ -86,7 +86,7 @@ pub fn transfer_card(ui: &mut Ui, theme: crate::style::Theme, report: &Report, t
     });
 }
 
-fn readings(ui: &mut Ui, theme: crate::style::Theme, reading: Reading) {
+pub fn readings(ui: &mut Ui, theme: crate::style::Theme, reading: Reading) {
     use crate::style::{Icon, icon};
     for (label, glyph, bytes, rate) in [
         (

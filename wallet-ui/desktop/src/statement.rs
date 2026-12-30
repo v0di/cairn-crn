@@ -1,28 +1,71 @@
 use super::*;
 
+fn sync_summary(node: &Value) -> String {
+    let sync = &node["walletSync"];
+    let height = node["chain"]["height"].as_u64();
+    if node["state"] != "connected" {
+        return height.map_or_else(
+            || "Waiting for a connection".into(),
+            |h| format!("Last known node height {h}"),
+        );
+    }
+    if sync["problem"] == "wallet-checkpoint-locked" {
+        return "Unlock to resume the encrypted checkpoint".into();
+    }
+    if sync["problem"] == "wallet-node-behind" {
+        let previous = sync["previousVerifiedHeight"].as_u64();
+        return match (height, previous) {
+            (Some(h), Some(p)) => format!("Node height {h} · Previously verified {p}"),
+            _ => "Waiting for a node with the verified chain work".into(),
+        };
+    }
+    if let (Some(verified), Some(scanned)) = (
+        sync["verifiedHeight"].as_u64(),
+        sync["scannedHeight"].as_u64(),
+    ) {
+        let mut text = format!("Verified {verified} · Scanned {scanned}");
+        if let Some(total) = sync["backgroundTotal"].as_u64().filter(|n| *n > 0)
+            && let Some(done) = sync["backgroundSynced"].as_u64()
+        {
+            text.push_str(&format!(" · Other wallets {done}/{total}"));
+        }
+        return text;
+    }
+    height.map_or_else(
+        || "Waiting for node height".into(),
+        |h| format!("Node height {h}"),
+    )
+}
+
+#[test]
+fn overview_distinguishes_scanned_verified_and_previous_heights() {
+    let mut node = json!({"state":"connected","chain":{"height":90}});
+    assert_eq!(sync_summary(&node), "Node height 90");
+    node["walletSync"] =
+        json!({"verifiedHeight":80,"scannedHeight":52,"backgroundTotal":3,"backgroundSynced":1});
+    assert_eq!(
+        sync_summary(&node),
+        "Verified 80 · Scanned 52 · Other wallets 1/3"
+    );
+    node["walletSync"]["problem"] = json!("wallet-node-behind");
+    node["walletSync"]["previousVerifiedHeight"] = json!(125);
+    assert_eq!(
+        sync_summary(&node),
+        "Node height 90 · Previously verified 125"
+    );
+    node["state"] = json!("disconnected");
+    assert_eq!(sync_summary(&node), "Last known node height 90");
+}
+
 impl Wallet {
     pub(super) fn overview(&mut self, ui: &mut Ui, theme: Theme) {
-        style::headline(ui, theme, "Your account");
-        style::split(
-            ui,
-            self,
-            790.,
-            0.64,
-            |wallet, left| {
-                wallet.account_card(left, theme);
-            },
-            |wallet, right| {
-                wallet.transfer_card(right, theme);
-                right.add_space(12.);
-                wallet.connection_card(right, theme);
-            },
-        );
-        ui.add_space(14.);
+        self.account_card(ui, theme);
+        self.connection_card(ui, theme);
         self.history(ui, theme, true);
     }
 
-    fn account_card(&self, ui: &mut Ui, theme: Theme) {
-        style::panel(ui, theme, theme.balance_fill, 19, |ui| {
+    fn account_card(&mut self, ui: &mut Ui, theme: Theme) {
+        style::panel(ui, theme, theme.balance_fill, 13, |ui| {
             let cached = self.balance.is_object()
                 && (self.showing_snapshot || self.node["state"] != "connected");
             let title = if cached {
@@ -30,16 +73,6 @@ impl Wallet {
             } else {
                 "Available balance"
             };
-            ui.label(heading(title, 14., theme.balance_quiet));
-            if let Some(name) = self.profile["name"]
-                .as_str()
-                .filter(|name| !name.is_empty())
-            {
-                ui.add(
-                    egui::Label::new(RichText::new(name).size(13.).color(theme.balance_quiet))
-                        .wrap(),
-                );
-            }
             let caption = if self.balance.is_null() {
                 if self.refresh_pending {
                     "Loading balance".into()
@@ -59,92 +92,154 @@ impl Wallet {
             } else {
                 format!("Updated {}", model::last_contact(self.contact))
             };
-            ui.add_space(7.);
-            style::amount(
-                ui,
-                self.money(&self.balance, "spendable"),
-                52.,
-                theme.balance_ink,
-                theme.balance_quiet,
-            );
-            ui.label(RichText::new(caption).color(theme.balance_quiet).size(12.));
-        });
-        style::panel(ui, theme, theme.paper, 10, |ui| {
-            ui.label(heading("Balance breakdown", 14., theme.ink));
-            let values = [
-                ("Confirmed", "confirmed"),
-                ("Pending", "unconfirmed"),
-                ("Waiting for maturity", "immature"),
-                ("Reserved", "reserved"),
-            ];
-            for row in values.chunks(2) {
-                ui.columns(2, |columns| {
-                    for (column, (title, key)) in columns.iter_mut().zip(row) {
-                        column.label(RichText::new(*title).size(12.).color(theme.quiet));
-                        column.add(
-                            egui::Label::new(style::figure(
-                                self.money(&self.balance, key),
-                                15.,
-                                theme.ink,
-                            ))
+            let wide = ui.available_width() >= 565.;
+            let available = |wallet: &mut Self, ui: &mut Ui| {
+                ui.label(heading(title, 14., theme.balance_quiet));
+                style::amount(
+                    ui,
+                    wallet.money(&wallet.balance, "spendable"),
+                    33.,
+                    theme.balance_ink,
+                    theme.balance_quiet,
+                );
+                if !wide {
+                    ui.label(RichText::new(&caption).color(theme.balance_quiet).size(12.));
+                }
+            };
+            let payments = |wallet: &mut Self, ui: &mut Ui| {
+                ui.with_layout(Layout::top_down(Align::Max), |ui| {
+                    ui.horizontal(|ui| {
+                        for (label, glyph, page) in [
+                            ("Send CRN", Icon::Send, Page::Details),
+                            ("Receive CRN", Icon::Receive, Page::Receive),
+                        ] {
+                            if action(
+                                ui,
+                                theme,
+                                label,
+                                Some(glyph),
+                                page == Page::Details,
+                                vec2(0., 36.),
+                            )
+                            .clicked()
+                            {
+                                wallet.nav_to(page);
+                            }
+                        }
+                    });
+                    if wide {
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(&caption).color(theme.balance_quiet).size(12.),
+                            )
                             .wrap(),
                         );
                     }
                 });
-                if row[0].1 != "immature" {
-                    ui.add(egui::Separator::default().spacing(14.));
-                }
+            };
+            if wide {
+                style::split(ui, self, 565., 0.53, available, payments);
+            } else {
+                available(self, ui);
+                payments(self, ui);
             }
-        });
-    }
-
-    fn transfer_card(&mut self, ui: &mut Ui, theme: Theme) {
-        style::panel(ui, theme, theme.paper, 18, |ui| {
-            ui.label(heading("Payments", 19., theme.ink));
-            ui.add_space(4.);
-            let width = ui.available_width();
-            if action(
+            ui.separator();
+            ui.label(heading("Balance breakdown", 12., theme.balance_quiet));
+            style::metrics(
                 ui,
                 theme,
-                "Send CRN",
-                Some(Icon::Send),
-                true,
-                vec2(width, 43.),
-            )
-            .clicked()
-            {
-                self.nav_to(Page::Details);
-            }
-            if action(
-                ui,
-                theme,
-                "Receive CRN",
-                Some(Icon::Receive),
-                false,
-                vec2(width, 43.),
-            )
-            .clicked()
-            {
-                self.nav_to(Page::Receive);
-            }
+                &[
+                    ("Confirmed", self.money(&self.balance, "confirmed")),
+                    ("Pending", self.money(&self.balance, "unconfirmed")),
+                    (
+                        "Waiting for maturity",
+                        self.money(&self.balance, "immature"),
+                    ),
+                    ("Reserved", self.money(&self.balance, "reserved")),
+                ],
+                138.,
+            );
         });
     }
 
     fn connection_card(&mut self, ui: &mut Ui, theme: Theme) {
-        style::panel(ui, theme, theme.paper, 18, |ui| {
-            ui.label(heading("Wallet connection", 17., theme.ink));
-            let (status, tone) = self.connection_indicator(theme);
-            style::signal(ui, theme, status, tone, 13.);
-            if let Some(node) = self.active_node() {
-                ui.add(
-                    egui::Label::new(RichText::new(str_field(node, "name")).color(theme.quiet))
-                        .wrap(),
+        let (status, tone) = self.connection_indicator(theme);
+        let progress = sync_summary(&self.node);
+        let fallback = self.node["usingFallback"] == true;
+        let name = if fallback {
+            format!("Backup · {}", str_field(&self.node, "endpoint"))
+        } else {
+            self.active_node()
+                .map(|node| str_field(node, "name"))
+                .filter(|name| !name.is_empty())
+                .unwrap_or(status)
+                .to_owned()
+        };
+        let connected = self.node["state"] == "connected";
+        let mut open = false;
+        style::panel(ui, theme, theme.paper, 10, |ui| {
+            let wide = ui.available_width() >= 630.;
+            ui.horizontal(|ui| {
+                let width = ui.available_width();
+                let name_width = if wide {
+                    width * 0.27
+                } else {
+                    (width - 144.).max(40.)
+                };
+                ui.allocate_ui_with_layout(
+                    vec2(name_width, 32.),
+                    Layout::left_to_right(Align::Center),
+                    |ui| {
+                        let glyph = if self.active_node().is_some_and(|n| n["local"] == false) {
+                            Icon::Lightning
+                        } else {
+                            Icon::Network
+                        };
+                        let (slot, _) =
+                            ui.allocate_exact_size(vec2(17., 17.), egui::Sense::hover());
+                        icon(ui.painter(), slot.center(), 16., glyph, theme.teal);
+                        ui.add(egui::Label::new(heading(&name, 13., theme.ink)).truncate())
+                            .on_hover_text(&name);
+                    },
                 );
+                if wide {
+                    ui.add_sized(
+                        vec2((width - name_width - 150.).max(0.), 32.),
+                        egui::Label::new(RichText::new(&progress).size(13.).color(theme.quiet))
+                            .truncate(),
+                    )
+                    .on_hover_text(&progress);
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    open = action(
+                        ui,
+                        theme,
+                        if connected {
+                            "Sync details"
+                        } else {
+                            "Open network"
+                        },
+                        None,
+                        false,
+                        vec2(0., 32.),
+                    )
+                    .clicked();
+                });
+            });
+            if !wide {
+                ui.label(RichText::new(progress).color(theme.quiet).size(13.));
             }
-            if action(ui, theme, "Open network", None, false, vec2(120., 34.)).clicked() {
-                self.nav_to(Page::Network);
+            if !connected && name != status {
+                style::signal(ui, theme, status, tone, 13.);
             }
         });
+        if open {
+            if connected {
+                self.sync_open = true;
+            } else {
+                self.nav_to(Page::Network);
+            }
+        }
     }
 
     pub(super) fn connection_indicator(&self, theme: Theme) -> (&'static str, egui::Color32) {

@@ -23,18 +23,19 @@ const DESTINATIONS: [(Screen, &str, Icon); 4] = [
 pub(super) fn show(app: &mut NodeApp, ui: &mut Ui) {
     let theme = Theme::new(ui.visuals().dark_mode);
     theme.apply(ui);
-    let frame = egui::Frame::new().fill(theme.canvas).inner_margin(22.);
+    let frame = egui::Frame::new().fill(theme.canvas).inner_margin(16.);
     egui::CentralPanel::default().frame(frame).show(ui, |ui| {
         ui.set_max_width(ui.available_width().min(1120.));
         header(app, ui, theme);
-        ui.add_space(5.);
+        ui.add_space(2.);
         style::control_row(ui, |ui| {
+            let compact = ui.available_width() < 490.;
             for (screen, label, icon) in DESTINATIONS {
                 if style::action(
                     ui,
                     theme,
                     label,
-                    Some(icon),
+                    (!compact).then_some(icon),
                     app.screen == screen,
                     vec2(0., 33.),
                 )
@@ -49,7 +50,7 @@ pub(super) fn show(app: &mut NodeApp, ui: &mut Ui) {
                 }
             }
         });
-        ui.add_space(8.);
+        ui.add_space(2.);
         egui::ScrollArea::vertical()
             .id_salt(app.screen)
             .show(ui, |ui| {
@@ -79,40 +80,48 @@ fn header(app: &NodeApp, ui: &mut Ui, theme: Theme) {
         Phase::Running => ("Running", theme.green),
         Phase::Stopping => ("Stopping", theme.amber),
     };
-    let narrow = ui.available_width() < 680.;
-    let status = |ui: &mut Ui| {
-        ui.horizontal_wrapped(|ui| {
-            if let Some(node) = app.selected_node() {
-                let folder = &node.config.directory;
-                let name = folder
-                    .file_name()
-                    .map_or_else(|| folder.to_string_lossy(), |name| name.to_string_lossy());
-                ui.add(
-                    egui::Label::new(style::heading(name.into_owned(), 15., theme.ink)).truncate(),
-                )
-                .on_hover_text(folder.to_string_lossy());
+    let narrow = ui.available_width() < 560.;
+    ui.horizontal(|ui| {
+        ui.heading(style::heading("CAIRN Node", 24., theme.ink));
+        if let Some(node) = app.selected_node() {
+            let folder = &node.config.directory;
+            let name = folder
+                .file_name()
+                .map_or_else(|| folder.to_string_lossy(), |name| name.to_string_lossy());
+            let controls = if phase == Phase::Stopped { 0. } else { 108. };
+            let status = if narrow { 0. } else { 195. };
+            let width = (ui.available_width() - controls - status).clamp(50., 210.);
+            ui.add_sized(
+                vec2(width, 33.),
+                egui::Label::new(style::heading(name.into_owned(), 14., theme.ink)).truncate(),
+            )
+            .on_hover_text(folder.to_string_lossy());
+            if !narrow {
                 ui.label(RichText::new(network_name(node.config.network)).color(theme.quiet));
                 style::signal(ui, theme, label, hue, 13.);
-            } else {
-                ui.label(RichText::new("No node selected").color(theme.quiet));
             }
-        });
-    };
-    ui.horizontal_wrapped(|ui| {
-        ui.heading(style::heading("CAIRN Node", 28., theme.ink));
+        } else {
+            ui.label(RichText::new("No node selected").color(theme.quiet));
+        }
         if phase != Phase::Stopped {
-            ui.add_enabled_ui(phase != Phase::Stopping, |ui| {
-                if style::action(ui, theme, "Stop node", None, false, vec2(96., 34.)).clicked() {
-                    app.stop();
-                }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.add_enabled_ui(phase != Phase::Stopping, |ui| {
+                    if style::action(ui, theme, "Stop node", None, false, vec2(96., 34.)).clicked()
+                    {
+                        app.stop();
+                    }
+                });
             });
         }
-        if !narrow {
-            status(ui);
-        }
     });
-    if narrow {
-        status(ui);
+    if narrow
+        && (app.screen != Screen::Overview || app.setup_open)
+        && let Some(node) = app.selected_node()
+    {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(network_name(node.config.network)).color(theme.quiet));
+            style::signal(ui, theme, label, hue, 13.);
+        });
     }
 }
 
@@ -323,81 +332,125 @@ fn identifier(ui: &mut Ui, theme: Theme, label: &str, value: &str) {
 }
 
 fn overview(app: &mut NodeApp, ui: &mut Ui, theme: Theme) {
-    if !app.setup_open {
-        node_cards(app, ui, theme);
-    }
     if app.setup_open {
         inline_setup(app, ui, theme);
         return;
     }
+    node_cards(app, ui, theme);
     let Some((index, node)) = app.selected.zip(app.selected_node()) else {
         return;
     };
+    let snapshot = Arc::clone(&node.snapshot);
+    let status = snapshot.status.as_deref();
+    let phase = node.phase();
     let directory = node.config.directory.to_string_lossy().into_owned();
     let prune = node.config.prune;
-    let snapshot = Arc::clone(&node.snapshot);
-    let phase = node.phase();
-    let status = snapshot.status.as_deref();
-    ui.add_space(8.);
+    let services = public_services(node);
+    let bootstraps = snapshot
+        .connection
+        .as_ref()
+        .map_or(node.config.bootstrap.len(), |connection| {
+            connection.bootstrap_count
+        });
     style::card(ui, theme, 12, |ui| {
-        style::control_row(ui, |ui| {
-            ui.label(style::heading("Selected node details", 17., theme.ink));
-            if style::action(
-                ui,
-                theme,
-                "Connection details",
-                Some(Icon::Network),
-                false,
-                vec2(0., 32.),
-            )
-            .clicked()
-            {
-                app.screen = Screen::Network;
-            }
-            if phase == Phase::Stopped {
-                if style::action(
+        ui.horizontal(|ui| {
+            ui.label(style::heading("Node details", 16., theme.ink));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if phase == Phase::Stopped {
+                    if style::action(ui, theme, "Set up restart", None, false, vec2(0., 32.))
+                        .clicked()
+                    {
+                        app.prepare_restart(index);
+                    }
+                } else if let Some(status) = status
+                    && style::action(ui, theme, "Inspect tip", None, false, vec2(0., 32.)).clicked()
+                {
+                    app.screen = Screen::Blockchain;
+                    app.inspection.input = status.status.height.to_string();
+                    app.inspect(BlockQuery::Id(status.status.tip));
+                }
+                if style::action(ui, theme, "Connection details", None, false, vec2(0., 32.))
+                    .clicked()
+                {
+                    app.screen = Screen::Network;
+                }
+            });
+        });
+        ui.separator();
+        if phase != Phase::Stopped {
+            if snapshot.status_stale(std::time::Instant::now()) {
+                let age = snapshot
+                    .status_at
+                    .unwrap_or_else(std::time::Instant::now)
+                    .elapsed()
+                    .as_secs();
+                style::signal(
                     ui,
                     theme,
-                    "Set up restart",
-                    Some(Icon::Folder),
-                    false,
-                    vec2(0., 32.),
-                )
-                .clicked()
-                {
-                    app.prepare_restart(index);
-                }
-            } else if let Some(status) = status
-                && style::action(ui, theme, "Inspect tip", None, false, vec2(0., 32.)).clicked()
-            {
-                app.screen = Screen::Blockchain;
-                app.inspection.input = status.status.height.to_string();
-                app.inspect(BlockQuery::Id(status.status.tip));
+                    &format!("Last known · {age} s ago"),
+                    theme.amber,
+                    13.,
+                );
             }
-        });
-        row(
+            let missing = || "—".to_owned();
+            style::metrics(
+                ui,
+                theme,
+                &[
+                    (
+                        "Uptime",
+                        snapshot
+                            .connection
+                            .as_ref()
+                            .map_or_else(missing, |c| elapsed(c.started.elapsed())),
+                    ),
+                    (
+                        "Peer sessions",
+                        status.map_or_else(missing, |s| s.peer_sessions.to_string()),
+                    ),
+                    ("Outbound check", peer_check(status)),
+                    ("Chain database", snapshot.bytes.map_or_else(missing, bytes)),
+                    (
+                        "Cumulative work",
+                        status.map_or_else(missing, |s| s.chain_work.clone()),
+                    ),
+                    (
+                        "Next block work",
+                        status.map_or_else(missing, |s| s.next_block_work.clone()),
+                    ),
+                ],
+                115.,
+            );
+            if let Some(issue) = status.and_then(|s| s.peer_issue.as_deref()) {
+                ui.add(egui::Label::new(RichText::new(issue).color(theme.amber)).wrap());
+            }
+            ui.separator();
+        }
+        style::split(
             ui,
-            theme,
-            "Uptime",
-            &snapshot
-                .connection
-                .as_ref()
-                .map_or_else(|| "—".into(), |value| elapsed(value.started.elapsed())),
+            app,
+            740.,
+            0.53,
+            |app, ui| {
+                if let Some(status) = status
+                    && style::identity(ui, theme, "Tip block ID", &hex::encode(status.status.tip))
+                {
+                    record_copy(app, ui);
+                }
+                style::reading(ui, theme, "Profile folder", &directory);
+            },
+            |_, ui| {
+                style::reading(ui, theme, "Public services", &services);
+                style::reading(
+                    ui,
+                    theme,
+                    "Bootstrap nodes",
+                    &format!("{bootstraps} configured"),
+                );
+            },
         );
-        row(
-            ui,
-            theme,
-            "Chain database",
-            &snapshot.bytes.map_or_else(|| "—".into(), bytes),
-        );
-        row(
-            ui,
-            theme,
-            "Storage mode",
-            if prune.is_some() { "Pruned" } else { "Archive" },
-        );
-        if let Some(storage) = status.and_then(|status| status.pruned_storage) {
-            row(
+        if let Some(storage) = status.and_then(|s| s.pruned_storage) {
+            style::reading(
                 ui,
                 theme,
                 "Retained block data",
@@ -409,44 +462,44 @@ fn overview(app: &mut NodeApp, ui: &mut Ui, theme: Theme) {
                 ),
             );
         } else if let Some(limit) = prune {
-            row(
+            style::reading(
                 ui,
                 theme,
                 "Retained block limit",
                 &format!("{} MiB", limit.mib()),
             );
         }
-        if phase != Phase::Stopped {
-            row(
-                ui,
-                theme,
-                "Cumulative work",
-                status.map_or("—", |status| &status.chain_work),
-            );
-            row(
-                ui,
-                theme,
-                "Next block work",
-                status.map_or("—", |status| &status.next_block_work),
-            );
-            field_label(ui, theme, "Tip block ID");
-            if let Some(status) = status {
-                if style::copy_value(
-                    ui,
-                    theme,
-                    &hex::encode(status.status.tip),
-                    "Copy tip block ID",
-                ) {
-                    record_copy(app, ui);
-                }
-            } else {
-                ui.label("—");
-            }
-        }
-        field_label(ui, theme, "Profile folder");
-        ui.add(egui::Label::new(RichText::new(&directory).color(theme.ink)).truncate())
-            .on_hover_text(&directory);
     });
+}
+
+fn public_services(node: &super::NodeSession) -> String {
+    let enabled = [
+        (node.config.open_peers, "Peers"),
+        (node.services.wallet_sync, "Wallet sync"),
+        (node.services.mining, "Mining"),
+    ]
+    .into_iter()
+    .filter_map(|(enabled, label)| enabled.then_some(label))
+    .collect::<Vec<_>>();
+    if enabled.is_empty() {
+        "None".into()
+    } else {
+        enabled.join(" · ")
+    }
+}
+
+fn peer_check(status: Option<&cairn::node::LocalStatus>) -> String {
+    status.and_then(|s| s.last_peer_check).map_or_else(
+        || "—".to_owned(),
+        |at| {
+            let seconds = cairn::now().saturating_sub(at);
+            if seconds < 60 {
+                format!("{seconds} s ago")
+            } else {
+                elapsed(Duration::from_secs(seconds))
+            }
+        },
+    )
 }
 
 fn card_metrics(ui: &mut Ui, theme: Theme, snapshot: &Snapshot) {
@@ -460,10 +513,23 @@ fn card_metrics(ui: &mut Ui, theme: Theme, snapshot: &Snapshot) {
         },
     );
     let traffic = snapshot.traffic.aggregate;
+    let stale = snapshot.status_stale(std::time::Instant::now());
     ui.horizontal_wrapped(|ui| {
-        ui.add(egui::Label::new(RichText::new(counts).size(12.).color(theme.ink)).extend())
-            .on_hover_text("Validated block height, peer sessions, and pending transactions");
-        ui.horizontal(|ui| {
+        let counts = if stale {
+            format!("Last known · {counts}")
+        } else {
+            counts
+        };
+        ui.add(
+            egui::Label::new(RichText::new(counts).size(12.).color(if stale {
+                theme.amber
+            } else {
+                theme.ink
+            }))
+            .extend(),
+        )
+        .on_hover_text("Validated block height, distinct peers, and pending transactions");
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             for (label, glyph, rate, total) in [
                 (
                     "Download",
@@ -477,7 +543,10 @@ fn card_metrics(ui: &mut Ui, theme: Theme, snapshot: &Snapshot) {
                     traffic.per_second.map(|value| value.uploaded),
                     traffic.total.uploaded,
                 ),
-            ] {
+            ]
+            .into_iter()
+            .rev()
+            {
                 let value = rate.map_or_else(
                     || "—".into(),
                     |rate| format!("{}/s", cairn::traffic::format_bytes(rate)),
@@ -486,7 +555,7 @@ fn card_metrics(ui: &mut Ui, theme: Theme, snapshot: &Snapshot) {
                     "{label} {value} · {} this session",
                     cairn::traffic::format_bytes(total)
                 );
-                ui.horizontal(|ui| {
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 3.;
                     let (slot, _) = ui.allocate_exact_size(vec2(13., 13.), egui::Sense::hover());
                     style::icon(ui.painter(), slot.center(), 12., glyph, theme.teal);
@@ -511,11 +580,14 @@ fn card_endpoint(ui: &mut Ui, theme: Theme, label: &str, endpoint: std::net::Soc
 }
 
 fn node_cards(app: &mut NodeApp, ui: &mut Ui, theme: Theme) {
-    style::control_row(ui, |ui| {
-        ui.label(style::heading("Local nodes", 19., theme.ink));
-        if style::action(ui, theme, "Add node", Some(Icon::Plus), true, vec2(0., 32.)).clicked() {
-            app.add_node();
-        }
+    ui.horizontal(|ui| {
+        ui.label(style::heading("Local nodes", 17., theme.ink));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if style::action(ui, theme, "Add node", Some(Icon::Plus), true, vec2(0., 32.)).clicked()
+            {
+                app.add_node();
+            }
+        });
     });
     if app.nodes.0.is_empty() {
         ui.label(RichText::new("Create a node or open an existing profile.").color(theme.quiet));
@@ -524,11 +596,6 @@ fn node_cards(app: &mut NodeApp, ui: &mut Ui, theme: Theme) {
     let mut restart = None;
     let mut draw = |ui: &mut Ui, index, node: &super::NodeSession| {
         let selected = app.selected == Some(index);
-        let fill = if selected {
-            theme.selected
-        } else {
-            theme.paper
-        };
         let phase = node.phase();
         let (state, hue) = match phase {
             Phase::Stopped => ("Stopped", theme.quiet),
@@ -537,24 +604,48 @@ fn node_cards(app: &mut NodeApp, ui: &mut Ui, theme: Theme) {
             Phase::Stopping => ("Stopping", theme.amber),
         };
         ui.push_id(index, |ui| {
+            let snapshot = &node.snapshot;
+            let connection = snapshot.connection.as_deref();
+            let listener = connection.map_or(node.config.bind, |c| c.listener);
+            let advertised = connection
+                .map(|c| c.peer.endpoint)
+                .or(node.config.advertise)
+                .filter(|address| *address != listener);
+            let folder = &node.config.directory;
+            let name = folder
+                .file_name()
+                .map_or_else(|| folder.to_string_lossy(), |name| name.to_string_lossy());
+            let width = ui.available_width();
+            let height = 100. + if advertised.is_some() { 19. } else { 0. };
+            let bounds = egui::Rect::from_min_size(ui.next_widget_position(), vec2(width, height));
+            // Register the card before its lifecycle button so the button takes precedence.
+            let hit = ui.interact(
+                bounds,
+                ui.scope_id().with("node-card"),
+                egui::Sense::click(),
+            );
+            hit.widget_info(|| {
+                egui::WidgetInfo::selected(egui::Role::Button, true, selected, &name)
+            });
+            let fill = if selected {
+                theme.selected
+            } else if hit.hovered() {
+                theme.hover_fill(theme.paper)
+            } else {
+                theme.paper
+            };
+            if hit.clicked() && !selected {
+                select = Some(index);
+            }
             style::panel(ui, theme, fill, 8, |ui| {
-                ui.spacing_mut().item_spacing = vec2(7., 4.);
-                // Horizontal layouts otherwise reserve a full control-height row for text.
+                ui.spacing_mut().item_spacing = vec2(6., 4.);
                 ui.spacing_mut().interact_size.y = 15.;
                 ui.horizontal(|ui| {
-                    let folder = &node.config.directory;
-                    let name = folder
-                        .file_name()
-                        .map_or_else(|| folder.to_string_lossy(), |name| name.to_string_lossy());
-                    let action_size = vec2(84., 32.);
-                    let title_width = (ui.available_width()
-                        - 2. * (action_size.x + ui.spacing().item_spacing.x))
-                        .max(0.);
+                    let name_width = (ui.available_width() - 180.).max(60.);
                     ui.allocate_ui_with_layout(
-                        vec2(title_width, action_size.y),
+                        vec2(name_width, 32.),
                         egui::Layout::left_to_right(egui::Align::Center),
                         |ui| {
-                            ui.set_width(title_width);
                             ui.add(
                                 egui::Label::new(style::heading(name.into_owned(), 15., theme.ink))
                                     .truncate(),
@@ -562,76 +653,86 @@ fn node_cards(app: &mut NodeApp, ui: &mut Ui, theme: Theme) {
                             .on_hover_text(folder.to_string_lossy());
                         },
                     );
-                    if style::action(
-                        ui,
-                        theme,
-                        if selected { "Selected" } else { "Details" },
-                        None,
-                        selected,
-                        action_size,
-                    )
-                    .clicked()
-                    {
-                        select = Some(index);
-                    }
-                    let lifecycle = ui.add_enabled_ui(phase != Phase::Stopping, |ui| {
-                        style::action(
-                            ui,
-                            theme,
+                    style::signal(ui, theme, state, hue, 12.);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if selected && phase != Phase::Stopped {
+                            ui.label(style::heading("Selected", 12., theme.teal));
+                        } else if ui
+                            .add_enabled_ui(phase != Phase::Stopping, |ui| {
+                                style::action(
+                                    ui,
+                                    theme,
+                                    if phase == Phase::Stopped {
+                                        "Restart…"
+                                    } else {
+                                        "Stop"
+                                    },
+                                    None,
+                                    false,
+                                    vec2(78., 32.),
+                                )
+                            })
+                            .inner
+                            .clicked()
+                        {
                             if phase == Phase::Stopped {
-                                "Restart…"
+                                restart = Some(index);
                             } else {
-                                "Stop"
-                            },
-                            None,
-                            false,
-                            action_size,
-                        )
-                    });
-                    if lifecycle.inner.clicked() {
-                        if phase == Phase::Stopped {
-                            restart = Some(index);
-                        } else {
-                            node.stop();
+                                node.stop();
+                            }
                         }
-                    }
+                    });
                 });
-
-                let connection = node.snapshot.connection.as_deref();
-                let listener =
-                    connection.map_or(node.config.bind, |connection| connection.listener);
                 ui.horizontal(|ui| {
+                    let storage = if node.config.prune.is_some() {
+                        "Pruned"
+                    } else {
+                        "Archive"
+                    };
+                    let network = network_name(node.config.network);
                     ui.label(
-                        RichText::new(network_name(node.config.network))
+                        RichText::new(format!("{network} · {storage}"))
                             .size(12.)
                             .color(theme.quiet),
                     );
-                    style::signal(ui, theme, state, hue, 12.);
-                    if node.snapshot.status_stale(std::time::Instant::now()) {
-                        ui.label(RichText::new("Last known").size(12.).color(theme.amber));
-                    }
-                    card_endpoint(
-                        ui,
-                        theme,
-                        if connection.is_some() {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let label = if connection.is_some() {
                             "Listen"
                         } else {
                             "Bind"
-                        },
-                        listener,
-                    );
+                        };
+                        let address = format!("{label}  {listener}");
+                        ui.add(
+                            egui::Label::new(RichText::new(&address).size(12.).color(theme.quiet))
+                                .truncate(),
+                        )
+                        .on_hover_text(address);
+                    });
                 });
-                let advertised = connection
-                    .map(|value| value.peer.endpoint)
-                    .or(node.config.advertise);
-                if let Some(address) = advertised.filter(|address| *address != listener) {
+                if let Some(address) = advertised {
                     ui.horizontal(|ui| card_endpoint(ui, theme, "Advertised", address));
                 }
-                card_metrics(ui, theme, &node.snapshot);
+                ui.separator();
+                if phase == Phase::Stopped {
+                    ui.label(
+                        RichText::new("Start this node to see its height, peers and traffic.")
+                            .size(12.)
+                            .color(theme.quiet),
+                    );
+                } else {
+                    card_metrics(ui, theme, snapshot);
+                }
             });
+            if hit.has_focus() {
+                ui.painter().rect_stroke(
+                    bounds,
+                    style::CARD_RADIUS,
+                    egui::Stroke::new(2., theme.teal),
+                    egui::StrokeKind::Inside,
+                );
+            }
         });
     };
-
     if ui.available_width() >= 800. {
         for (row, nodes) in app.nodes.0.chunks(2).enumerate() {
             ui.columns(2, |columns| {
@@ -661,12 +762,11 @@ fn setup(app: &mut NodeApp, ui: &mut Ui, theme: Theme) {
         style::split(
             ui,
             app,
-            700.,
-            0.51,
+            784.,
+            0.5,
             |app, ui| profile_card(app, ui, theme),
             |app, ui| listener_card(app, ui, theme),
         );
-        ui.add_space(8.);
         style::control_row(ui, |ui| {
             for (label, icon, create) in [
                 ("Create or start node", Icon::Plus, true),
@@ -683,55 +783,65 @@ fn setup(app: &mut NodeApp, ui: &mut Ui, theme: Theme) {
                     ui.ctx().request_repaint();
                 }
             }
+            if let Some(node) = app.selected_node().filter(|n| n.phase() == Phase::Running) {
+                ui.label(
+                    RichText::new(format!(
+                        "{} continues running",
+                        node.config
+                            .directory
+                            .file_name()
+                            .unwrap_or_default()
+                            .to_string_lossy()
+                    ))
+                    .color(theme.quiet)
+                    .size(12.),
+                );
+            }
         });
     });
 }
 
 fn profile_card(app: &mut NodeApp, ui: &mut Ui, theme: Theme) {
-    style::card(ui, theme, 16, |ui| {
-        icon_label(ui, theme, Icon::Folder, "Node profile");
-        ui.horizontal(|ui| {
+    style::card(ui, theme, 12, |ui| {
+        ui.label(style::heading("Profile and storage", 16., theme.ink));
+        style::control_row(ui, |ui| {
             ui.label("Network");
             operator_shell::network(ui, &mut app.network);
+            ui.label("Storage");
+            egui::ComboBox::from_id_salt("storage-mode")
+                .selected_text(if app.prune { "Pruned" } else { "Archive" })
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut app.prune, false, "Archive");
+                    ui.selectable_value(&mut app.prune, true, "Pruned");
+                });
         });
-        style::toggle(ui, theme, &mut app.prune, "Pruned storage");
-        ui.add(
-            egui::Label::new(
-                RichText::new("Existing profiles keep their storage mode.").color(theme.quiet),
-            )
-            .wrap(),
-        );
         if app.prune {
             operator_shell::field(ui, "Retained block limit (MiB)", &mut app.prune_mib, "2048");
-            ui.add(egui::Label::new(RichText::new(
-                "Use a new folder or an existing pruned profile. Indexes use additional disk space.",
-            ).color(theme.quiet)).wrap());
+            ui.label(
+                RichText::new("Indexes use additional disk space.")
+                    .size(12.)
+                    .color(theme.quiet),
+            );
         }
+        let label = ui.label("Profile folder");
         if app.restart_target.is_some() {
-            field_label(ui, theme, "Profile folder");
             ui.add(egui::Label::new(&app.directory).truncate())
                 .on_hover_text(&app.directory);
         } else {
-            operator_shell::field(
-                ui,
-                "Profile folder",
-                &mut app.directory,
-                "Choose a new or existing profile folder",
-            );
-        }
-        if app.restart_target.is_none()
-            && style::action(
-                ui,
-                theme,
-                "Browse folders",
-                Some(Icon::Folder),
-                false,
-                vec2(0., 33.),
-            )
-            .clicked()
-            && let Some(directory) = rfd::FileDialog::new().pick_folder()
-        {
-            app.directory = directory.to_string_lossy().into_owned();
+            ui.horizontal(|ui| {
+                let width = (ui.available_width() - 98.).max(48.);
+                ui.add(
+                    egui::TextEdit::singleline(&mut app.directory)
+                        .hint_text("Choose a new or existing folder")
+                        .desired_width(width),
+                )
+                .labelled_by(label.id);
+                if style::action(ui, theme, "Browse", None, false, vec2(88., 34.)).clicked()
+                    && let Some(directory) = rfd::FileDialog::new().pick_folder()
+                {
+                    app.directory = directory.to_string_lossy().into_owned();
+                }
+            });
         }
         let label = ui.label("Node identity password");
         ui.horizontal(|ui| {
@@ -760,41 +870,46 @@ fn profile_card(app: &mut NodeApp, ui: &mut Ui, theme: Theme) {
                 app.reveal_password = !app.reveal_password;
             }
         });
+        ui.label(
+            RichText::new("Existing profiles keep their storage mode.")
+                .color(theme.quiet)
+                .size(12.),
+        );
     });
 }
 
 fn listener_card(app: &mut NodeApp, ui: &mut Ui, theme: Theme) {
-    style::card(ui, theme, 16, |ui| {
-        icon_label(ui, theme, Icon::Network, "Listener and discovery");
-        operator_shell::field(ui, "Listen address", &mut app.bind, "127.0.0.1:0");
-        operator_shell::field(
+    style::card(ui, theme, 12, |ui| {
+        ui.label(style::heading("Listener and discovery", 16., theme.ink));
+        style::split(
             ui,
-            "Advertised address",
-            &mut app.advertise,
-            "Automatic when blank",
+            app,
+            390.,
+            0.5,
+            |app, ui| operator_shell::field(ui, "Listen address", &mut app.bind, "127.0.0.1:0"),
+            |app, ui| {
+                operator_shell::field(
+                    ui,
+                    "Advertised address",
+                    &mut app.advertise,
+                    "Automatic when blank",
+                )
+            },
         );
-        let label = ui.label("Bootstrap node addresses");
+        let label = ui.label("Bootstrap nodes");
         ui.add(
             egui::TextEdit::multiline(&mut app.bootstrap)
-                .hint_text("One IP and port per line")
+                .hint_text("One IP address and port per line")
                 .desired_width(f32::INFINITY)
                 .desired_rows(3),
         )
         .labelled_by(label.id);
-        icon_label(ui, theme, Icon::Lock, "Service permissions");
-        style::toggle(
-            ui,
-            theme,
-            &mut app.open_peers,
-            "Accept authenticated public peers",
-        );
-        style::toggle(
-            ui,
-            theme,
-            &mut app.services.wallet_sync,
-            "Serve public wallet synchronization",
-        );
-        style::toggle(ui, theme, &mut app.services.mining, "Serve public mining");
+        style::control_row(ui, |ui| {
+            ui.label(RichText::new("Public services").color(theme.quiet));
+            style::toggle(ui, theme, &mut app.open_peers, "Peers");
+            style::toggle(ui, theme, &mut app.services.wallet_sync, "Wallet sync");
+            style::toggle(ui, theme, &mut app.services.mining, "Mining");
+        });
     });
 }
 
@@ -873,6 +988,22 @@ fn network(app: &mut NodeApp, ui: &mut Ui, theme: Theme) {
         {
             app.add_node();
         }
+        if let Some(connection) = app
+            .selected_node()
+            .and_then(|node| node.snapshot.connection.as_deref())
+            && style::action(ui, theme, "Show QR", Some(Icon::Scan), true, vec2(0., 32.)).clicked()
+        {
+            match super::qr::encode(&connection.peer.endpoint.to_string()) {
+                Ok(code) => {
+                    app.connection_qr = Some(ui.ctx().load_texture(
+                        "node-connection-code",
+                        code,
+                        egui::TextureOptions::NEAREST,
+                    ))
+                }
+                Err(_) => app.error = "Could not generate the connection QR.".into(),
+            }
+        }
         if app.phase() == Phase::Stopped
             && style::action(
                 ui,
@@ -905,66 +1036,53 @@ fn network(app: &mut NodeApp, ui: &mut Ui, theme: Theme) {
         ui,
         app,
         740.,
-        0.62,
+        0.57,
         |app, ui| {
-            style::card(ui, theme, 16, |ui| {
-                icon_label(ui, theme, Icon::Network, "Public connection details");
+            style::card(ui, theme, 12, |ui| {
+                ui.label(style::heading("Connection details", 16., theme.ink));
+                ui.separator();
                 if let Some(connection) = &snapshot.connection {
+                    let local = connection.peer.endpoint.ip().is_loopback();
                     for (label, value) in [
                         ("Listening on", connection.listener.to_string()),
                         (
-                            if connection.peer.endpoint.ip().is_loopback() {
+                            if local {
                                 "Local endpoint"
                             } else {
                                 "Advertised endpoint"
                             },
                             connection.peer.endpoint.to_string(),
                         ),
-                        ("Node identity fingerprint", hex::encode(connection.peer.id)),
+                        ("Identity fingerprint", hex::encode(connection.peer.id)),
                     ] {
-                        field_label(ui, theme, label);
-                        if style::copy_value(ui, theme, &value, &format!("Copy {label}")) {
+                        if style::identity(ui, theme, label, &value) {
                             record_copy(app, ui);
                         }
                     }
-                    style::control_row(ui, |ui| {
-                        if style::action(
-                            ui,
-                            theme,
-                            "Show QR",
-                            Some(Icon::Scan),
-                            false,
-                            vec2(0., 34.),
-                        )
-                        .clicked()
-                        {
-                            match super::qr::encode(&connection.peer.endpoint.to_string()) {
-                                Ok(code) => {
-                                    app.connection_qr = Some(ui.ctx().load_texture(
-                                        "node-connection-code",
-                                        code,
-                                        egui::TextureOptions::NEAREST,
-                                    ))
-                                }
-                                Err(_) => {
-                                    app.error = "Could not generate the connection QR.".into()
-                                }
-                            }
-                        }
-                    });
-                } else {
-                    let message = if phase == Phase::Starting {
-                        "Connection details appear after the listener starts."
+                    let hint = if local {
+                        "This endpoint is reachable only from this computer."
+                    } else if services.wallet_sync {
+                        "Share the advertised endpoint or QR to connect a wallet."
                     } else {
-                        "Start the node to see its endpoint."
+                        "Private wallet connections require authorization."
                     };
-                    ui.label(RichText::new(message).color(theme.quiet));
+                    ui.label(RichText::new(hint).size(12.).color(theme.quiet));
+                } else {
+                    ui.label(
+                        RichText::new(if phase == Phase::Starting {
+                            "Connection details appear after the listener starts."
+                        } else {
+                            "Start the node to see its endpoint."
+                        })
+                        .color(theme.quiet),
+                    );
                 }
             });
         },
         |_, ui| {
-            style::card(ui, theme, 16, |ui| {
-                icon_label(ui, theme, Icon::Lightning, "Service permissions");
+            style::card(ui, theme, 12, |ui| {
+                ui.label(style::heading("Service permissions", 16., theme.ink));
+                ui.separator();
                 for (name, enabled) in [
                     ("Authenticated public peers", public_peers),
                     ("Public wallet sync", services.wallet_sync),
@@ -976,32 +1094,15 @@ fn network(app: &mut NodeApp, ui: &mut Ui, theme: Theme) {
                         (_, true) => "Enabled in setup",
                         (_, false) => "Disabled in setup",
                     };
-                    row(ui, theme, name, label);
+                    style::reading(ui, theme, name, label);
                 }
                 if let Some(connection) = &snapshot.connection {
-                    row(
+                    style::reading(
                         ui,
                         theme,
-                        "Configured bootstrap nodes",
-                        &connection.bootstrap_count.to_string(),
+                        "Bootstrap nodes",
+                        &format!("{} configured", connection.bootstrap_count),
                     );
-                    let status = snapshot.status.as_deref();
-                    let message = status.and_then(|status| status.peer_issue.as_deref());
-                    let (label, tone) = if let Some(issue) = message {
-                        (issue.to_owned(), theme.amber)
-                    } else if let Some(at) = status.and_then(|status| status.last_peer_check) {
-                        (
-                            format!(
-                                "Outbound peer checked {} ago",
-                                elapsed(Duration::from_secs(cairn::now().saturating_sub(at)))
-                            ),
-                            theme.quiet,
-                        )
-                    } else {
-                        ("No successful outbound check yet".into(), theme.quiet)
-                    };
-                    ui.add(egui::Label::new(RichText::new(&label).color(tone)).truncate())
-                        .on_hover_text(label);
                 }
             });
         },
@@ -1019,7 +1120,52 @@ fn network(app: &mut NodeApp, ui: &mut Ui, theme: Theme) {
         .show(ui, |ui| wallet_permissions(app, ui, theme));
     }
     if phase == Phase::Running {
-        operator_shell::transfer_card(ui, theme, &snapshot.traffic, "Node network traffic");
+        style::card(ui, theme, 12, |ui| {
+            ui.label(style::heading("Session traffic", 16., theme.ink))
+                .on_hover_text("Encrypted TCP bytes for this session");
+            ui.separator();
+            let status = snapshot.status.as_deref();
+            style::split(
+                ui,
+                app,
+                750.,
+                0.52,
+                |_, ui| {
+                    operator_shell::readings(ui, theme, snapshot.traffic.aggregate);
+                },
+                |_, ui| {
+                    style::reading(ui, theme, "Outbound check", &peer_check(status));
+                    let peers = status.map_or_else(
+                        || "—".to_owned(),
+                        |s| format!("{} peers · {} sessions", s.peer_count, s.peer_sessions),
+                    );
+                    style::reading(
+                        ui,
+                        theme,
+                        if snapshot.status_stale(std::time::Instant::now()) {
+                            "Last known"
+                        } else {
+                            "Peer connections"
+                        },
+                        &peers,
+                    );
+                },
+            );
+            if let Some(issue) = status.and_then(|s| s.peer_issue.as_deref()) {
+                ui.label(RichText::new(issue).color(theme.amber));
+            }
+            if !snapshot.traffic.endpoints.is_empty() {
+                egui::CollapsingHeader::new("Endpoint details")
+                    .id_salt(app.selected)
+                    .show(ui, |ui| {
+                        for (endpoint, reading) in &snapshot.traffic.endpoints {
+                            egui::CollapsingHeader::new(endpoint.to_string()).show(ui, |ui| {
+                                operator_shell::readings(ui, theme, *reading);
+                            });
+                        }
+                    });
+            }
+        });
     }
     if let Some(qr) = &app.connection_qr {
         let dialog = style::dialog(ui.ctx(), theme, "node-connection-code-dialog", 340., |ui| {

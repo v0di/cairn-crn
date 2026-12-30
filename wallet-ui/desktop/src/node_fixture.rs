@@ -132,8 +132,8 @@ pub(super) fn example(screen: Screen, appearance: egui::ThemePreference) -> Node
                 chain_work: "49840".into(),
                 next_block_work: "256".into(),
                 peer_count: 3,
-                peer_sessions: 3,
-                last_peer_check: None,
+                peer_sessions: 4,
+                last_peer_check: Some(cairn::now().saturating_sub(12)),
                 peer_issue: None,
                 pruned_storage: None,
             })),
@@ -172,6 +172,8 @@ pub(super) fn example(screen: Screen, appearance: egui::ThemePreference) -> Node
         });
         app.nodes.0.push(NodeSession {
             config: Launch {
+                bind: "[::1]:49372".parse().expect("example endpoint"),
+                advertise: None,
                 network: cairn::Network::Testnet,
                 directory: "Cairn profiles / Testnet archive".into(),
                 ..config

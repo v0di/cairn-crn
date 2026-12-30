@@ -336,6 +336,63 @@ pub fn card(ui: &mut Ui, theme: Theme, padding: i8, add: impl FnOnce(&mut Ui)) {
         });
 }
 
+/// Reserve a cell for each live value so adjacent controls stay in place.
+pub fn metrics(ui: &mut Ui, theme: Theme, readings: &[(&str, String)], minimum: f32) {
+    if readings.is_empty() {
+        return;
+    }
+    let columns = ((ui.available_width() / minimum) as usize).clamp(1, readings.len());
+    for row in readings.chunks(columns) {
+        ui.columns(columns, |cells| {
+            for (cell, (label, value)) in cells.iter_mut().zip(row) {
+                cell.spacing_mut().item_spacing.y = 3.;
+                cell.label(RichText::new(*label).size(12.).color(theme.quiet));
+                cell.add(egui::Label::new(figure(value, 16., theme.ink)).truncate())
+                    .on_hover_text(value);
+            }
+        });
+    }
+}
+
+pub fn reading(ui: &mut Ui, theme: Theme, label: &str, value: &str) {
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(label).size(13.).color(theme.quiet));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.add(egui::Label::new(heading(value, 13., theme.ink)).truncate())
+                .on_hover_text(value);
+        });
+    });
+}
+
+pub fn identity(ui: &mut Ui, theme: Theme, label: &str, value: &str) -> bool {
+    let display = if value.len() > 28 && value.is_ascii() {
+        format!("{}…{}", &value[..12], &value[value.len() - 12..])
+    } else {
+        value.to_owned()
+    };
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(label).size(13.).color(theme.quiet));
+        let (slot, button) = ui.allocate_exact_size(vec2(25., 25.), egui::Sense::click());
+        let description = format!("Copy {label}");
+        button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &description));
+        let color = if button.hovered() || button.has_focus() {
+            theme.teal
+        } else {
+            theme.quiet
+        };
+        icon(ui.painter(), slot.center(), 15., Icon::Copy, color);
+        ui.add(egui::Label::new(RichText::new(display).monospace().size(12.)).truncate())
+            .on_hover_text(value);
+        if button.on_hover_text(description).clicked() {
+            ui.ctx().copy_text(value.to_owned());
+            true
+        } else {
+            false
+        }
+    })
+    .inner
+}
+
 #[cfg(test)]
 #[test]
 fn bottom_notice_expires_without_a_new_frame_triggering_it_again() {

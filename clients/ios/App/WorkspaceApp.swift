@@ -852,7 +852,7 @@ private struct WorkspaceScreen: View {
     }
 
     private var accountPage: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 9) {
             let sync = model.node["walletSync"] as? [String: Any]
             let cached = !balance.isEmpty && (model.snapshot["cachedAt"] != nil ||
                 sync?["complete"] as? Bool == false || model.node["state"] as? String != "connected")
@@ -872,23 +872,76 @@ private struct WorkspaceScreen: View {
                     .font(.footnote).foregroundStyle(colors.quiet)
                 if !balance.isEmpty {
                     Divider()
-                    balanceLine("Confirmed", "confirmed")
-                    balanceLine("Pending", "unconfirmed")
-                    balanceLine("Immature", "immature")
-                    balanceLine("Reserved", "reserved")
+                    ViewThatFits(in: .horizontal) {
+                        HStack(alignment: .top, spacing: 12) {
+                            VStack(alignment: .leading, spacing: 6) {
+                                balanceCell("Confirmed", "confirmed")
+                                balanceCell("Waiting for maturity", "immature")
+                            }
+                            VStack(alignment: .leading, spacing: 6) {
+                                balanceCell("Pending", "unconfirmed")
+                                balanceCell("Reserved", "reserved")
+                            }
+                        }.fixedSize(horizontal: true, vertical: false)
+                        VStack(spacing: 5) {
+                            balanceLine("Confirmed", "confirmed")
+                            balanceLine("Pending", "unconfirmed")
+                            balanceLine("Immature", "immature")
+                            balanceLine("Reserved", "reserved")
+                        }
+                    }
                 }
             }
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 8) { paymentActions }
                 VStack(spacing: 8) { paymentActions }
             }
-            if model.endpoint == nil || model.node["state"] as? String == "disconnected" {
+            if model.node["state"] as? String == "connected" {
+                card {
+                    Button(action: openNetwork) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack {
+                                Text(model.node["usingFallback"] as? Bool == true
+                                    ? "Backup node"
+                                    : model.nodes.first(where: { $0["active"] as? Bool == true })?["name"] as? String ?? "Connected node")
+                                    .font(.subheadline.weight(.semibold)).lineLimit(1)
+                                Spacer(minLength: 8)
+                                Text("Sync details").font(.footnote.weight(.semibold)).foregroundStyle(colors.accent)
+                            }
+                            Text(overviewSync).font(.footnote).foregroundStyle(colors.quiet)
+                        }.frame(minHeight: 44).contentShape(Rectangle())
+                    }.buttonStyle(.plain)
+                }
+            } else if model.endpoint == nil || model.node["state"] as? String == "disconnected" {
                 card(model.endpoint == nil ? "No node selected" : "Connection lost") {
                     Text("Connect a node to update the balance and submit payments.").foregroundStyle(colors.warning)
                     action("Open network", perform: openNetwork)
                 }
             }
             activity(recent: true)
+        }
+    }
+
+    private var overviewSync: String {
+        let chain = model.node["chain"] as? [String: Any]
+        let height = (chain?["height"] as? Int).map { "Node height \($0)" } ?? "Waiting for node height"
+        guard let sync = model.node["walletSync"] as? [String: Any] else { return height }
+        if sync["problem"] as? String == "wallet-checkpoint-locked" { return "Unlock to resume" }
+        if sync["problem"] as? String == "wallet-node-behind" {
+            return (sync["previousVerifiedHeight"] as? Int).map { height + " · Previously verified \($0)" } ?? height
+        }
+        guard let verified = sync["verifiedHeight"] as? Int, let scanned = sync["scannedHeight"] as? Int else { return height }
+        var progress = "Verified \(verified) · Scanned \(scanned)"
+        if let total = sync["backgroundTotal"] as? Int, total > 0, let done = sync["backgroundSynced"] as? Int {
+            progress += " · Other wallets \(done)/\(total)"
+        }
+        return progress
+    }
+
+    private func balanceCell(_ label: String, _ key: String) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(label).font(.footnote).foregroundStyle(colors.quiet)
+            number(balance, key)
         }
     }
 

@@ -1019,6 +1019,37 @@ mod tests {
     }
 
     #[test]
+    fn overview_marks_stale_counts_and_separates_distinct_peers_from_sessions() {
+        let ctx = egui::Context::default();
+        style::fonts(&ctx);
+        let mut app = fixture::example(Screen::Overview, egui::ThemePreference::Dark);
+        Arc::make_mut(&mut app.nodes.0[0].snapshot).status_at =
+            Some(Instant::now() - Duration::from_secs(5));
+        let output = cairn_wallet_desktop::headless_frame(&ctx, egui::RawInput::default(), |ui| {
+            view::show(&mut app, ui)
+        });
+        let labels: Vec<_> = output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) => Some(text.galley.text()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            labels
+                .iter()
+                .any(|s| s.contains("Last known") && s.contains("Peers 3"))
+        );
+        assert!(labels.contains(&"Peer sessions"));
+        assert!(labels.contains(&"4"));
+        assert_eq!(
+            labels.iter().filter(|text| **text == "Stop node").count(),
+            1
+        );
+    }
+
+    #[test]
     fn node_cards_fit_two_across_or_stack_without_losing_telemetry() {
         let ctx = egui::Context::default();
         style::fonts(&ctx);
@@ -1069,7 +1100,7 @@ mod tests {
                     })
                     .collect();
                 let (first, second) = (cards[0], cards[1]);
-                assert!(first.right() <= width - 21. && second.right() <= width - 21.);
+                assert!(first.right() <= width - 15. && second.right() <= width - 15.);
                 assert!(
                     first.height() <= 124. && second.height() <= 104.,
                     "cards too tall at {width}: {first:?}, {second:?}"
@@ -1295,7 +1326,7 @@ mod tests {
                         {
                             cards += 1;
                             assert!(
-                                card.rect.left() >= 21. && card.rect.right() <= width - 21.,
+                                card.rect.left() >= 15. && card.rect.right() <= width - 15.,
                                 "{screen:?}: {:?} overflows the {width} point window",
                                 card.rect,
                             );

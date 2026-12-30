@@ -168,6 +168,15 @@ enum ChainCheck {
 }
 
 impl Snapshot {
+    fn verified_height(&self) -> Option<u32> {
+        match self.check {
+            Some(ChainCheck::Headers { verified, .. } | ChainCheck::Template { verified }) => {
+                Some(verified)
+            }
+            None => self.height.and_then(|height| height.checked_sub(1)),
+        }
+    }
+
     fn record(&mut self, event: Event, elapsed: Duration) {
         self.elapsed = elapsed;
         match event {
@@ -1035,6 +1044,7 @@ mod tests {
     #[test]
     fn checked_height_and_template_progress_are_kept_until_hashing_starts() {
         let mut snapshot = Snapshot::default();
+        assert_eq!(snapshot.verified_height(), None);
         snapshot.record(Event::Connecting, Duration::ZERO);
         snapshot.record(
             Event::Checking {
@@ -1046,6 +1056,7 @@ mod tests {
             Duration::from_secs(1),
         );
         assert!(matches!(snapshot.displayed_stage(), Stage::Checking));
+        assert_eq!(snapshot.verified_height(), Some(16));
         assert!(matches!(
             snapshot.check,
             Some(ChainCheck::Headers {
@@ -1074,6 +1085,7 @@ mod tests {
         );
         assert!(matches!(snapshot.displayed_stage(), Stage::Hashing));
         assert!(snapshot.check.is_none());
+        assert_eq!(snapshot.verified_height(), Some(72));
     }
 
     #[test]
@@ -1215,7 +1227,7 @@ mod tests {
                             && card.corner_radius == radius
                         {
                             assert!(
-                                card.rect.left() >= 21. && card.rect.right() <= width - 21.,
+                                card.rect.left() >= 15. && card.rect.right() <= width - 15.,
                                 "{screen:?} card {:?} overflows width {width}",
                                 card.rect
                             );

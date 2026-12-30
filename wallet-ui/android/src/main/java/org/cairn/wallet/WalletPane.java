@@ -82,7 +82,7 @@ final class WalletPane {
     private TextView downRate, upRate;
     private HeaderState headerState=HeaderState.NO_NODE;
     private TextView balanceTitle, availableValue, freshnessLabel, confirmedValue, pendingValue, immatureValue, reservedValue;
-    private TextView connectionNode, connectionHeight, connectionContact, connectionProblem;
+    private TextView connectionNode, connectionHeight, connectionContact, connectionProblem, homeProgress;
     private LinearLayout connectionPanel, connectionSignal, recentList;
     private boolean optionalConnection;
     private final List<ActivityRow> recentRows=new ArrayList<>();
@@ -402,6 +402,7 @@ final class WalletPane {
     }
 
     void updateNetworkHeader(JSONObject status){
+        if(homeProgress!=null)setText(homeProgress,homeSync(status));
         if(headerNetwork==null)return;
         JSONObject scan=status.optJSONObject("walletSync");
         boolean pending=scan!=null&&Boolean.FALSE.equals(scan.opt("complete"));
@@ -453,24 +454,31 @@ final class WalletPane {
     }
 
     private void home(){
-        ui.add(content,ui.sectionTitle("Your account",27),0);
-        var balance=ui.card(14);
-        balance.setBackground(ui.surface(ui.p.balanceFill(),Ink.CARD_RADIUS,0));
+        var balance=ui.card(12);
+        balance.setBackground(ui.surface(ui.p.balanceFill(),Ink.CARD_RADIUS,ui.p.line()));
         var heading=ui.row();
         balanceTitle=ui.label(a.cached?"Last known available":"Available balance",14,ui.p.balanceQuiet(),true);
         ui.expand(heading,balanceTitle);
         var eye=ui.iconButton(hidden?CLOSED_EYE:EYE,hidden?"Show balances":"Hide balances",()->input.action("visibility"));
         heading.addView(eye,new LinearLayout.LayoutParams(ui.dp(44),ui.dp(44)));
         ui.add(balance,heading,0);
-        var amount=amountRow(display(a.available),38,ui.p.balanceInk(),ui.p.balanceQuiet());
+        var amount=amountRow(display(a.available),33,ui.p.balanceInk(),ui.p.balanceQuiet());
         availableValue=(TextView)amount.getChildAt(0);
-        ui.add(balance,amount,3);
+        ui.add(balance,amount,0);
         freshnessLabel=ui.label(a.freshness,12,ui.p.balanceQuiet(),false);
-        ui.add(balance,freshnessLabel,9);
-        ui.add(content,balance,12);
+        ui.add(balance,freshnessLabel,5);
+        ui.rule(balance,8);
+        var first=ui.row();
+        confirmedValue=balanceCell(first,"Confirmed",a.confirmed);
+        pendingValue=balanceCell(first,"Pending",a.pending);
+        ui.add(balance,first,0);
+        var second=ui.row();
+        immatureValue=balanceCell(second,"Waiting for maturity",a.immature);
+        reservedValue=balanceCell(second,"Reserved",a.reserved);
+        ui.add(balance,second,6);
+        ui.add(content,balance,0);
 
-        var payments=ui.card(14);
-        ui.add(payments,ui.sectionTitle("Payments",17),0);
+        var payments=ui.column();
         boolean spacious=activity.getResources().getConfiguration().fontScale<=1.2f
             && activity.getResources().getConfiguration().screenWidthDp>=360
             && (widthCap==0||widthCap>=360);
@@ -479,23 +487,58 @@ final class WalletPane {
             addPayment(row,"Send",SEND,true,"SEND",true);
             addPayment(row,"Receive",RECEIVE,false,"RECEIVE",true);
             addPayment(row,"Scan",SCAN,false,"SCANNER",true);
-            ui.add(payments,row,8);
+            ui.add(payments,row,0);
         }else{
             addPayment(payments,"Send CRN",SEND,true,"SEND",false);
             addPayment(payments,"Receive CRN",RECEIVE,false,"RECEIVE",false);
             addPayment(payments,"Scan",SCAN,false,"SCANNER",false);
         }
-        ui.add(content,payments,Ink.SECTION_GAP);
-
-        var breakdown=ui.card(12);
-        ui.add(breakdown,ui.sectionTitle("Balance breakdown",15),0);
-        confirmedValue=pair(breakdown,"Confirmed",display(a.confirmed),true);
-        pendingValue=pair(breakdown,"Pending",display(a.pending),true);
-        immatureValue=pair(breakdown,"Waiting for maturity",display(a.immature),true);
-        reservedValue=pair(breakdown,"Reserved",display(a.reserved),true);
-        ui.add(content,breakdown,Ink.SECTION_GAP);
+        ui.add(content,payments,9);
+        var panel=ui.card(10);
+        var row=ui.row();
+        row.addView(ui.icon(NETWORK,ui.p.teal()),new LinearLayout.LayoutParams(ui.dp(16),ui.dp(16)));
+        connectionNode=ui.label(a.node,13,ui.p.text(),true);
+        connectionNode.setMaxLines(2);
+        connectionNode.setEllipsize(TextUtils.TruncateAt.END);
+        ui.adjacent(row,connectionNode,true);
+        var detail=ui.label("Sync details",12,ui.p.teal(),true);
+        detail.setMinimumHeight(ui.dp(44));detail.setGravity(Gravity.CENTER);
+        ui.clickable(detail,"Sync details",ui.p.paper(),0,()->input.action("sync-details"));
+        ui.adjacent(row,detail,false);
+        ui.add(panel,row,0);
+        homeProgress=ui.label(a.chain,12,ui.p.quiet(),false);
+        ui.add(panel,homeProgress,0);
+        connectionProblem=ui.label("",12,ui.p.amber(),false);
+        ui.add(panel,connectionProblem,5);
+        setVisible(connectionProblem,false);
+        ui.add(content,panel,9);
         recentActivity();
-        connection(true);
+    }
+
+    private TextView balanceCell(LinearLayout row,String label,String value){
+        var cell=ui.column();
+        ui.add(cell,ui.label(label,12,ui.p.balanceQuiet(),false),0);
+        var amount=ui.figures(display(value),15,ui.p.balanceInk(),true);
+        ui.add(cell,amount,3);
+        ui.adjacent(row,cell,true);
+        return amount;
+    }
+
+    static String homeSync(JSONObject status){
+        var chain=status.optJSONObject("chain");
+        String height=chain!=null&&!chain.isNull("height")?"Height "+chain.optLong("height"):"";
+        if(!status.optString("state").equals("connected"))
+            return height.isEmpty()?"Waiting for a connection":"Last known · "+height;
+        var scan=status.optJSONObject("walletSync");
+        if(scan==null||scan.isNull("verifiedHeight")||scan.isNull("scannedHeight"))
+            return height.isEmpty()?"Waiting for node height":"Node "+height;
+        if(scan.optString("problem").equals("wallet-checkpoint-locked"))return "Unlock to resume the encrypted checkpoint";
+        if(scan.optString("problem").equals("wallet-node-behind"))
+            return "Node behind · "+height+(scan.isNull("previousVerifiedHeight")?"":" · Previously verified "+scan.optLong("previousVerifiedHeight"));
+        String text="Verified "+scan.optLong("verifiedHeight")+" · Scanned "+scan.optLong("scannedHeight");
+        if(scan.optInt("backgroundTotal")>0&&!scan.isNull("backgroundSynced"))
+            text+=" · Other wallets "+scan.optInt("backgroundSynced")+"/"+scan.optInt("backgroundTotal");
+        return text;
     }
 
     void updateWallet(JSONObject balance,String freshness,boolean cached){
@@ -566,6 +609,13 @@ final class WalletPane {
     }
 
     void updateConnectionSummary(String label,String name,String height,String contact,String problem){
+        if(homeProgress!=null){
+            setText(connectionNode,name);
+            String message=problem.isEmpty()&&!label.equals("Connected")?label:problem;
+            setText(connectionProblem,message);
+            setVisible(connectionProblem,!message.isEmpty());
+            return;
+        }
         if(connectionPanel==null)return;
         var signalText=(TextView)connectionSignal.getChildAt(1);
         if(!label.contentEquals(signalText.getText())){
@@ -580,12 +630,12 @@ final class WalletPane {
 
     private void recentActivity(){
         var bar=ui.row();
-        ui.expand(bar,ui.label("Recent activity",19,ui.p.text(),true));
+        ui.expand(bar,ui.label("Recent activity",17,ui.p.text(),true));
         var all=ui.label("View all activity",12,ui.p.teal(),true);
         all.setGravity(Gravity.CENTER_VERTICAL);all.setMinimumHeight(ui.dp(44));
         ui.clickable(all,"View all activity",ui.p.canvas(),0,()->input.action("ACTIVITY"));
         ui.adjacent(bar,all,false);
-        ui.add(content,bar,12);
+        ui.add(content,bar,5);
         recentList=ui.card(9);
         ui.add(content,recentList,1);
         updateRecent(a.history);

@@ -1434,7 +1434,7 @@ impl Wallet {
                 } else {
                     "Activity"
                 },
-                21.,
+                if recent { 17. } else { 21. },
                 theme.ink,
             ));
             if recent {
@@ -1499,7 +1499,7 @@ impl Wallet {
         };
         let mut receiving = false;
         let mut detail = None;
-        card(ui, theme, 16, |ui| {
+        card(ui, theme, if recent { 9 } else { 16 }, |ui| {
             if visible_len == 0 {
                 ui.label(
                     RichText::new(if self.activity.is_null() {
@@ -1523,7 +1523,7 @@ impl Wallet {
             };
             let width = ui.available_width();
             let wide = width > 670.;
-            if wide {
+            if wide && !recent {
                 self.table_cells(
                     ui,
                     theme,
@@ -1533,7 +1533,13 @@ impl Wallet {
                 );
                 ui.separator();
             }
-            let row_height = if wide { ACTIVITY_WIDE_ROW_HEIGHT } else { 56. };
+            let row_height = if wide && recent {
+                40.
+            } else if wide {
+                ACTIVITY_WIDE_ROW_HEIGHT
+            } else {
+                56.
+            };
             let (_, list_rect) = ui.allocate_space(vec2(width, row_height * visible_len as f32));
             let clip = ui.clip_rect();
             let first =
@@ -1587,7 +1593,16 @@ impl Wallet {
                 let mut row_ui = ui.new_child(
                     UiBuilder::new()
                         .id_salt(("history row", id, index))
-                        .max_rect(bounds.shrink2(vec2(0., if wide { 4. } else { 7. })))
+                        .max_rect(bounds.shrink2(vec2(
+                            0.,
+                            if wide && recent {
+                                2.
+                            } else if wide {
+                                4.
+                            } else {
+                                7.
+                            },
+                        )))
                         .layout(Layout::top_down(Align::Min)),
                 );
                 row_ui.set_clip_rect(bounds.intersect(clip));
@@ -1605,12 +1620,23 @@ impl Wallet {
                 } else {
                     format!("{money} CRN")
                 };
-                let status = activity_status(row);
+                let status =
+                    if recent && row["status"] != "immature" && activity_status(row) == "Confirmed"
+                    {
+                        let count = row["confirmations"].as_u64().unwrap_or_default();
+                        if count == 1 {
+                            "1 confirmation".to_owned()
+                        } else {
+                            format!("{count} confirmations")
+                        }
+                    } else {
+                        activity_status(row).to_owned()
+                    };
                 if wide {
                     self.table_cells(
                         ui,
                         theme,
-                        &[&date, kind, &amount, status],
+                        &[&date, kind, &amount, &status],
                         width,
                         Some(glyph),
                     );
@@ -2316,6 +2342,7 @@ impl Wallet {
             {"id":"fixture-stopped","active":false,"local":true,"name":"Backup Test Node"}
         ]);
         app.contact = Some(cairn::now() - 180);
+        app.node["walletSync"] = json!({"verifiedHeight":1248460,"scannedHeight":1248460,"complete":true,"backgroundSynced":1,"backgroundTotal":1});
         app.activity = json!({"entries":[
             {"time":1795342080u64,"net":"185000000000","status":"pending","confirmations":0,
              "txid":"8b2eac33769a9ee50b1b6592beae47511e6c4d2686beabd4214e878728d7ab92"},
