@@ -185,15 +185,15 @@ fn overview(app: &mut MinerApp, ui: &mut Ui, theme: Theme, snapshot: &Snapshot) 
                 ui.spacing_mut().item_spacing.y = 5.;
                 icon_label(ui, theme, Icon::Reward, "Block candidate");
                 if let Some(template) = &snapshot.template {
-                    ui.horizontal_wrapped(|ui| {
-                        row(ui, theme, "Height", &template.header.height.to_string());
-                        row(
-                            ui,
-                            theme,
-                            "Payments",
-                            &template.offered_transactions.to_string(),
-                        );
-                    });
+                    row(
+                        ui,
+                        theme,
+                        "Height",
+                        &format!(
+                            "{} · {} payments",
+                            template.header.height, template.offered_transactions
+                        ),
+                    );
                     row(
                         ui,
                         theme,
@@ -211,15 +211,16 @@ fn overview(app: &mut MinerApp, ui: &mut Ui, theme: Theme, snapshot: &Snapshot) 
                         &format!("{} grains", template.offered_fees),
                     );
                     row(ui, theme, "Provider", &template.source.endpoint.to_string());
-                    ui.horizontal_wrapped(|ui| {
-                        row(
-                            ui,
-                            theme,
-                            "Template latency",
-                            &format!("{:.0} ms", template.request_time.as_secs_f64() * 1000.),
-                        );
-                        row(ui, theme, "Nodes", &snapshot.peers.to_string());
-                    });
+                    row(
+                        ui,
+                        theme,
+                        "Template latency",
+                        &format!(
+                            "{:.0} ms · {} nodes",
+                            template.request_time.as_secs_f64() * 1000.,
+                            snapshot.peers
+                        ),
+                    );
                 } else {
                     ui.label(
                         RichText::new(if active {
@@ -241,26 +242,27 @@ fn overview(app: &mut MinerApp, ui: &mut Ui, theme: Theme, snapshot: &Snapshot) 
     ui.add_space(6.);
     style::card(ui, theme, 10, |ui| {
         ui.spacing_mut().item_spacing.y = 5.;
-        ui.horizontal_wrapped(|ui| {
-            ui.label(style::heading("Session results", 15., theme.ink));
-            let mut fees = 0u128;
-            let mut payments = 0usize;
-            let mut blocks = 0usize;
-            for item in &snapshot.activity {
-                if let ActivityKind::Accepted { details, .. } = item.kind {
-                    fees += u128::from(details.fees);
-                    payments += details.transactions.saturating_sub(1);
-                    blocks += 1;
-                }
+        ui.label(style::heading("Session results", 15., theme.ink));
+        let mut fees = 0u128;
+        let mut payments = 0usize;
+        let mut blocks = 0usize;
+        for item in &snapshot.activity {
+            if let ActivityKind::Accepted { details, .. } = item.kind {
+                fees += u128::from(details.fees);
+                payments += details.transactions.saturating_sub(1);
+                blocks += 1;
             }
-            if blocks > 0 {
-                row(ui, theme, "Recent blocks", &blocks.to_string());
-                row(ui, theme, "Recent payments", &payments.to_string());
-                row(ui, theme, "Recent fees", &format!("{fees} grains"));
-            } else {
-                ui.label(RichText::new("No accepted blocks yet").color(theme.quiet));
-            }
-        });
+        }
+        if blocks > 0 {
+            ui.label(
+                RichText::new(format!(
+                    "Last {blocks} blocks · {payments} payments · {fees} grains in fees"
+                ))
+                .color(theme.ink),
+            );
+        } else {
+            ui.label(RichText::new("No accepted blocks yet").color(theme.quiet));
+        }
         if let Some(reason) = snapshot.stop_reason {
             style::signal(ui, theme, reason, theme.amber, 13.);
         } else if !snapshot.note.is_empty() && active {
@@ -274,7 +276,7 @@ fn overview(app: &mut MinerApp, ui: &mut Ui, theme: Theme, snapshot: &Snapshot) 
                 height, details, ..
             } = latest.kind
         {
-            ui.horizontal_wrapped(|ui| {
+            style::control_row(ui, |ui| {
                 ui.label(style::heading(
                     format!("Block {height} accepted"),
                     14.,
