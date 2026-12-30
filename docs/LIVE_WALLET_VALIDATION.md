@@ -44,6 +44,14 @@ The Windows update helper passed 12 deterministic checks covering version orderi
 
 Windows packaging also requires the native tests and release build in `wallet-ui/desktop/Cargo.toml`. Android uses `tools/build-android.ps1` with the pinned Android NDK. Confirmed synchronization with older WalletSync servers uses the existing status and compact filter commands. Pending data is unavailable unless the endpoint supports the new commands and the configured trust policy is satisfied.
 
+## Payment details and startup in 0.9.20
+
+Opening a payment fetches its signing address on demand. Public and Trusted wallets match a confirmed transaction to their scanned history and verify the block commitment and the transaction signatures. Pending payments use the signed local outbox or a current pending feed with the same source threshold as the balance. An address identifies a signer, not a person. A payment can have several signers. The lookup does not change the balance or authorize a spend.
+
+Save an address from Send. The recipient list is shared by wallets in this installation on the same network. Each entry contains a validated address and a display name. These labels and addresses are local settings in plaintext, outside the encrypted wallet backup. The app hides the list on lock. Renaming cannot change the underlying address. Always review the complete destination before authorizing.
+
+A fresh locked foreground session with an encrypted header checkpoint reports **Unlock to resume**. It has no authenticated checkpoint height yet. Unlocking opens and validates the checkpoint, checks the current chain and resumes scanning. An existing in-memory scan can continue when locked. Explicit background jobs can scan independently of the foreground display.
+
 ## Cached balances and verified headers
 
 The wallet saves its last successfully synchronized balance with the chain height and time. It can show that balance after password verification while offline or catching up. The display labels the balance and leaves the pending amount unavailable until a live update. Reviewing and signing a payment still use the existing live wallet checks.

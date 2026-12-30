@@ -1006,6 +1006,69 @@ fn address_only_wallet_trust_is_explicit_persistent_and_bound_to_the_review() {
 }
 
 #[test]
+fn recipients_are_network_scoped_and_survive_restart_without_changing_the_address() {
+    let profile = Profile::new();
+    let password = b"recipient fixture password";
+    let mut wallet = Workspace::open(&profile.0, "regtest").unwrap();
+    wallet
+        .execute(json!({"op":"create-wallet","name":"Test"}), password)
+        .unwrap();
+    let address = crypto::address(Network::Regtest, &[4; 64]);
+    let save = json!({"op":"save-recipient","address":address,"name":"Alice"});
+    assert!(wallet.execute(save.clone(), &[]).is_err());
+    wallet.execute(json!({"op":"unlock"}), password).unwrap();
+    for invalid in [
+        crypto::address(Network::Testnet, &[4; 64]),
+        "invalid".into(),
+    ] {
+        assert!(
+            wallet
+                .execute(
+                    json!({"op":"save-recipient","address":invalid,"name":"Bob"}),
+                    &[]
+                )
+                .is_err()
+        );
+    }
+    wallet.execute(save.clone(), &[]).unwrap();
+    assert!(wallet.execute(save, &[]).is_err());
+    for invalid in [" ", "bad\u{202e}label"] {
+        assert!(
+            wallet
+                .execute(
+                    json!({"op":"rename-recipient","address":address,"name":invalid}),
+                    &[]
+                )
+                .is_err()
+        );
+    }
+    wallet
+        .execute(
+            json!({"op":"rename-recipient","address":address,"name":"New name"}),
+            &[],
+        )
+        .unwrap();
+    drop(wallet);
+    let mut wallet = Workspace::open(&profile.0, "regtest").unwrap();
+    assert!(wallet.execute(json!({"op":"workspace"}), &[]).unwrap()["recipients"].is_null());
+    let state = wallet.execute(json!({"op":"unlock"}), password).unwrap();
+    assert_eq!(
+        state["recipients"],
+        json!([{"address":address,"name":"New name"}])
+    );
+    let removed = wallet
+        .execute(json!({"op":"remove-recipient","address":address}), &[])
+        .unwrap();
+    assert_eq!(removed["recipients"], json!([]));
+    assert_eq!(
+        wallet
+            .execute(json!({"op":"switch-network","network":"testnet"}), &[])
+            .unwrap()["recipients"],
+        Value::Null
+    );
+}
+
+#[test]
 fn sync_all_wallets_preserves_selection_and_promotes_only_the_matching_scan() {
     let profile = Profile::new();
     let network = Network::Regtest;
@@ -1279,6 +1342,13 @@ fn shared_client_connects_mines_and_sends_with_an_independent_identity() {
         .execute(json!({"op":"payment-status","txid":receipt["txid"]}), &[])
         .unwrap();
     assert_eq!(payment["state"], "mempool");
+    let sender = wallet
+        .execute(
+            json!({"op":"transaction-sender","txid":receipt["txid"],"height":0}),
+            &[],
+        )
+        .unwrap();
+    assert_eq!(sender["sender"], first["view"]["address"]);
     let draft = wallet
         .execute(
             json!({"op":"prepare","address":destination,"amount":"0.75","fee":"500"}),
@@ -1293,6 +1363,14 @@ fn shared_client_connects_mines_and_sends_with_an_independent_identity() {
     let snapshot = wallet.execute(json!({"op":"wallet-view"}), &[]).unwrap();
     let entries = snapshot["history"]["entries"].as_array().unwrap();
     assert_eq!(snapshot["balance"]["reserved"], "10000000000");
+    let reward = entries.iter().find(|row| row["coinbase"] == true).unwrap();
+    let details = wallet
+        .execute(
+            json!({"op":"transaction-sender","txid":reward["txid"],"height":reward["height"]}),
+            &[],
+        )
+        .unwrap();
+    assert_eq!(details["sender"], "Mining reward");
     assert!(entries.iter().any(|row| row["txid"] == second["txid"]
         && row["net"] == "-75000500"
         && row["local"] == true
@@ -1725,6 +1803,13 @@ fn public_wallet_verifies_and_reserves_payments_without_an_authorized_identity()
         "trusted receiving wallet showed pending after {:?}",
         pending_started.elapsed()
     );
+    let sender = receiver
+        .execute(
+            json!({"op":"transaction-sender","txid":receipt["txid"],"height":0}),
+            &[],
+        )
+        .unwrap();
+    assert_eq!(sender["sender"], public_restart["view"]["address"]);
     let unchanged =
         json!({"op":"refresh","wallet":true,"follow":true,"known":received["revision"]});
     assert_eq!(receiver.execute(unchanged, &[]).unwrap()["unchanged"], true);
@@ -1858,6 +1943,21 @@ fn public_wallet_verifies_and_reserves_payments_without_an_authorized_identity()
         received["view"]["history"]["entries"][0]["status"],
         "confirmed"
     );
+    let sender = receiver
+        .execute(
+            json!({"op":"transaction-sender","txid":receipt["txid"],"height":tip.height}),
+            &[],
+        )
+        .unwrap();
+    assert_eq!(sender["sender"], public_restart["view"]["address"]);
+    assert!(
+        receiver
+            .execute(
+                json!({"op":"transaction-sender","txid":receipt["txid"],"height":tip.height-1}),
+                &[]
+            )
+            .is_err()
+    );
     let payment = wallet
         .execute(json!({"op":"payment-status","txid":receipt["txid"]}), &[])
         .unwrap();
@@ -1895,6 +1995,26 @@ fn public_wallet_verifies_and_reserves_payments_without_an_authorized_identity()
     });
     drop(wallet);
     let mut reopened = Workspace::open(&profile.0, network.name()).unwrap();
+    let cold = reopened
+        .execute(
+            json!({"op":"refresh","wallet":true,"lockedScan":true,"follow":true}),
+            &[],
+        )
+        .unwrap();
+    assert_eq!(
+        cold["node"]["walletSync"]["problem"],
+        "wallet-checkpoint-locked"
+    );
+    assert!(cold["node"]["walletSync"]["verifiedHeight"].is_null());
+    assert!(cold["view"].is_null());
+    assert!(
+        reopened
+            .execute(
+                json!({"op":"transaction-sender","txid":receipt["txid"],"height":tip.height}),
+                &[]
+            )
+            .is_err()
+    );
     let resumed = reopened.execute(json!({"op":"unlock"}), password).unwrap();
     let id = resumed["walletId"].as_str().unwrap();
     let cache_root = profile.0.join("wallet-workspace-v1/regtest");

@@ -20,7 +20,7 @@ import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
 import java.time.Instant;
-import java.time.ZoneOffset;
+import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
@@ -352,7 +352,7 @@ final class WalletPane {
     enum HeaderState {
         CONNECTED("Connected"), SYNCING("Syncing"), WAITING("Waiting for peers"),
         WALLET_SYNCING("Wallet syncing"), WALLET_WAITING("Waiting for nodes"),
-        WALLET_PAUSED("Scan paused"),
+        UNLOCK_TO_RESUME("Unlock to resume"), WALLET_PAUSED("Scan paused"),
         STALLED("Sync stalled"), CHECKING_CHAIN("Checking chain"), CHAIN_OFFLINE("Chain offline"),
         OFFLINE("Offline"), RETRYING("Reconnecting"), BEHIND("Node behind"),
         CHECKING("Checking"), NO_NODE("No node");
@@ -365,7 +365,7 @@ final class WalletPane {
                 case CONNECTED,SYNCING,WAITING,STALLED,CHECKING_CHAIN,CHAIN_OFFLINE,BEHIND,WALLET_SYNCING->palette.green();
                 case OFFLINE->palette.red();
                 case NO_NODE->palette.quiet();
-                case CHECKING,RETRYING,WALLET_WAITING,WALLET_PAUSED->palette.amber();
+                case CHECKING,RETRYING,WALLET_WAITING,WALLET_PAUSED,UNLOCK_TO_RESUME->palette.amber();
             };
         }
     }
@@ -394,6 +394,7 @@ final class WalletPane {
                 case ""->HeaderState.WALLET_SYNCING;
                 case "wallet-filter-quorum-unavailable"->HeaderState.WALLET_WAITING;
                 case "wallet-node-behind"->HeaderState.BEHIND;
+                case "wallet-checkpoint-locked"->HeaderState.UNLOCK_TO_RESUME;
                 default->HeaderState.WALLET_PAUSED;
             };
         }
@@ -918,7 +919,7 @@ final class WalletPane {
 
     static String activityDate(long time,long height){
         if(time<=0||time>253402300799L)return height>0?"Block "+height:"—";
-        return DateTimeFormatter.ofPattern("MMM d · HH:mm",Locale.getDefault()).withZone(ZoneOffset.UTC)
+        return DateTimeFormatter.ofPattern("MMM d · HH:mm",Locale.getDefault()).withZone(ZoneId.systemDefault())
             .format(Instant.ofEpochSecond(time));
     }
 

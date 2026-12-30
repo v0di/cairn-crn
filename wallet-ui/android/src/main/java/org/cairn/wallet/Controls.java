@@ -165,8 +165,7 @@ final class Controls {
             ui.add(body,ui.label("No wallets found. Add a .wallet file to the wallet directory, or create or restore one.",13,ui.p.quiet(),false),6);
             return;
         }
-        var config=owner.getResources().getConfiguration();
-        boolean wrap=config.screenWidthDp<(inDialog?430:360)||config.fontScale>1.2f;
+        boolean compact=inDialog||owner.getResources().getConfiguration().screenWidthDp<390;
         for(int pass=0;pass<2;pass++){
             boolean current=pass==0;
             for(int i=0;i<list.length();i++){
@@ -194,19 +193,30 @@ final class Controls {
                     ui.add(identity,text,2);
                 }
                 ui.expand(line,identity);
-                var controls=wrap?ui.row():line;
-                if(wrap)controls.setGravity(Gravity.END);
+                var controls=line;
                 controls.addView(ui.iconButton(unlocked?LOCK_OPEN:LOCK,(unlocked?"Lock ":"Unlock ")+name,
                     ()->{owner.dismissWalletPicker();if(unlocked)owner.lockFromMenu();else owner.selectWallet(id);}));
                 var copy=ui.iconButton(COPY,"Copy full address for "+name,()->owner.copy(address,"Address copied"));
                 copy.setEnabled(!address.isEmpty());
                 if(address.isEmpty())copy.setAlpha(.45f);
                 controls.addView(copy);
+                if(compact){
+                    controls.addView(ui.iconButton(MORE,"Manage "+name,()->{
+                        owner.dismissWalletPicker();
+                        owner.choice(name,List.of("Rename wallet","Back up wallet","Delete wallet"),index->{
+                            switch(index){
+                                case 0->owner.rename(row,true);
+                                case 1->owner.backup(row);
+                                case 2->owner.removeWallet(row);
+                            }
+                        });
+                    }));
+                }else{
                 controls.addView(ui.iconButton(PENCIL,"Rename "+name,()->owner.rename(row,true)));
                 controls.addView(ui.iconButton(BACKUP,"Back up "+name,()->owner.backup(row)));
                 controls.addView(ui.iconButton(TRASH,"Permanently delete "+name,ui.p.red(),()->owner.removeWallet(row)));
+                }
                 ui.add(panel,line,0);
-                if(wrap)ui.add(panel,controls,0);
                 ui.add(body,panel,5);
             }
         }
@@ -344,7 +354,10 @@ final class Controls {
         String balance=owner.funds();
         pane.pair(details,"Available balance",owner.hidden?"•••••":WalletPane.money(balance),true);
         field(ui,details,"Recipient address",owner.recipient,InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_MULTI_LINE,value->{owner.recipient=value;owner.editFeeDraft();});
-        button(ui,details,"Scan address",SCAN,false,owner::startScan);
+        var tools=ui.row();
+        ui.adjacent(tools,ui.button("Scan address",SCAN,false,owner::startScan),true);
+        ui.adjacent(tools,ui.button("Recipients",null,false,owner::recipients),true);
+        ui.add(details,tools,6);
         if(!owner.sendMaximum)field(ui,details,"Amount in CRN",owner.amount,InputType.TYPE_CLASS_NUMBER|InputType.TYPE_NUMBER_FLAG_DECIMAL,value->{owner.amount=value;owner.editFeeDraft();});
         else description(ui,details,"The review will show the maximum send amount after fees.");
         button(ui,details,owner.sendMaximum?"Enter an amount":"Use maximum",null,false,()->{
@@ -573,8 +586,22 @@ final class Controls {
         String id=row.optString("txid");ui.add(panel,ui.identifier(id),6);
         button(ui,panel,"Copy ID",COPY,true,()->owner.copy(id,"Transaction ID copied"));
         if(row.optLong("time")>0)pane.pair(panel,"Recorded at",WalletPane.activityDate(row),false);
-        if(row.optLong("height")>0)
-            pane.pair(panel,"Block height",Long.toString(row.optLong("height")),true);
+        if(!row.optBoolean("coinbase")){
+            String sender=row.optString("sender","Checking…");
+            description(ui,panel,"Sender");
+            if(sender.length()>100){
+                ui.add(panel,ui.identifier(sender),4);
+                button(ui,panel,"Copy sender",COPY,false,()->owner.copy(sender,"Sender copied"));
+                if(!row.optString("net").startsWith("-"))
+                    button(ui,panel,"Pay this address",SEND,false,()->{
+                        owner.recipient=sender;
+                        owner.amount="";
+                        owner.sendMaximum=false;
+                        owner.navigate(WalletPane.Screen.SEND);
+                        owner.editFeeDraft();
+                    });
+            }else description(ui,panel,sender);
+        }
         if(row.optBoolean("local")&&row.optLong("confirmations")==0)
             button(ui,panel,"Check payment",null,false,()->owner.checkPayment(id));
         if(row.has("fee")&&!row.isNull("fee"))

@@ -155,7 +155,30 @@ pub struct Transaction {
     witnesses: Vec<Witness>,
 }
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(crate) enum Sender {
+    Address(Digest),
+    Multiple,
+    Reward,
+}
+
 impl Transaction {
+    // Call only for validated transactions or after verifying the witnesses.
+    pub(crate) fn sender(&self) -> Sender {
+        let mut owners = self
+            .witnesses
+            .iter()
+            .map(|w| crypto::owner(self.body.network, &w.key));
+        let Some(first) = owners.next() else {
+            return Sender::Reward;
+        };
+        if owners.all(|owner| owner == first) {
+            Sender::Address(first)
+        } else {
+            Sender::Multiple
+        }
+    }
+
     pub fn authorize(body: Body, keys: &[&SpendingKey]) -> Result<Self> {
         body.validate()?;
         require(keys.len() == body.inputs.len(), "witness-count")?;
@@ -257,6 +280,44 @@ impl Transaction {
             crypto::verify(&witness.key, message, &witness.signature),
             "invalid-signature",
         )
+    }
+}
+
+#[cfg(test)]
+mod sender_tests {
+    use super::*;
+    #[test]
+    fn one_address_across_multiple_inputs_and_distinct_signers() {
+        let network = Network::Regtest;
+        let key = |byte| SpendingKey::from_seed(&zeroize::Zeroizing::new([byte; 32]));
+        let a = key(1);
+        let b = key(2);
+        let owner = crypto::owner(network, &a.public_key());
+        let mut body = Body {
+            network,
+            height: 0,
+            extra: 0,
+            inputs: vec![
+                Outpoint {
+                    txid: [1; 64],
+                    index: 0,
+                },
+                Outpoint {
+                    txid: [2; 64],
+                    index: 0,
+                },
+            ],
+            outputs: vec![Output { amount: 1, owner }],
+        };
+        let transaction = Transaction::authorize(body.clone(), &[&a, &a]).unwrap();
+        transaction.verify_template_signatures().unwrap();
+        assert!(transaction.sender() == Sender::Address(owner));
+        let other = Transaction::authorize(body.clone(), &[&a, &b]).unwrap();
+        other.verify_template_signatures().unwrap();
+        assert!(other.sender() == Sender::Multiple);
+        body.height = 1;
+        body.inputs.clear();
+        assert!(Transaction::authorize(body, &[]).unwrap().sender() == Sender::Reward);
     }
 }
 

@@ -505,7 +505,6 @@ impl NodeApp {
             self.nodes.0.len() - 1
         };
         self.select(index);
-        self.screen = Screen::Overview;
         Ok(())
     }
 
@@ -636,7 +635,6 @@ impl NodeApp {
         self.services = defaults.services;
         self.open_peers = defaults.open_peers;
         self.setup_open = true;
-        self.screen = Screen::Network;
     }
 
     fn prepare_restart(&mut self, index: usize) {
@@ -665,7 +663,6 @@ impl NodeApp {
         self.password = Zeroizing::default();
         self.reveal_password = false;
         self.error.clear();
-        self.screen = Screen::Network;
     }
 
     fn stop(&self) {
@@ -1197,6 +1194,18 @@ mod tests {
                 .to_string()
                 .contains("listen IP")
         );
+    }
+
+    #[test]
+    fn node_setup_stays_on_the_current_screen() {
+        for screen in [Screen::Overview, Screen::Network] {
+            let mut app = fixture::example(screen, egui::ThemePreference::Dark);
+            app.add_node();
+            assert!(app.setup_open && app.screen == screen);
+            app.close_setup();
+            app.prepare_restart(0);
+            assert!(app.setup_open && app.screen == screen);
+        }
     }
 
     #[test]

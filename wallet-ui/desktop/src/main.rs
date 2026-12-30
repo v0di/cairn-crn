@@ -331,6 +331,7 @@ impl Wallet {
         self.remote_form = None;
         self.local_node_picker = false;
         self.profile["address"] = Value::Null;
+        self.profile["recipients"] = Value::Null;
         self.profile["uncertain"] = Value::Null;
         self.profile["locked"] = json!(true);
     }
@@ -491,7 +492,12 @@ impl Wallet {
                             self.next_refresh = Instant::now();
                         }
                     }
-                    if !matches!(reply.kind, "node-status" | "wallet-view" | "payment-status") {
+                    if reply.kind == "transaction-sender" {
+                        self.forms.detail["sender"] = json!("Unavailable");
+                    } else if !matches!(
+                        reply.kind,
+                        "node-status" | "wallet-view" | "payment-status"
+                    ) {
                         if reply.kind == "send" && self.page == Page::Authorize {
                             self.reviewed = Value::Null;
                             self.page = Page::Details;
@@ -854,6 +860,7 @@ impl Wallet {
                             match self.node["walletSync"]["problem"].as_str() {
                                 Some("wallet-filter-quorum-unavailable") => "Waiting for nodes",
                                 Some("wallet-node-behind") => "Node catching up",
+                                Some("wallet-checkpoint-locked") => "Unlock to resume",
                                 Some("wallet-history-pruned") => "Archival node needed",
                                 Some(_) => "Scan paused",
                                 None => "Wallet syncing",
@@ -1203,6 +1210,9 @@ impl Wallet {
                     }
                     Some("wallet-history-pruned") => {
                         "A historical block was pruned. Add an archival wallet-sync node to continue."
+                    }
+                    Some("wallet-checkpoint-locked") => {
+                        "Unlock to resume from the encrypted checkpoint."
                     }
                     Some(_) => "Wallet scan interrupted. Retrying.",
                     None => "Verifying headers and scanning filters",
@@ -1632,6 +1642,13 @@ impl Wallet {
         if let Some(row) = detail {
             self.forms.detail = row;
             self.forms.detail_open = true;
+            let row = &self.forms.detail;
+            if row["coinbase"] != true && row["txid"].is_string() {
+                self.call(
+                    "transaction-sender",
+                    json!({"op":"transaction-sender","txid":row["txid"],"height":row["height"]}),
+                );
+            }
         }
         if !recent && self.activity["cursor"].is_string() && !self.showing_snapshot {
             if self.busy == Some("history") {
@@ -2005,6 +2022,9 @@ fn wallet_syncing(node: &Value) -> bool {
 }
 
 fn wallet_sync_details(node: &Value) -> String {
+    if node["walletSync"]["problem"] == "wallet-checkpoint-locked" {
+        return "Unlock to resume from the encrypted checkpoint.".into();
+    }
     if node["state"] == "connected"
         && node["walletSync"]["problem"] == "wallet-node-behind"
         && let (Some(height), Some(verified)) = (
@@ -2110,6 +2130,10 @@ fn public_error(code: &str) -> &str {
         }
         "node-launch-timeout" => "Startup timed out. Check the node settings and try again.",
         "auto-lock-save" => "The auto-lock preference could not be saved.",
+        "recipient-already-saved" => "This address is already saved. Rename it instead.",
+        "recipient-not-found" => {
+            "The recipient is no longer saved. Reopen the wallet to refresh the list."
+        }
         "name-length-or-character" => {
             "Enter a name up to 48 characters without control characters."
         }
@@ -2343,7 +2367,14 @@ impl Wallet {
             }
             "transaction" => {
                 app.forms.detail = app.activity["entries"][1].clone();
+                app.forms.detail["height"] = json!(1248435);
+                app.forms.detail["sender"] = json!(crypto::address(network, &[94; 64]));
                 app.forms.detail_open = true;
+            }
+            "send" => {
+                app.forms.recipient = crypto::address(network, &[94; 64]);
+                app.profile["recipients"] =
+                    json!([{"name":"Shared expenses","address":app.forms.recipient}]);
             }
             "network-wallet-setup" => {
                 app.pending_network = Some(NetworkSetup {
@@ -2554,6 +2585,29 @@ use cairn_wallet_desktop::headless_frame;
 
 #[cfg(test)]
 mod interface_tests {
+    #[test]
+    fn sender_lookup_is_bound_to_the_current_transaction_and_height() {
+        let ctx = egui::Context::default();
+        let mut app = Wallet::new(&ctx, PathBuf::new());
+        app.forms.detail_open = true;
+        app.forms.detail = json!({"txid":"active","height":7});
+        for reply in [
+            json!({"txid":"stale","height":7,"sender":"old"}),
+            json!({"txid":"active","height":5,"sender":"old"}),
+        ] {
+            app.apply_route_reply("transaction-sender", reply);
+            assert!(app.forms.detail["sender"].is_null());
+        }
+        app.apply_route_reply(
+            "transaction-sender",
+            json!({"txid":"active","height":7,"sender":"Multiple senders"}),
+        );
+        assert_eq!(app.forms.detail["sender"], "Multiple senders");
+        app.profile["recipients"] = json!([{"name":"Private"}]);
+        app.clear_private();
+        assert!(app.profile["recipients"].is_null());
+    }
+
     #[test]
     fn transaction_detail_distinguishes_an_unconfirmed_payment_from_a_block() {
         let ctx = egui::Context::default();
@@ -2835,6 +2889,8 @@ mod interface_tests {
 
     #[test]
     fn wallet_sync_tooltip_uses_verified_and_scanned_heights_only_when_active() {
+        let locked = json!({"state":"connected","walletSync":{"complete":false,"problem":"wallet-checkpoint-locked"}});
+        assert!(wallet_sync_details(&locked).contains("Unlock to resume"));
         let mut node = json!({"state":"connected","walletSync":{
             "complete":false,"scannedHeight":42,"verifiedHeight":61
         }});

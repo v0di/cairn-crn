@@ -141,7 +141,9 @@ fn overview(app: &mut MinerApp, ui: &mut Ui, theme: Theme, snapshot: &Snapshot) 
                             .color(theme.balance_quiet),
                     );
                 });
-                hash_chart(ui, theme, snapshot);
+                if !snapshot.samples.is_empty() {
+                    hash_chart(ui, theme, snapshot);
+                }
                 ui.horizontal_wrapped(|ui| {
                     ui.label(
                         RichText::new(format!("{} hashes", snapshot.hashes))
@@ -153,6 +155,26 @@ fn overview(app: &mut MinerApp, ui: &mut Ui, theme: Theme, snapshot: &Snapshot) 
                     );
                     ui.label(RichText::new(elapsed(snapshot.elapsed)).color(theme.balance_quiet));
                 });
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        RichText::new(format!(
+                            "{} · {} CPU workers",
+                            network_name(app.network),
+                            app.workers
+                        ))
+                        .color(theme.balance_quiet),
+                    );
+                    ui.label(
+                        RichText::new(format!(
+                            "{} configured nodes",
+                            app.endpoints
+                                .iter()
+                                .filter(|p| p.network == app.network)
+                                .count()
+                        ))
+                        .color(theme.balance_quiet),
+                    );
+                });
                 if !active {
                     start_or_configure(app, ui, theme);
                 }
@@ -160,96 +182,83 @@ fn overview(app: &mut MinerApp, ui: &mut Ui, theme: Theme, snapshot: &Snapshot) 
         },
         |app, ui| {
             style::card(ui, theme, 12, |ui| {
-                icon_label(ui, theme, Icon::Cpu, "Miner resources");
-                let sample = if active {
-                    snapshot.hardware
+                ui.spacing_mut().item_spacing.y = 5.;
+                icon_label(ui, theme, Icon::Reward, "Block candidate");
+                if let Some(template) = &snapshot.template {
+                    ui.horizontal_wrapped(|ui| {
+                        row(ui, theme, "Height", &template.header.height.to_string());
+                        row(
+                            ui,
+                            theme,
+                            "Payments",
+                            &template.offered_transactions.to_string(),
+                        );
+                    });
+                    row(
+                        ui,
+                        theme,
+                        "Subsidy",
+                        &format!(
+                            "{}.{:08} CRN",
+                            template.subsidy / 100_000_000,
+                            template.subsidy % 100_000_000
+                        ),
+                    );
+                    row(
+                        ui,
+                        theme,
+                        "Fees",
+                        &format!("{} grains", template.offered_fees),
+                    );
+                    row(ui, theme, "Provider", &template.source.endpoint.to_string());
+                    ui.horizontal_wrapped(|ui| {
+                        row(
+                            ui,
+                            theme,
+                            "Template latency",
+                            &format!("{:.0} ms", template.request_time.as_secs_f64() * 1000.),
+                        );
+                        row(ui, theme, "Nodes", &snapshot.peers.to_string());
+                    });
                 } else {
-                    Default::default()
-                };
-                let missing = || "—".to_owned();
-                let stats = egui::Grid::new("resources")
-                    .num_columns(2)
-                    .spacing(vec2(14., 4.));
-                stats.show(ui, |ui| {
-                    for (title, value) in [
-                        (
-                            "Process CPU",
-                            sample
-                                .cpu_percent
-                                .map_or_else(missing, |v| format!("{v:.1}%")),
-                        ),
-                        (
-                            "Resident memory",
-                            sample.resident.map_or_else(missing, |v| {
-                                format!("{:.1} MiB", v as f64 / 1048576.)
-                            }),
-                        ),
-                        (
-                            "CPU clock",
-                            sample
-                                .clock_mhz
-                                .map_or_else(missing, |v| format!("{v} MHz")),
-                        ),
-                        (
-                            "CPU temperature",
-                            sample
-                                .temperature
-                                .map_or_else(missing, |v| format!("{v:.1} °C")),
-                        ),
-                        (
-                            "Power",
-                            sample.ac.map_or_else(missing, |ac| {
-                                let source = if ac { "Plugged in" } else { "Battery" };
-                                sample
-                                    .battery
-                                    .map_or_else(|| source.into(), |p| format!("{source} · {p}%"))
-                            }),
-                        ),
-                        ("Workers", format!("{} / {}", app.workers, app.cpu_capacity)),
-                    ] {
-                        ui.label(RichText::new(title).color(theme.quiet));
-                        ui.label(style::heading(value, 14., theme.ink));
-                        ui.end_row();
+                    ui.label(
+                        RichText::new(if active {
+                            "Checking the chain for a mining template."
+                        } else {
+                            "Start mining to see the next block and its fees."
+                        })
+                        .color(theme.quiet),
+                    );
+                    if !app.reward.is_empty() {
+                        ui.label(RichText::new("Reward address").color(theme.quiet));
+                        ui.add(egui::Label::new(&app.reward).truncate())
+                            .on_hover_text(&app.reward);
                     }
-                });
-                ui.label(
-                    RichText::new(if active {
-                        "—  Reading unavailable"
-                    } else {
-                        "Live readings appear while mining."
-                    })
-                    .size(12.)
-                    .color(theme.quiet),
-                );
+                }
             });
         },
     );
     ui.add_space(6.);
     style::card(ui, theme, 10, |ui| {
+        ui.spacing_mut().item_spacing.y = 5.;
         ui.horizontal_wrapped(|ui| {
-            row(
-                ui,
-                theme,
-                "Candidate",
-                &snapshot
-                    .height
-                    .map_or_else(|| "—".into(), |h| h.to_string()),
-            );
-            row(ui, theme, "Nodes", &snapshot.peers.to_string());
-            if let Some(template) = &snapshot.template {
-                row(
-                    ui,
-                    theme,
-                    "Payments",
-                    &template.offered_transactions.to_string(),
-                );
-                row(
-                    ui,
-                    theme,
-                    "Fees",
-                    &format!("{} grains", template.offered_fees),
-                );
-                row(ui, theme, "Provider", &template.source.endpoint.to_string());
+            ui.label(style::heading("Session results", 15., theme.ink));
+            let mut fees = 0u128;
+            let mut payments = 0usize;
+            let mut blocks = 0usize;
+            for item in &snapshot.activity {
+                if let ActivityKind::Accepted { details, .. } = item.kind {
+                    fees += u128::from(details.fees);
+                    payments += details.transactions.saturating_sub(1);
+                    blocks += 1;
+                }
+            }
+            if blocks > 0 {
+                row(ui, theme, "Recent blocks", &blocks.to_string());
+                row(ui, theme, "Recent payments", &payments.to_string());
+                row(ui, theme, "Recent fees", &format!("{fees} grains"));
+            } else {
+                ui.label(RichText::new("No accepted blocks yet").color(theme.quiet));
             }
         });
         if let Some(reason) = snapshot.stop_reason {
@@ -293,6 +302,71 @@ fn overview(app: &mut MinerApp, ui: &mut Ui, theme: Theme, snapshot: &Snapshot) 
                 }
             });
         }
+    });
+    ui.add_space(4.);
+    egui::CollapsingHeader::new("Miner resources").show(ui, |ui| {
+        style::card(ui, theme, 12, |ui| {
+            let sample = if active {
+                snapshot.hardware
+            } else {
+                Default::default()
+            };
+            let missing = || "—".to_owned();
+            let stats = egui::Grid::new("resources")
+                .num_columns(2)
+                .spacing(vec2(14., 4.));
+            stats.show(ui, |ui| {
+                for (title, value) in [
+                    (
+                        "Process CPU",
+                        sample
+                            .cpu_percent
+                            .map_or_else(missing, |v| format!("{v:.1}%")),
+                    ),
+                    (
+                        "Resident memory",
+                        sample
+                            .resident
+                            .map_or_else(missing, |v| format!("{:.1} MiB", v as f64 / 1048576.)),
+                    ),
+                    (
+                        "CPU clock",
+                        sample
+                            .clock_mhz
+                            .map_or_else(missing, |v| format!("{v} MHz")),
+                    ),
+                    (
+                        "CPU temperature",
+                        sample
+                            .temperature
+                            .map_or_else(missing, |v| format!("{v:.1} °C")),
+                    ),
+                    (
+                        "Power",
+                        sample.ac.map_or_else(missing, |ac| {
+                            let source = if ac { "Plugged in" } else { "Battery" };
+                            sample
+                                .battery
+                                .map_or_else(|| source.into(), |p| format!("{source} · {p}%"))
+                        }),
+                    ),
+                    ("Workers", format!("{} / {}", app.workers, app.cpu_capacity)),
+                ] {
+                    ui.label(RichText::new(title).color(theme.quiet));
+                    ui.label(style::heading(value, 14., theme.ink));
+                    ui.end_row();
+                }
+            });
+            ui.label(
+                RichText::new(if active {
+                    "—  Reading unavailable"
+                } else {
+                    "Live readings appear while mining."
+                })
+                .size(12.)
+                .color(theme.quiet),
+            );
+        });
     });
 }
 

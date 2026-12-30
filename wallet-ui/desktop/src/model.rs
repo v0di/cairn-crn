@@ -659,10 +659,19 @@ pub fn format_amount(value: Option<&str>) -> String {
 
 pub fn date(value: Option<u64>, with_time: bool) -> Option<String> {
     let utc = time::OffsetDateTime::from_unix_timestamp(value?.try_into().ok()?).ok()?;
+    let local = time::UtcOffset::local_offset_at(utc)
+        .ok()
+        .and_then(|offset| utc.checked_to_offset(offset));
+    let zone = if local.is_some() { "" } else { " UTC" };
+    let utc = local.unwrap_or(utc);
     let month = &utc.month().to_string()[..3];
     let day = utc.day();
     Some(if with_time {
-        format!("{month} {day} · {:02}:{:02}", utc.hour(), utc.minute())
+        format!(
+            "{month} {day} · {:02}:{:02}{zone}",
+            utc.hour(),
+            utc.minute()
+        )
     } else {
         format!("{month} {day}")
     })

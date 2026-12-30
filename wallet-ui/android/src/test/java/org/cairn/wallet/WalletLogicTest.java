@@ -23,7 +23,7 @@ public final class WalletLogicTest {
         assertEquals("Block 12",WalletPane.activityDate(0,12));
         assertEquals("—",WalletPane.activityDate(Long.MAX_VALUE,0));
         var expected=java.time.format.DateTimeFormatter.ofPattern("MMM d · HH:mm",java.util.Locale.getDefault())
-            .withZone(java.time.ZoneOffset.UTC).format(java.time.Instant.ofEpochSecond(1795342080L));
+            .withZone(java.time.ZoneId.systemDefault()).format(java.time.Instant.ofEpochSecond(1795342080L));
         assertEquals(expected,WalletPane.activityDate(1795342080L,0));
     }
 
@@ -110,6 +110,7 @@ public final class WalletLogicTest {
         assertEquals(WalletPane.HeaderState.WALLET_SYNCING,WalletPane.walletHeaderState("connected","caught-up",true,true,""));
         assertEquals(WalletPane.HeaderState.WALLET_WAITING,WalletPane.walletHeaderState("connected","caught-up",true,true,"wallet-filter-quorum-unavailable"));
         assertEquals(WalletPane.HeaderState.WALLET_PAUSED,WalletPane.walletHeaderState("connected","",true,true,"wallet-filter-scan-unavailable"));
+        assertEquals(WalletPane.HeaderState.UNLOCK_TO_RESUME,WalletPane.walletHeaderState("connected","",true,true,"wallet-checkpoint-locked"));
         assertEquals(WalletPane.HeaderState.BEHIND,WalletPane.walletHeaderState("connected","",true,true,"wallet-node-behind"));
         assertEquals(WalletPane.HeaderState.SYNCING,WalletPane.walletHeaderState("connected","downloading",true,false,""));
         assertEquals(WalletPane.HeaderState.OFFLINE,WalletPane.walletHeaderState("disconnected","",true,true,""));

@@ -82,6 +82,7 @@ const ADVERTISE_SERVICE: u8 = 21;
 const WALLET_CHANGE: u8 = 22;
 const WALLET_PENDING: u8 = 23;
 const COMPACT_FILTER_BATCH: u8 = 24;
+const WALLET_SENDER: u8 = 25;
 pub(crate) const FILTER_PAGE: usize = 8;
 const _: () =
     assert!(FILTER_PAGE * (4 + crate::compact_filter::MAX_BYTES) < crate::transport::MAX_FRAME);
@@ -1724,6 +1725,32 @@ impl State {
             WALLET_HISTORY if service == Service::Wallet => {
                 self.write_history(&mut out, payload)?
             }
+            WALLET_SENDER if service == Service::Wallet => {
+                let id: Digest = payload.try_into()?;
+                let sender = if let Some(entry) = self.pool.entries.get(&id) {
+                    entry.transaction.sender()
+                } else {
+                    let chain = self.store.chain();
+                    let height = chain.confirmed_height(&id)?.ok_or("sender-unavailable")?;
+                    let block_id = chain.active_id(height)?.ok_or("sender-unavailable")?;
+                    let block = Block::decode(&self.store.required_block(&block_id)?)?;
+                    if block.header.id() != block_id {
+                        return Err("block-receipt-mismatch".into());
+                    }
+                    block.verify_commitment()?;
+                    block
+                        .transactions()
+                        .iter()
+                        .find(|tx| tx.id() == id)
+                        .ok_or("sender-unavailable")?
+                        .sender()
+                };
+                match sender {
+                    transaction::Sender::Address(owner) => out.extend_from_slice(&owner),
+                    transaction::Sender::Multiple => out.push(1),
+                    transaction::Sender::Reward => out.push(2),
+                }
+            }
             WALLET_SNAPSHOT if service == Service::Wallet => {
                 self.write_snapshot(&mut out, payload)?
             }
@@ -2268,6 +2295,15 @@ impl Client {
         let revision = input.fixed()?;
         input.end()?;
         Ok((status, revision))
+    }
+
+    pub(crate) fn wallet_sender(&mut self, id: &Digest) -> Result<transaction::Sender> {
+        let response = self.checked(WALLET_SENDER, id)?;
+        Ok(match response.as_slice() {
+            [1] => transaction::Sender::Multiple,
+            [2] => transaction::Sender::Reward,
+            bytes => transaction::Sender::Address(bytes.try_into()?),
+        })
     }
 
     pub(crate) fn wallet_pending(&mut self, revision: Digest) -> Result<Vec<Transaction>> {

@@ -48,6 +48,7 @@ pub(super) struct Forms {
     fee_rate: String,
     fee_draft: Value,
     pub(super) fee_in_flight: Option<Value>,
+    recipient_name: Option<String>,
     fee_refresh: Option<Instant>,
     fee_preview: Value,
     pub(super) outgoing: Value,
@@ -74,6 +75,7 @@ impl Forms {
     }
     pub(super) fn clear_private(&mut self) {
         self.recipient.zeroize();
+        self.recipient_name = None;
         self.amount.zeroize();
         self.fee_priority = 0;
         self.fee_rate.zeroize();
@@ -112,7 +114,7 @@ impl Wallet {
                 self.data_row(ui, t, "Block height", &height, true);
                 self.data_row(ui, t, "Confirmations", &n.to_string(), true);
                 if let Some(when) = date(row["time"].as_u64(), true) {
-                    self.data_row(ui, t, "Recorded at", &format!("{when} UTC"), false);
+                    self.data_row(ui, t, "Recorded at", &when, false);
                 }
                 if row["fee"].is_string() {
                     self.data_row(
@@ -122,6 +124,40 @@ impl Wallet {
                         &format!("{} CRN", self.money(&row, "fee")),
                         true,
                     );
+                }
+                if row["coinbase"] != true {
+                    ui.label(heading("Sender", 13., t.quiet));
+                    let sender = row["sender"].as_str().unwrap_or(
+                        if self.busy == Some("transaction-sender") {
+                            "Checking…"
+                        } else {
+                            "Unavailable"
+                        },
+                    );
+                    if sender.len() > 100 {
+                        if style::copy_value(ui, t, sender, "Copy sender address") {
+                            self.feedback("Sender copied");
+                        }
+                        if row["net"].as_str().is_some_and(|net| !net.starts_with('-'))
+                            && action(
+                                ui,
+                                t,
+                                "Pay this address",
+                                Some(Icon::Send),
+                                false,
+                                vec2(0., 32.),
+                            )
+                            .clicked()
+                        {
+                            self.forms.detail_open = false;
+                            self.forms.recipient = sender.to_owned();
+                            self.forms.recipient_name = None;
+                            self.forms.amount.clear();
+                            self.nav_to(Page::Details);
+                        }
+                    } else {
+                        ui.label(sender);
+                    }
                 }
                 ui.label(heading("Transaction ID", 13., t.quiet));
                 let id = str_field(&row, "txid");
@@ -188,6 +224,19 @@ impl Wallet {
 
     pub(super) fn apply_route_reply(&mut self, kind: &str, mut value: Value) {
         match kind {
+            "transaction-sender" => {
+                if self.forms.detail_open
+                    && self.forms.detail["txid"] == value["txid"]
+                    && self.forms.detail["height"] == value["height"]
+                {
+                    self.forms.detail["sender"] = value["sender"].take();
+                }
+            }
+            "recipient-change" => {
+                self.profile["recipients"] = value["recipients"].take();
+                self.forms.recipient_name = None;
+                self.feedback("Recipients updated");
+            }
             "set-sync-all-wallets" => {
                 self.profile["syncAllWallets"] = value["syncAllWallets"].clone();
                 self.watch_after = Instant::now();
@@ -1323,6 +1372,79 @@ impl Wallet {
         }
     }
 
+    fn recipients(&mut self, ui: &mut Ui, t: Theme) {
+        let saved = self.profile["recipients"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        let address = self.forms.recipient.trim().to_owned();
+        let current = saved.iter().find(|row| row["address"] == address);
+        let exists = current.is_some();
+        let name = current
+            .map(|row| str_field(row, "name"))
+            .unwrap_or_default();
+        let mut choice = None;
+        ui.horizontal_wrapped(|ui| {
+            if !saved.is_empty() {
+                egui::ComboBox::from_id_salt("saved-recipients")
+                    .width(ui.available_width().min(240.))
+                    .selected_text(if name.is_empty() {
+                        "Saved recipients"
+                    } else {
+                        name
+                    })
+                    .truncate()
+                    .show_ui(ui, |ui| {
+                        for row in saved {
+                            let value = str_field(row, "address");
+                            let label = format!(
+                                "{} · …{}",
+                                str_field(row, "name"),
+                                value.get(value.len().saturating_sub(8)..).unwrap_or(value)
+                            );
+                            if ui
+                                .selectable_label(value == address, label)
+                                .on_hover_text(value)
+                                .clicked()
+                            {
+                                choice = Some(value.to_owned());
+                            }
+                        }
+                    });
+            }
+            if !address.is_empty()
+                && action(
+                    ui,
+                    t,
+                    if exists { "Rename" } else { "Save address" },
+                    Some(Icon::Pencil),
+                    false,
+                    vec2(0., 32.),
+                )
+                .clicked()
+            {
+                self.forms.recipient_name = Some(name.to_owned());
+            }
+        });
+        if let Some(value) = choice {
+            self.forms.recipient = value;
+            self.forms.recipient_name = None;
+        }
+        if let Some(label) = &mut self.forms.recipient_name {
+            Self::edit(ui, t, "Recipient name", "Up to 48 characters", label, false);
+            let name = label.trim().to_owned();
+            ui.horizontal_wrapped(|ui| {
+                if ui.add_enabled_ui(!name.is_empty() && self.busy.is_none(), |ui| action(ui,t,"Save name",None,true,vec2(0.,32.))).inner.clicked() {
+                    self.call("recipient-change",json!({"op":if exists {"rename-recipient"} else {"save-recipient"},"name":name,"address":address}));
+                }
+                if exists && action(ui,t,"Remove recipient",Some(Icon::Trash),false,vec2(0.,32.)).clicked(){
+                    self.call("recipient-change",json!({"op":"remove-recipient","address":address}));
+                }
+                if action(ui,t,"Cancel",None,false,vec2(0.,32.)).clicked(){ self.forms.recipient_name = None; }
+            });
+        }
+    }
+
     pub(super) fn send_details(&mut self, ui: &mut Ui, t: Theme) {
         if self.profile["uncertain"].is_string() && self.profile["pendingPayments"].is_null() {
             if self.forms.outgoing["txid"] != self.profile["uncertain"] {
@@ -1359,6 +1481,7 @@ impl Wallet {
                     &format!("{} CRN", self.money(&self.balance, "spendable")),
                     true,
                 );
+                let previous = self.forms.recipient.clone();
                 Self::edit(
                     ui,
                     t,
@@ -1367,6 +1490,10 @@ impl Wallet {
                     &mut self.forms.recipient,
                     true,
                 );
+                if previous != self.forms.recipient {
+                    self.forms.recipient_name = None;
+                }
+                self.recipients(ui, t);
                 Self::edit(
                     ui,
                     t,

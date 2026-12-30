@@ -213,6 +213,12 @@ private final class WalletWorkspace: ObservableObject {
         }
     }
 
+    func changeRecipient(_ operation: String, address: String, name: String) async {
+        if let result = await call(operation, fields: ["address": address, "name": name]) {
+            wallet["recipients"] = result["recipients"]
+        }
+    }
+
     func setSyncAllWallets(_ enabled: Bool) async {
         if let result = await call("set-sync-all-wallets", fields: ["enabled": enabled]) {
             wallet["syncAllWallets"] = result["syncAllWallets"]
@@ -315,6 +321,7 @@ private final class WalletWorkspace: ObservableObject {
         loading = false
         deferred = nil
         wallet["address"] = nil
+        wallet["recipients"] = nil
         wallet["locked"] = true
         clearPrivate()
         motion = (wasOpen && animated) ? VaultChange(opening: false) : nil
@@ -509,6 +516,9 @@ private struct WorkspaceScreen: View {
     @State private var name = ""
     @State private var password = ""
     @State private var recipient = ""
+    @State private var recipientName = ""
+    @State private var editingRecipient = false
+    @State private var sender: String?
     @State private var amount = ""
     @State private var feePriority = "standard"
     @State private var feeRate = ""
@@ -672,6 +682,7 @@ private struct WorkspaceScreen: View {
         switch sync["problem"] as? String {
         case "wallet-filter-quorum-unavailable": return "Waiting for nodes"
         case "wallet-node-behind": return "Node catching up"
+        case "wallet-checkpoint-locked": return "Unlock to resume"
         case "wallet-history-pruned": return "Archival node needed"
         case .some: return "Scan paused"
         case nil: return "Wallet syncing"
@@ -1016,6 +1027,9 @@ private struct WorkspaceScreen: View {
                 if let height = (model.node["chain"] as? [String: Any])?["height"] as? Int {
                     Text("Node chain height \(height)").font(.footnote).foregroundStyle(colors.quiet)
                 }
+                if let sync = model.node["walletSync"] as? [String: Any], sync["problem"] as? String == "wallet-checkpoint-locked" {
+                    Text("Unlock to resume from the encrypted checkpoint.").font(.footnote)
+                }
                 if let sync = model.node["walletSync"] as? [String: Any],
                    let verified = sync["verifiedHeight"] as? Int, let scanned = sync["scannedHeight"] as? Int {
                     Text("Wallet verified height \(verified) · Scanned \(scanned)")
@@ -1229,6 +1243,40 @@ private struct WorkspaceScreen: View {
             } else {
                 HStack { Text("Available"); Spacer(); number(balance,"spendable") }
                 field("Recipient address", text: $recipient)
+                    .onChange(of: recipient) { _, _ in editingRecipient = false; recipientName = "" }
+                let recipients = model.wallet["recipients"] as? [[String: String]] ?? []
+                let address = recipient.trimmingCharacters(in: .whitespacesAndNewlines)
+                let current = recipients.first { $0["address"] == address }
+                if !recipients.isEmpty {
+                    Menu("Saved recipients") {
+                        ForEach(recipients, id: \.self) { row in
+                            let value = row["address"] ?? ""
+                            Button((row["name"] ?? "") + " · …" + value.suffix(8)) { recipient = value }
+                        }
+                    }
+                }
+                if !address.isEmpty {
+                    action(current == nil ? "Save address" : "Rename recipient") {
+                        recipientName = current?["name"] ?? ""
+                        editingRecipient = true
+                    }
+                    if editingRecipient {
+                        field("Recipient name", text: $recipientName)
+                        action("Save name") {
+                            let name = recipientName
+                            Task {
+                                await model.changeRecipient(current == nil ? "save-recipient" : "rename-recipient", address: address, name: name)
+                                if address == recipient.trimmingCharacters(in: .whitespacesAndNewlines) { editingRecipient = false }
+                            }
+                        }
+                        if current != nil {
+                            action("Remove recipient") {
+                                editingRecipient = false
+                                Task { await model.changeRecipient("remove-recipient", address: address, name: "") }
+                            }
+                        }
+                    }
+                }
                 action("Scan address") { scan(.payment) }
                 field("Amount in CRN", text: $amount, decimal: true)
                 action("Use maximum") { amount = "max" }
@@ -1423,6 +1471,21 @@ private struct WorkspaceScreen: View {
                 Text(height > 0 ? "Block height \(height)" : "Block height · Unconfirmed").font(.footnote)
                 Text(activityDate(detail)).font(.footnote).foregroundStyle(colors.quiet)
                 let id = detail["txid"] as? String ?? ""
+                if detail["coinbase"] as? Bool != true {
+                    if let sender, sender.count > 100 {
+                        identifier("Sender",sender)
+                        action("Copy sender") { UIPasteboard.general.string = sender; inform("Sender copied") }
+                        if (detail["net"] as? String)?.hasPrefix("-") == false {
+                            action("Pay this address") {
+                                clearDraft()
+                                recipient = sender
+                                path = [.send]
+                            }
+                        }
+                    } else {
+                        Text("Sender · " + (sender ?? "Checking…"))
+                    }
+                }
                 identifier("Transaction ID",id)
                 action("Copy ID",primary:true) { UIPasteboard.general.string = id; inform("Transaction ID copied") }
                 if detail["local"] as? Bool == true && detail["confirmations"] as? Int == 0 {
@@ -1433,6 +1496,13 @@ private struct WorkspaceScreen: View {
                         Task { await refreshPayment() }
                     }
                 }
+            }
+        }.task(id: detail?["txid"] as? String) {
+            sender = nil
+            guard let detail, detail["coinbase"] as? Bool != true, let id = detail["txid"] as? String else { return }
+            let result = await model.call("transaction-sender", fields: ["txid":id,"height":detail["height"] as? Int ?? 0])
+            if !Task.isCancelled && self.detail?["txid"] as? String == id {
+                sender = result?["sender"] as? String ?? "Unavailable"
             }
         }
     }
@@ -1541,7 +1611,8 @@ private struct WorkspaceScreen: View {
 
     private func clearDraft() {
         password = ""; recipient = ""; amount = ""; feePriority = "standard"; feeRate = ""; feeOptions = nil
-        entry = ""; review = nil; outcome = nil; detail = nil
+        entry = ""; review = nil; outcome = nil; detail = nil; sender = nil
+        editingRecipient = false; recipientName = ""
     }
 
     private func inform(_ text: String, error: Bool = false) {

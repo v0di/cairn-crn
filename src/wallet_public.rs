@@ -755,6 +755,55 @@ impl PublicWallet {
         }
     }
 
+    // Fetch details only on demand. Keep the existing encrypted history format
+    // and never accept a sender from an unverified block or an unsigned claim.
+    pub(super) fn sender(&mut self, id: Digest, height: u32) -> RunResult<transaction::Sender> {
+        self.ready()?;
+        if height != 0 {
+            if !self
+                .scan
+                .history(&self.headers)?
+                .iter()
+                .any(|row| row.id == id && row.height == height)
+            {
+                return Err("sender-unavailable".into());
+            }
+            let block_id = *self.headers.head_id(height).ok_or("sender-unavailable")?;
+            for (_, client) in &mut self.sessions {
+                if let Ok(block) = client.public_block(&block_id)
+                    && self.headers.verify_body(&block).is_ok()
+                    && let Some(tx) = block.transactions().iter().find(|tx| tx.id() == id)
+                {
+                    tx.verify_template_signatures()?;
+                    return Ok(tx.sender());
+                }
+            }
+        } else if self.reported_pending(&id) {
+            let mut result = None;
+            let mut votes = 0;
+            for (peer, client) in &mut self.sessions {
+                if let Some(feed) = self.feeds.get(&peer.id)
+                    && feed.entries.contains_key(&id)
+                    && let Ok(txs) = client.wallet_pending(feed.revision)
+                    && let Some(tx) = txs.iter().find(|tx| tx.id() == id)
+                    && tx.body().network == self.headers.tip().network
+                    && tx.verify_template_signatures().is_ok()
+                {
+                    let sender = tx.sender();
+                    if result.is_some_and(|prior| prior != sender) {
+                        return Err("sender-unavailable".into());
+                    }
+                    result = Some(sender);
+                    votes += 1;
+                    if votes >= if self.mode == Mode::Public { 2 } else { 1 } {
+                        return Ok(sender);
+                    }
+                }
+            }
+        }
+        Err("sender-unavailable".into())
+    }
+
     pub(super) fn reported_pending(&self, id: &Digest) -> bool {
         self.reported.contains_key(id)
     }

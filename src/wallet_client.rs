@@ -18,7 +18,7 @@ use crate::{
     now,
     payment::{self, Price, Review},
     traffic::{Reading, Sampler, Traffic},
-    transaction::Transaction,
+    transaction::{self, Transaction},
     transport::{Identity, Service},
     wallet::{Recovery, wallet_network},
     wallet_cache::WalletCache,
@@ -46,9 +46,21 @@ struct Preferences {
     directory: Option<PathBuf>,
     #[serde(skip_serializing_if = "Option::is_none")]
     sync_all_wallets: Option<bool>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    recipients: BTreeMap<String, String>,
 }
 
 impl Preferences {
+    fn recipients(&self) -> Value {
+        let mut rows: Vec<_> = self.recipients.iter().collect();
+        rows.sort_by_key(|(_, name)| *name);
+        Value::Array(
+            rows.into_iter()
+                .map(|(address, name)| json!({"address":address,"name":name}))
+                .collect(),
+        )
+    }
+
     fn sync_all(&self) -> bool {
         self.sync_all_wallets.unwrap_or(true)
     }
@@ -218,6 +230,51 @@ impl Workspace {
         }
         match op {
             "workspace" => self.profile(&prefs),
+            "save-recipient" | "rename-recipient" | "remove-recipient" => {
+                self.selected.as_ref().ok_or("wallet-locked")?;
+                let address = text(&request, "address")?;
+                crypto::decode_address(self.network, address)?;
+                let exists = prefs.recipients.contains_key(address);
+                if exists && op == "save-recipient" {
+                    return Err("recipient-already-saved".into());
+                }
+                if !exists && op != "save-recipient" {
+                    return Err("recipient-not-found".into());
+                }
+                self.edit(&prefs, |next| {
+                    if op == "remove-recipient" {
+                        next.recipients.remove(address);
+                    } else {
+                        let name = recipient_label(text(&request, "name")?)?;
+                        next.recipients.insert(address.to_owned(), name);
+                    }
+                    Ok(())
+                })?;
+                Ok(json!({"recipients":self.preferences()?.recipients()}))
+            }
+            "transaction-sender" => {
+                self.selected.as_ref().ok_or("wallet-locked")?;
+                let id = digest(text(&request, "txid")?)?;
+                let height = u32::try_from(request["height"].as_u64().ok_or("activity-height")?)?;
+                let sender = if height == 0
+                    && let Some(payment) = self.pending()?.get(&id)
+                {
+                    payment.tx.sender()
+                } else if self.mode(&prefs).enabled() {
+                    self.public_wallet
+                        .as_mut()
+                        .ok_or("wallet-scan-incomplete")?
+                        .sender(id, height)?
+                } else {
+                    self.client(&prefs)?.wallet_sender(&id)?
+                };
+                let sender = match sender {
+                    transaction::Sender::Address(owner) => crypto::address(self.network, &owner),
+                    transaction::Sender::Multiple => "Multiple senders".into(),
+                    transaction::Sender::Reward => "Mining reward".into(),
+                };
+                Ok(json!({"txid":hex::encode(id),"height":height,"sender":sender}))
+            }
             "set-sync-all-wallets" => {
                 let enabled = request["enabled"].as_bool().ok_or("wallet-sync-setting")?;
                 self.edit(&prefs, |next| {
@@ -424,7 +481,7 @@ impl Workspace {
                 let result = self.refresh_public(
                     &prefs,
                     &json!({
-                        "follow":true, "lockedScan":true, "notify":request["notify"] == true
+                        "follow":true, "lockedScan":true, "background":true,"notify":request["notify"] == true
                     }),
                 )?;
                 Ok(json!({"eligible":true, "more":result["catchingUp"] == true,
@@ -621,8 +678,9 @@ impl Workspace {
             .transpose()?
             .unwrap_or_default();
         let pending = pending.keys().map(hex::encode).collect::<Vec<_>>();
+        let recipients = self.selected.as_ref().map(|_| prefs.recipients());
         Ok(
-            json!({"network":self.network.name(),"hasWallet":current.is_some(),"locked":self.selected.is_none(),"name":current.map(|row| &row["name"]),"walletId":current.map(|row| &row["id"]),"wallets":wallets,"address":address,"endpoint":endpoint,"mode":self.mode(prefs),"nodes":nodes,"savedCatalog":nodes,"walletDirectory":directory,"walletDirectoryIssue":issue,"lastContact":self.last_contact,"pendingPayments":pending,"uncertain":null,"connectionIdentity":self.identity_public(),"localConnection":self.local_peer.is_some(),"syncAllWallets":prefs.sync_all()}),
+            json!({"network":self.network.name(),"hasWallet":current.is_some(),"locked":self.selected.is_none(),"name":current.map(|row| &row["name"]),"walletId":current.map(|row| &row["id"]),"wallets":wallets,"address":address,"endpoint":endpoint,"mode":self.mode(prefs),"nodes":nodes,"savedCatalog":nodes,"walletDirectory":directory,"walletDirectoryIssue":issue,"lastContact":self.last_contact,"pendingPayments":pending,"uncertain":null,"connectionIdentity":self.identity_public(),"localConnection":self.local_peer.is_some(),"recipients":recipients,"syncAllWallets":prefs.sync_all()}),
         )
     }
 
@@ -1113,6 +1171,25 @@ impl Workspace {
     }
 
     fn refresh_public(&mut self, prefs: &Preferences, request: &Value) -> RunResult<Value> {
+        // A cold locked session cannot authenticate the encrypted checkpoint.
+        // Do not start a competing genesis scan for this foreground view.
+        if request["lockedScan"] == true
+            && request["follow"] == true
+            && request["background"] != true
+            && self.selected.is_none()
+            && self.public_wallet.is_none()
+            && let Some(identity) = self.scan_identity(prefs)
+            && self
+                .root
+                .join(format!("{}.headers.cache", identity.wallet))
+                .is_file()
+        {
+            let mut node = self.node_status(prefs)?;
+            if node["state"] == "connected" {
+                node["walletSync"] = json!({"complete":false,"problem":"wallet-checkpoint-locked"});
+            }
+            return Ok(json!({"node":node,"syncing":false,"catchingUp":false}));
+        }
         let preferred = self.peer(prefs)?;
         let endpoint = preferred.endpoint.to_string();
         let traffic = self.traffic.clone();
@@ -1820,9 +1897,27 @@ fn bounded(path: &Path, limit: u64) -> std::io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
+fn recipient_label(value: &str) -> RunResult<String> {
+    let name = label(value)?;
+    if name
+        .chars()
+        .any(|c| matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
+    {
+        return Err("name-length-or-character".into());
+    }
+    Ok(name)
+}
+
 fn check_preferences(network: Network, prefs: &Preferences) -> RunResult<()> {
-    if prefs.names.len() > MAX_CATALOG || prefs.nodes.len() > MAX_CATALOG {
+    if prefs.names.len() > MAX_CATALOG
+        || prefs.nodes.len() > MAX_CATALOG
+        || prefs.recipients.len() > MAX_CATALOG
+    {
         return Err("settings-limit".into());
+    }
+    for (address, name) in &prefs.recipients {
+        crypto::decode_address(network, address)?;
+        recipient_label(name)?;
     }
     let mut endpoints = std::collections::BTreeSet::new();
     for (id, node) in &prefs.nodes {

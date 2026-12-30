@@ -55,12 +55,7 @@ pub(super) fn show(app: &mut NodeApp, ui: &mut Ui) {
             .show(ui, |ui| {
                 match app.screen {
                     Screen::Overview => overview(app, ui, theme),
-                    Screen::Network => {
-                        let snapshot = app
-                            .selected_node()
-                            .map_or_else(Arc::default, |node| Arc::clone(&node.snapshot));
-                        network(app, ui, theme, &snapshot);
-                    }
+                    Screen::Network => network(app, ui, theme),
                     Screen::Blockchain => blockchain(app, ui, theme),
                     Screen::Settings => settings(app, ui, theme),
                 }
@@ -328,7 +323,13 @@ fn identifier(ui: &mut Ui, theme: Theme, label: &str, value: &str) {
 }
 
 fn overview(app: &mut NodeApp, ui: &mut Ui, theme: Theme) {
-    node_cards(app, ui, theme);
+    if !app.setup_open {
+        node_cards(app, ui, theme);
+    }
+    if app.setup_open {
+        inline_setup(app, ui, theme);
+        return;
+    }
     let Some((index, node)) = app.selected.zip(app.selected_node()) else {
         return;
     };
@@ -797,32 +798,69 @@ fn listener_card(app: &mut NodeApp, ui: &mut Ui, theme: Theme) {
     });
 }
 
-fn network(app: &mut NodeApp, ui: &mut Ui, theme: Theme, snapshot: &Snapshot) {
-    if app.setup_open || app.selected_node().is_none() {
-        style::control_row(ui, |ui| {
-            ui.label(style::heading(
-                if app.restart_target.is_some() {
-                    "Restart selected node"
-                } else {
-                    "Add node"
-                },
-                19.,
-                theme.ink,
-            ));
-            if app.selected_node().is_some()
-                && style::action(ui, theme, "Cancel setup", None, false, vec2(0., 32.)).clicked()
-            {
-                app.close_setup();
-            }
-        });
-        if app.setup_open || app.selected_node().is_none() {
-            setup(app, ui, theme);
-            return;
-        }
-    }
-    let phase = app.phase();
+fn inline_setup(app: &mut NodeApp, ui: &mut Ui, theme: Theme) {
     style::control_row(ui, |ui| {
-        ui.label(style::heading("Selected node", 19., theme.ink));
+        ui.label(style::heading(
+            if app.restart_target.is_some() {
+                "Restart selected node"
+            } else {
+                "Add node"
+            },
+            19.,
+            theme.ink,
+        ));
+        if app.selected_node().is_some()
+            && style::action(ui, theme, "Cancel setup", None, false, vec2(0., 32.)).clicked()
+        {
+            app.close_setup();
+        }
+    });
+    if app.setup_open || app.selected_node().is_none() {
+        setup(app, ui, theme);
+    }
+}
+
+fn network(app: &mut NodeApp, ui: &mut Ui, theme: Theme) {
+    if app.setup_open || app.selected_node().is_none() {
+        inline_setup(app, ui, theme);
+        return;
+    }
+    style::control_row(ui, |ui| {
+        let mut index = app.selected.unwrap_or_default();
+        let previous = index;
+        egui::ComboBox::from_id_salt("network-node")
+            .width(ui.available_width().min(275.))
+            .truncate()
+            .selected_text(
+                app.selected_node()
+                    .map(|node| {
+                        node.config
+                            .directory
+                            .file_name()
+                            .unwrap_or_default()
+                            .to_string_lossy()
+                            .into_owned()
+                    })
+                    .unwrap_or_default(),
+            )
+            .show_ui(ui, |ui| {
+                for (i, node) in app.nodes.0.iter().enumerate() {
+                    let path = &node.config.directory;
+                    ui.selectable_value(
+                        &mut index,
+                        i,
+                        format!(
+                            "{} · {}",
+                            network_name(node.config.network),
+                            path.file_name().unwrap_or_default().to_string_lossy()
+                        ),
+                    )
+                    .on_hover_text(path.display().to_string());
+                }
+            });
+        if index != previous {
+            app.select(index);
+        }
         if style::action(
             ui,
             theme,
@@ -835,11 +873,11 @@ fn network(app: &mut NodeApp, ui: &mut Ui, theme: Theme, snapshot: &Snapshot) {
         {
             app.add_node();
         }
-        if phase == Phase::Stopped
+        if app.phase() == Phase::Stopped
             && style::action(
                 ui,
                 theme,
-                "Configure and restart",
+                "Start node",
                 Some(Icon::Folder),
                 true,
                 vec2(0., 32.),
@@ -849,10 +887,20 @@ fn network(app: &mut NodeApp, ui: &mut Ui, theme: Theme, snapshot: &Snapshot) {
         {
             app.prepare_restart(index);
         }
+        if app.phase() == Phase::Running
+            && style::action(ui, theme, "Stop node", None, false, vec2(0., 32.)).clicked()
+        {
+            app.stop();
+        }
     });
     if app.setup_open {
+        inline_setup(app, ui, theme);
         return;
     }
+    let snapshot = app
+        .selected_node()
+        .map_or_else(Arc::default, |node| Arc::clone(&node.snapshot));
+    let phase = app.phase();
     let (network, public_peers, services) = app
         .selected_node()
         .map_or((app.network, app.open_peers, app.services), |node| {
@@ -976,7 +1024,13 @@ fn network(app: &mut NodeApp, ui: &mut Ui, theme: Theme, snapshot: &Snapshot) {
             });
         },
     );
-    wallet_permissions(app, ui, theme);
+    if !services.wallet_sync
+        || app
+            .selected_node()
+            .is_some_and(|node| !node.config.wallet_ids.is_empty())
+    {
+        wallet_permissions(app, ui, theme);
+    }
     if phase == Phase::Running {
         operator_shell::transfer_card(ui, theme, &snapshot.traffic, "Node network traffic");
     }

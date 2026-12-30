@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.9.20
+
+- Wallet shows the sender in payment details, distinguishes multiple signers, and uses local transaction times. Save, rename and select recipient addresses per network from Send.
+- A cold, locked wallet with an encrypted checkpoint now explains how to resume instead of showing a fresh foreground scan from zero. Explicit background scans remain available.
+- Android uses compact wallet rows with a management menu and a single block height.
+- Node keeps setup in the current view, with a profile selector and start and stop controls in Network. Public wallet sync hides an empty authorization list.
+- Miner prioritizes candidate details and recent activity, with hardware readings available on demand.
+
 ## 0.9.19
 
 - Node combines setup and service permissions under Network. The header identifies the selected profile.

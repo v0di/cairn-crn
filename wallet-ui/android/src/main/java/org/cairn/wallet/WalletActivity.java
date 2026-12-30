@@ -302,7 +302,14 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
                     if(stale(scope))return;
                     busy=false;response.accept(value);render();
                 });
-            }catch(Exception error){runOnUiThread(()->{if(!stale(scope))failure(error);});}
+            }catch(Exception error){runOnUiThread(()->{
+                if(stale(scope))return;
+                if("transaction-sender".equals(action.optString("op"))){
+                    busy=false;
+                    response.accept(new JSONObject());
+                    render();
+                }else failure(error);
+            });}
             finally{Arrays.fill(password,(byte)0);}
         });
     }
@@ -565,7 +572,7 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
     void lock(){
         if(!profile.optBoolean("hasWallet"))return;
         closeDialog();stopCamera();++version;
-        profile.remove("address");profile.remove("uncertain");put(profile,"locked",true);
+        profile.remove("address");profile.remove("recipients");profile.remove("uncertain");put(profile,"locked",true);
         wipePrivate();busy=false;loadingProfile=false;nativeUnlocked=false;problem="";
         screen=switch(screen){
             case HOME,ACTIVITY,WALLETS,NETWORK,SETTINGS,LOCKED->screen;
@@ -730,7 +737,7 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
             if(isLocked())navigate(LOCKED);
             return;
         }
-        ++version;wipePrivate();profile.remove("address");put(profile,"locked",true);
+        ++version;wipePrivate();profile.remove("address");profile.remove("recipients");put(profile,"locked",true);
         // Selection serializes a native lock followed by the switch.
         nativeUnlocked=false;
         call(next->adopt(next,HOME),"select-wallet","id",id);
@@ -1523,12 +1530,71 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
     }
 
 
+    void recipients(){
+        var rows=profile.optJSONArray("recipients");
+        var options=new java.util.ArrayList<String>();
+        String address=recipient.trim();
+        String current="";
+        if(rows!=null)for(int i=0;i<rows.length();i++){
+            JSONObject row=rows.optJSONObject(i);
+            String value=row.optString("address");
+            String name=row.optString("name");
+            if(value.equals(address))current=name;
+            options.add(name+" · …"+value.substring(Math.max(0,value.length()-8)));
+        }
+        int count=options.size();
+        boolean saved=!current.isEmpty();
+        String name=current;
+        if(!address.isEmpty())options.add(saved?"Rename this recipient":"Save this address");
+        if(saved)options.add("Remove this recipient");
+        if(options.isEmpty()){confirm("Enter an address to save a recipient.");return;}
+        choice("Recipients",options,index->{
+            if(index<count){
+                recipient=rows.optJSONObject(index).optString("address");
+                editFeeDraft();
+                render();
+            }else if(index==count){
+                var prompt=new WalletDialog(this,ink,saved?"Rename recipient":"Save recipient","");
+                var field=ink.field("Name","Up to 48 characters",InputType.TYPE_CLASS_TEXT);
+                field.setSingleLine(true);
+                field.setText(name);
+                ink.add(prompt.content,field,8);
+                prompt.action("Save",true,()->{
+                    String next=field.getText().toString().trim();
+                    if(next.isEmpty()){field.setError("Enter a name.");return;}
+                    closeDialog();
+                    call(this::updateRecipients,saved?"rename-recipient":"save-recipient","address",address,"name",next);
+                });
+                prompt.action("Cancel",false,this::closeDialog);
+                showDialog(prompt,field);
+            }else call(this::updateRecipients,"remove-recipient","address",address);
+        });
+    }
+
+    private void updateRecipients(JSONObject result){
+        try{profile.put("recipients",result.getJSONArray("recipients"));}
+        catch(org.json.JSONException invalid){showFeedback("Refresh the wallet to see saved recipients.",WalletPane.NoticeTone.ERROR);return;}
+        confirm("Recipients updated");
+    }
+
     private void showTransaction(String id){
         var history=view.optJSONObject("history");
         var rows=history==null?null:history.optJSONArray("entries");
         if(rows!=null)for(int i=0;i<rows.length();i++){
             var row=rows.optJSONObject(i);
-            if(row!=null&&id.equals(row.optString("txid"))){selected=row;navigate(TRANSACTION);return;}
+            if(row!=null&&id.equals(row.optString("txid"))){
+                selected=row;
+                navigate(TRANSACTION);
+                if(!row.optBoolean("coinbase")){
+                    call(result->{
+                        if(selected!=row||screen!=TRANSACTION)return;
+                        try{row.put("sender",result.optString("sender","Unavailable"));}
+                        catch(org.json.JSONException invalid){return;}
+                        render();
+                    },"transaction-sender","txid",id,"height",row.optLong("height"));
+                }
+                return;
+            }
         }
     }
 
@@ -1576,6 +1642,9 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
     static String message(String reason){
         return switch(reason==null?"":reason){
             case "password-length-12-to-1024"->"Use a password between 12 and 1,024 bytes.";
+            case "sender-unavailable"->"Sender details are unavailable from this node.";
+            case "recipient-already-saved"->"This address is already saved. Rename it instead.";
+            case "name-length-or-character"->"Use 1 to 48 characters without control characters.";
             case "wallet-authentication-failed"->"That password didn’t unlock this wallet.";
             case "wallet-authentication"->"That password didn’t unlock this wallet or identity.";
             case "wallet-file-missing"->"Put the encrypted wallet in your wallet directory or restore a backup.";
@@ -1716,6 +1785,8 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
         var sync=chain==null?null:chain.optJSONObject("sync");
         var walletSync=node.optJSONObject("walletSync");
         if(walletSync!=null){
+            if(walletSync.optString("problem").equals("wallet-checkpoint-locked"))
+                return "Node chain · "+heightLabel(chain)+"\nUnlock to resume from the encrypted checkpoint.";
             String progress=scanHeights(walletSync.optLong("verifiedHeight"),walletSync.optLong("scannedHeight"));
             if(!walletSync.isNull("previousVerifiedHeight"))
                 progress+="\nPreviously verified height · "+heightLabelValue(walletSync.optLong("previousVerifiedHeight"));
