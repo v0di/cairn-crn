@@ -2372,6 +2372,7 @@ impl Wallet {
                 app.forms.detail_open = true;
             }
             "send" => {
+                app.profile["endpoint"] = json!("127.0.0.1:49371");
                 app.forms.recipient = crypto::address(network, &[94; 64]);
                 app.profile["recipients"] =
                     json!([{"name":"Shared expenses","address":app.forms.recipient}]);

@@ -1197,6 +1197,40 @@ mod tests {
     }
 
     #[test]
+    fn public_node_keeps_authorizations_out_of_the_way() {
+        let ctx = egui::Context::default();
+        let mut app = fixture::example(Screen::Network, egui::ThemePreference::Light);
+        for has_ids in [true, false] {
+            if !has_ids {
+                app.nodes.0[0].config.wallet_ids.clear();
+            }
+            let output =
+                cairn_wallet_desktop::headless_frame(&ctx, egui::RawInput::default(), |ui| {
+                    view::show(&mut app, ui)
+                });
+            let labels: Vec<_> = output
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) => Some(text.galley.text()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(
+                labels.iter().filter(|text| **text == "Stop node").count(),
+                1
+            );
+            assert_eq!(
+                labels
+                    .iter()
+                    .any(|text| text.starts_with("Private wallet access")),
+                has_ids
+            );
+            assert!(!labels.contains(&"Authorize wallet"));
+        }
+    }
+
+    #[test]
     fn node_setup_stays_on_the_current_screen() {
         for screen in [Screen::Overview, Screen::Network] {
             let mut app = fixture::example(screen, egui::ThemePreference::Dark);
@@ -1222,6 +1256,9 @@ mod tests {
             ] {
                 for width in [450., 980.] {
                     let mut app = fixture::example(screen, appearance);
+                    if screen == Screen::Network {
+                        app.nodes.0[0].services.wallet_sync = false;
+                    }
                     let output = cairn_wallet_desktop::headless_frame(
                         &ctx,
                         egui::RawInput {

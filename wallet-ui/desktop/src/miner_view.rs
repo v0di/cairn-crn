@@ -237,74 +237,67 @@ fn overview(app: &mut MinerApp, ui: &mut Ui, theme: Theme, snapshot: &Snapshot) 
                     }
                 }
             });
-        },
-    );
-    ui.add_space(6.);
-    style::card(ui, theme, 10, |ui| {
-        ui.spacing_mut().item_spacing.y = 5.;
-        ui.label(style::heading("Session results", 15., theme.ink));
-        let mut fees = 0u128;
-        let mut payments = 0usize;
-        let mut blocks = 0usize;
-        for item in &snapshot.activity {
-            if let ActivityKind::Accepted { details, .. } = item.kind {
-                fees += u128::from(details.fees);
-                payments += details.transactions.saturating_sub(1);
-                blocks += 1;
-            }
-        }
-        if blocks > 0 {
-            ui.label(
-                RichText::new(format!(
-                    "Last {blocks} blocks · {payments} payments · {fees} grains in fees"
-                ))
-                .color(theme.ink),
-            );
-        } else {
-            ui.label(RichText::new("No accepted blocks yet").color(theme.quiet));
-        }
-        if let Some(reason) = snapshot.stop_reason {
-            style::signal(ui, theme, reason, theme.amber, 13.);
-        } else if !snapshot.note.is_empty() && active {
-            ui.label(RichText::new(&snapshot.note).color(theme.amber));
-        }
-        if let Some(latest) = snapshot
-            .activity
-            .iter()
-            .find(|item| matches!(item.kind, ActivityKind::Accepted { .. }))
-            && let ActivityKind::Accepted {
-                height, details, ..
-            } = latest.kind
-        {
-            style::control_row(ui, |ui| {
-                ui.label(style::heading(
-                    format!("Block {height} accepted"),
-                    14.,
-                    theme.ink,
-                ));
-                ui.label(
-                    RichText::new(format!(
-                        "{} transactions · {}",
-                        details.transactions,
-                        timestamp(latest.at)
-                    ))
-                    .color(theme.quiet),
-                );
-                if style::action(
-                    ui,
-                    theme,
-                    "View activity",
-                    Some(Icon::Activity),
-                    false,
-                    vec2(0., 32.),
-                )
-                .clicked()
+            ui.add_space(6.);
+            style::card(ui, theme, 10, |ui| {
+                ui.spacing_mut().item_spacing.y = 5.;
+                ui.label(style::heading("Session results", 15., theme.ink));
+                let mut fees = 0u128;
+                let mut payments = 0usize;
+                let mut blocks = 0usize;
+                for item in &snapshot.activity {
+                    if let ActivityKind::Accepted { details, .. } = item.kind {
+                        fees += u128::from(details.fees);
+                        payments += details.transactions.saturating_sub(1);
+                        blocks += 1;
+                    }
+                }
+                if blocks > 0 {
+                    ui.label(
+                        RichText::new(format!(
+                            "{blocks} recent blocks · {payments} payments · {fees} grains in fees"
+                        ))
+                        .color(theme.ink),
+                    );
+                } else {
+                    ui.label(RichText::new("No accepted blocks yet").color(theme.quiet));
+                }
+                if let Some(reason) = snapshot.stop_reason {
+                    style::signal(ui, theme, reason, theme.amber, 13.);
+                } else if !snapshot.note.is_empty() && active {
+                    ui.label(RichText::new(&snapshot.note).color(theme.amber));
+                }
+                if let Some(latest) = snapshot
+                    .activity
+                    .iter()
+                    .find(|item| matches!(item.kind, ActivityKind::Accepted { .. }))
+                    && let ActivityKind::Accepted {
+                        height, details, ..
+                    } = latest.kind
                 {
-                    app.screen = Screen::Activity;
+                    ui.vertical(|ui| {
+                        ui.label(style::heading(
+                            format!("Block {height} accepted"),
+                            14.,
+                            theme.ink,
+                        ));
+                        ui.label(
+                            RichText::new(format!(
+                                "{} transactions · {}",
+                                details.transactions,
+                                timestamp(latest.at)
+                            ))
+                            .color(theme.quiet),
+                        );
+                        if style::action(ui, theme, "View activity", None, false, vec2(0., 32.))
+                            .clicked()
+                        {
+                            app.screen = Screen::Activity;
+                        }
+                    });
                 }
             });
-        }
-    });
+        },
+    );
     ui.add_space(4.);
     egui::CollapsingHeader::new("Miner resources").show(ui, |ui| {
         let sample = if active {

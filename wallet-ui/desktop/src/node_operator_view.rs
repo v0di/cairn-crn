@@ -345,8 +345,8 @@ fn overview(app: &mut NodeApp, ui: &mut Ui, theme: Theme) {
             if style::action(
                 ui,
                 theme,
-                "Wallet access",
-                Some(Icon::Wallet),
+                "Connection details",
+                Some(Icon::Network),
                 false,
                 vec2(0., 32.),
             )
@@ -887,11 +887,6 @@ fn network(app: &mut NodeApp, ui: &mut Ui, theme: Theme) {
         {
             app.prepare_restart(index);
         }
-        if app.phase() == Phase::Running
-            && style::action(ui, theme, "Stop node", None, false, vec2(0., 32.)).clicked()
-        {
-            app.stop();
-        }
     });
     if app.setup_open {
         inline_setup(app, ui, theme);
@@ -933,19 +928,6 @@ fn network(app: &mut NodeApp, ui: &mut Ui, theme: Theme) {
                         }
                     }
                     style::control_row(ui, |ui| {
-                        if style::action(
-                            ui,
-                            theme,
-                            "Copy address",
-                            Some(Icon::Copy),
-                            false,
-                            vec2(0., 34.),
-                        )
-                        .clicked()
-                        {
-                            ui.ctx().copy_text(connection.peer.endpoint.to_string());
-                            record_copy(app, ui);
-                        }
                         if style::action(
                             ui,
                             theme,
@@ -1024,12 +1006,17 @@ fn network(app: &mut NodeApp, ui: &mut Ui, theme: Theme) {
             });
         },
     );
-    if !services.wallet_sync
-        || app
-            .selected_node()
-            .is_some_and(|node| !node.config.wallet_ids.is_empty())
-    {
+    if !services.wallet_sync {
         wallet_permissions(app, ui, theme);
+    } else if let Some(node) = app.selected_node()
+        && !node.config.wallet_ids.is_empty()
+    {
+        egui::CollapsingHeader::new(format!(
+            "Private wallet access ({})",
+            node.config.wallet_ids.len()
+        ))
+        .id_salt(&node.config.directory)
+        .show(ui, |ui| wallet_permissions(app, ui, theme));
     }
     if phase == Phase::Running {
         operator_shell::transfer_card(ui, theme, &snapshot.traffic, "Node network traffic");
@@ -1097,6 +1084,7 @@ fn wallet_permissions(app: &mut NodeApp, ui: &mut Ui, theme: Theme) {
         return;
     };
     let ids = node.config.wallet_ids.clone();
+    let private = !node.services.wallet_sync;
     let profile = format!(
         "{} · {}",
         network_name(node.config.network),
@@ -1107,12 +1095,14 @@ fn wallet_permissions(app: &mut NodeApp, ui: &mut Ui, theme: Theme) {
         && app.wallet_edit.is_none()
         && !app.close_when_stopped;
     style::card(ui, theme, 16, |ui| {
-        icon_label(
-            ui,
-            theme,
-            Icon::Wallet,
-            &format!("Authorized wallets ({})", ids.len()),
-        );
+        if private {
+            icon_label(
+                ui,
+                theme,
+                Icon::Wallet,
+                &format!("Authorized wallets ({})", ids.len()),
+            );
+        }
         ui.add(egui::Label::new(RichText::new(&profile).color(theme.quiet)).truncate())
             .on_hover_text(&profile);
         ui.label("In Wallet, choose Network → Connect by address → Authorized node. Copy the wallet connection identity here.");

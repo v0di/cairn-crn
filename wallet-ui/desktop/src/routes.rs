@@ -1387,7 +1387,7 @@ impl Wallet {
         ui.horizontal_wrapped(|ui| {
             if !saved.is_empty() {
                 egui::ComboBox::from_id_salt("saved-recipients")
-                    .width(ui.available_width().min(240.))
+                    .width((ui.available_width() - 142.).clamp(114., 240.))
                     .selected_text(if name.is_empty() {
                         "Saved recipients"
                     } else {
