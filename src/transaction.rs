@@ -289,7 +289,7 @@ mod sender_tests {
     #[test]
     fn one_address_across_multiple_inputs_and_distinct_signers() {
         let network = Network::Regtest;
-        let key = |byte| SpendingKey::from_seed(&zeroize::Zeroizing::new([byte; 32]));
+        let key = |byte| SpendingKey::from_seed(&zeroize::Zeroizing::new([byte; 32].into()));
         let a = key(1);
         let b = key(2);
         let owner = crypto::owner(network, &a.public_key());
