@@ -9,6 +9,7 @@
     <string name="transaction_notifications">Transaction notifications</string>
     <string name="transaction_notice">A wallet transaction was confirmed. Open Cairn to view activity.</string>
     <string name="wallet_unlock_verifying">Verifying…</string>
+    <string name="payment_maximum_value">Maximum · %1$s</string>
     <string name="payment_result_unknown">Submission status unknown</string>
     <string name="payment_result_confirmed">Transaction confirmed</string>
     <string name="payment_result_replaced">Transaction replaced</string>

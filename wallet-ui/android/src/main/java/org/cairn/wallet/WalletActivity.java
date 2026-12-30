@@ -1337,7 +1337,7 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
             else if(!feeDraft().toString().equals(feePreviewKey))value="Calculating…";
             else if(option==null||option.isNull("amount"))value="Unavailable";
             else value=hidden?"•••••":WalletPane.money(option.optString("amount"))+" CRN";
-            maximumCaption.setText("Maximum · "+value);
+            maximumCaption.setText(getString(R.string.payment_maximum_value,value));
         }
         if(feeCaption==null)return;
         String label;
