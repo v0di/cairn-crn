@@ -161,7 +161,7 @@ dependencies = [
 
 [[package]]
 name = "cairn"
-version = "0.9.22"
+version = "0.10.0"
 dependencies = [
  "aes-gcm-siv",
  "argon2",

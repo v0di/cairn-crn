@@ -314,6 +314,13 @@ impl Wallet {
                         network_name(&wallet.network),
                         str_field(&wallet.profile, "name"),
                     );
+                    if wallet.reviewed["recipients"]
+                        .as_array()
+                        .is_some_and(|rows| rows.len() > 1)
+                    {
+                        wallet.reviewed_recipients(ui, theme);
+                        return;
+                    }
                     ui.separator();
                     ui.horizontal(|ui| {
                         ui.label(heading("Recipient address", 13., theme.quiet));

@@ -827,6 +827,21 @@ final class WalletPane {
     }
 
 
+    void paymentRecipients(LinearLayout details,JSONObject review){
+        var rows=review==null?null:review.optJSONArray("recipients");
+        if(rows==null||rows.length()<=1){
+            ui.add(details,ui.identifier(a.recipient),6);
+            return;
+        }
+        for(int i=0;i<rows.length();i++){
+            var row=rows.optJSONObject(i);
+            if(row==null)continue;
+            ui.rule(details,8);
+            pair(details,"Recipient "+(i+1),display(row.optString("amount"))+" CRN",true);
+            ui.add(details,ui.identifier(row.optString("address")),5);
+        }
+    }
+
     private void review(){
         var header=ui.row();
         ui.expand(header,ui.sectionTitle("Review payment",21));
@@ -835,11 +850,15 @@ final class WalletPane {
         var details=ui.card(12);
         pair(details,a.network,a.name,false);
         ui.rule(details,8);
+        if(input.feeReview()!=null&&input.feeReview().optJSONArray("recipients")!=null&&input.feeReview().optJSONArray("recipients").length()>1){
+            paymentRecipients(details,input.feeReview());
+        }else{
         ui.add(details,ui.label("Recipient address",13,ui.p.quiet(),true),0);
         var addressRow=ui.row();
         ui.expand(addressRow,ui.identifier(a.recipient));
         addressRow.addView(ui.iconButton(COPY,"Copy recipient address",()->input.action("copy-recipient")));
         ui.add(details,addressRow,8);
+        }
         ui.add(content,details,Ink.SECTION_GAP);
 
         var totals=ui.card(12);
@@ -851,7 +870,7 @@ final class WalletPane {
         pair(totals,feeReview!=null&&feeReview.optBoolean("maximum")?"Maximum":"You send",display(a.amount)+" CRN",true);
         pair(totals,"Network fee",display(a.fee)+" CRN",true);
         if(feeReview!=null){
-            if(!feeReview.isNull("inputs"))pair(totals,"Inputs used",feeReview.optInt("inputs")+" of 128",false);
+            if(!feeReview.isNull("inputs"))pair(totals,"Inputs used",feeReview.optInt("inputs")+" of 256",false);
             var selection=feeReview.optJSONObject("feeSelection");
             if(selection!=null){
                 String priority=selection.optString("priority");

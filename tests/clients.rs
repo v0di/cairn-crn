@@ -975,7 +975,7 @@ fn address_only_wallet_trust_is_explicit_persistent_and_bound_to_the_review() {
     drop(wallet);
     let mut wallet = Workspace::open(&profile.0, network.name()).unwrap();
     wallet.execute(connect.clone(), &[]).unwrap();
-    let settings = profile.0.join("wallet-workspace-v1/regtest/settings.json");
+    let settings = profile.0.join("wallet-workspace-v2/regtest/settings.json");
     let pinned = std::fs::read(&settings).unwrap();
     let store: Value = serde_json::from_slice(&pinned).unwrap();
     assert!(store["nodes"][hex::encode(first.id)]["code"].is_null());
@@ -1198,7 +1198,7 @@ fn sync_all_wallets_preserves_selection_and_promotes_only_the_matching_scan() {
     let state = wallet.execute(json!({"op":"workspace"}), &[]).unwrap();
     assert_eq!(state["walletId"], ids[2]);
     assert_eq!(state["locked"], false);
-    let root = profile.0.join("wallet-workspace-v1/regtest");
+    let root = profile.0.join("wallet-workspace-v2/regtest");
     assert!(
         !root
             .join(format!("{}.scan.cache", ids[0].as_str().unwrap()))
@@ -1261,7 +1261,7 @@ fn legacy_wallet_settings_keep_the_pin_when_written_as_an_address_record() {
         id: [7; 64],
     };
     let id = hex::encode(peer.id);
-    let path = profile.0.join("wallet-workspace-v1/regtest/settings.json");
+    let path = profile.0.join("wallet-workspace-v2/regtest/settings.json");
     let legacy = serde_json::to_vec(&json!({
         "node":id,"nodes":{id.clone():{"name":"Old node","code":node::invitation(peer),"mode":"public"}}
     })).unwrap();
@@ -1460,7 +1460,7 @@ fn shared_client_connects_mines_and_sends_with_an_independent_identity() {
     assert!(saved["balance"]["unconfirmed"].is_null());
     assert!(saved["cachedAt"].is_u64());
     assert!(reopened.execute(json!({"op":"wallet-view"}), &[]).is_err());
-    let cache = profile.0.join("wallet-workspace-v1/regtest").join(format!(
+    let cache = profile.0.join("wallet-workspace-v2/regtest").join(format!(
         "{}.balance.cache",
         unlocked["walletId"].as_str().unwrap()
     ));
@@ -1541,7 +1541,7 @@ fn unlocking_against_a_rebuilt_node_keeps_live_progress_and_previous_work_separa
     let id = opened["walletId"].as_str().unwrap();
     let headers = profile
         .0
-        .join("wallet-workspace-v1/regtest")
+        .join("wallet-workspace-v2/regtest")
         .join(format!("{id}.headers.cache"));
     assert_eq!(
         std::fs::metadata(headers).unwrap().len(),
@@ -1780,6 +1780,26 @@ fn public_wallet_verifies_and_reserves_payments_without_an_authorized_identity()
     wait_until(|| {
         receiver.execute(follow.clone(), &[]).unwrap()["view"]["balance"]["confirmed"] == "0"
     });
+    let extra_address = crypto::address(network, &[93; 64]);
+    let mut batch = json!({"op":"prepare","address":destination,"amount":"1.25","fee":"1000",
+        "additional":[{"address":extra_address,"amount":"0.50"}]});
+    let prepared = wallet.execute(batch.clone(), &[]).unwrap();
+    assert_eq!(prepared["total"], "175001000");
+    assert_eq!(prepared["recipients"][1]["address"], extra_address);
+    assert_eq!(prepared["recipients"][1]["amount"], "50000000");
+    batch["amount"] = json!("maximum");
+    assert!(wallet.execute(batch.clone(), &[]).is_err());
+    assert!(
+        wallet
+            .execute(
+                json!({"op":"send","approval":prepared["approval"]}),
+                password
+            )
+            .is_err()
+    );
+    batch["amount"] = json!("1.25");
+    batch["additional"][0]["address"] = json!(destination);
+    assert!(wallet.execute(batch, &[]).is_err());
     let prepare = json!({"op":"prepare","address":destination,"amount":"1.25","fee":"1000"});
     let approval = wallet.execute(prepare.clone(), &[]).unwrap();
     assert_eq!(approval["total"], "125001000");
@@ -1790,7 +1810,7 @@ fn public_wallet_verifies_and_reserves_payments_without_an_authorized_identity()
     assert!(wallet.execute(send, password).is_err());
     let draft = wallet
         .execute(
-            json!({"op":"prepare","address":destination,"amount":"0.75","fee":"500"}),
+            json!({"op":"prepare","address":destination,"amount":"0.50","fee":"500","additional":[{"address":extra_address,"amount":"0.25"}]}),
             &[],
         )
         .unwrap();
@@ -1875,7 +1895,7 @@ fn public_wallet_verifies_and_reserves_payments_without_an_authorized_identity()
     let mut received = Value::Null;
     wait_until(|| {
         received = receiver.execute(follow.clone(), &[]).unwrap();
-        received["view"]["balance"]["unconfirmed"] == "200000000"
+        received["view"]["balance"]["unconfirmed"] == "175000000"
     });
     assert_eq!(received["view"]["balance"]["spendable"], "0");
     let incoming = received["view"]["history"]["entries"].as_array().unwrap();
@@ -1915,7 +1935,7 @@ fn public_wallet_verifies_and_reserves_payments_without_an_authorized_identity()
     let background = json!({"op":"background-sync","notify":true});
     wait_until(|| {
         received = receiver.execute(observe.clone(), &[]).unwrap();
-        received["view"]["balance"]["unconfirmed"] == "200000000"
+        received["view"]["balance"]["unconfirmed"] == "175000000"
     });
     assert_eq!(received["transactionNotice"], false);
     assert_eq!(
@@ -2026,7 +2046,7 @@ fn public_wallet_verifies_and_reserves_payments_without_an_authorized_identity()
     receiver.execute(json!({"op":"unlock"}), password).unwrap();
     wait_until(|| {
         received = receiver.execute(observe.clone(), &[]).unwrap();
-        received["view"]["balance"]["confirmed"] == "200000000"
+        received["view"]["balance"]["confirmed"] == "175000000"
     });
     assert_eq!(received["transactionNotice"], false);
     assert_eq!(received["view"]["balance"]["unconfirmed"], "0");
@@ -2108,7 +2128,7 @@ fn public_wallet_verifies_and_reserves_payments_without_an_authorized_identity()
     );
     let resumed = reopened.execute(json!({"op":"unlock"}), password).unwrap();
     let id = resumed["walletId"].as_str().unwrap();
-    let cache_root = profile.0.join("wallet-workspace-v1/regtest");
+    let cache_root = profile.0.join("wallet-workspace-v2/regtest");
     let header_cache = cache_root.join(format!("{id}.headers.cache"));
     let scan_cache = cache_root.join(format!("{id}.scan.cache"));
     assert_eq!(

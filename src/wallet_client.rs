@@ -149,7 +149,7 @@ pub struct Workspace {
 impl Workspace {
     pub fn open(base: &Path, network: &str) -> RunResult<Self> {
         let network = Network::named(network)?;
-        let root = base.join("wallet-workspace-v1").join(network.name());
+        let root = base.join("wallet-workspace-v2").join(network.name());
         fs::create_dir_all(&root)?;
         fs::create_dir_all(root.join("wallets"))?;
         let workspace = Self {
@@ -1467,6 +1467,35 @@ impl Workspace {
         Ok(profile)
     }
 
+    fn payment_plan(&self, request: &Value, preview: bool) -> RunResult<payment::Plan> {
+        let address = text(request, "address")?;
+        let amount = requested_amount(text(request, "amount")?)?;
+        let recipient = if preview && amount.is_none() && request["additional"].is_null() {
+            [0; 64]
+        } else {
+            crypto::decode_address(self.network, address)?
+        };
+        let mut plan = payment::Plan::single(recipient, amount);
+        if !request["additional"].is_null() {
+            let items = request["additional"]
+                .as_array()
+                .ok_or("payment-recipients")?;
+            if items.is_empty()
+                || items.len() >= crate::transaction::MAX_OUTPUTS
+                || amount.is_none()
+            {
+                return Err("payment-recipients".into());
+            }
+            for item in items {
+                plan.additional.push(crate::transaction::Output {
+                    owner: crypto::decode_address(self.network, text(item, "address")?)?,
+                    amount: crate::wallet_client::amount(text(item, "amount")?)?,
+                });
+            }
+        }
+        Ok(plan)
+    }
+
     fn preview_fees(&self, prefs: &Preferences, request: &Value) -> RunResult<Value> {
         let owner = self
             .selected
@@ -1474,13 +1503,7 @@ impl Workspace {
             .ok_or("wallet-locked")?
             .wallet
             .owner();
-        // The destination cannot change the size of a maximum payment.
-        let address = text(request, "address")?;
-        let valid = requested_amount(text(request, "amount")?)
-            .ok()
-            .filter(|amount| {
-                amount.is_none() || crypto::decode_address(self.network, address).is_ok()
-            });
+        let valid = self.payment_plan(request, true).ok();
         let coins = if valid.is_some() && self.mode(prefs).enabled() {
             let state = self
                 .public_wallet
@@ -1508,9 +1531,9 @@ impl Workspace {
             let Ok(price) = price_for(request, name) else {
                 continue;
             };
-            let (amount, fee, inputs) = match valid {
+            let (amount, fee, inputs) = match &valid {
                 None => (None, payment::quoted_fee(price, 1, 2).ok(), None),
-                Some(amount) => match payment::quote(&coins, amount, price) {
+                Some(plan) => match plan.quote(&coins, price) {
                     Ok((count, value, fee, _)) => (Some(value), Some(fee), Some(count)),
                     Err(_) => (None, None, None),
                 },
@@ -1533,10 +1556,16 @@ impl Workspace {
     }
 
     fn review(&mut self, prefs: &Preferences, request: &Value) -> RunResult<Value> {
+        self.cancel_review();
         let mut reserved = outbox::reserved(&self.pending()?);
         let address = text(request, "address")?;
-        let amount = requested_amount(text(request, "amount")?)?;
-        let maximum = amount.is_none();
+        let plan = self.payment_plan(request, false)?;
+        let maximum = plan.amount.is_none();
+        let mut recipients =
+            vec![json!({"address":address,"amount":plan.amount.unwrap_or_default().to_string()})];
+        for output in &plan.additional {
+            recipients.push(json!({"address":crypto::address(self.network,&output.owner),"amount":output.amount.to_string()}));
+        }
         let price = if let Some(fee) = request.get("fee").and_then(Value::as_str) {
             Price::Fee(fee.parse()?)
         } else {
@@ -1545,7 +1574,6 @@ impl Workspace {
                 request["feePriority"].as_str().unwrap_or("standard"),
             )?
         };
-        self.cancel_review();
         let Review {
             amount,
             fee,
@@ -1559,7 +1587,6 @@ impl Workspace {
                 .ok_or("wallet-locked")?
                 .wallet
                 .owner();
-            let recipient = crypto::decode_address(self.network, address)?;
             let state = self
                 .public_wallet
                 .as_mut()
@@ -1569,8 +1596,7 @@ impl Workspace {
             let draft = state.scan.prepare_priced_excluding(
                 &state.headers,
                 sender,
-                recipient,
-                amount,
+                plan,
                 price,
                 &reserved,
             )?;
@@ -1583,12 +1609,15 @@ impl Workspace {
                 .as_mut()
                 .ok_or("wallet-locked")?
                 .wallet
-                .review_excluding(&mut client, address, amount, price, &reserved)?
+                .review_excluding(&mut client, plan, price, &reserved)?
         };
+        if maximum {
+            recipients[0]["amount"] = json!(amount.to_string());
+        }
         let approval = random_id()?;
         self.review = Some((approval.clone(), Instant::now()));
         Ok(
-            json!({"approval":approval,"address":address,"amount":amount.to_string(),"maximum":maximum,"fee":fee.to_string(),"total":total.to_string(),"inputs":input_count}),
+            json!({"approval":approval,"address":address,"recipients":recipients,"amount":amount.to_string(),"maximum":maximum,"fee":fee.to_string(),"total":total.to_string(),"inputs":input_count}),
         )
     }
 

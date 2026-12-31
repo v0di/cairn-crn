@@ -43,6 +43,7 @@ pub(super) struct Forms {
     wallet_file: Option<PathBuf>,
     wallet_name: String,
     pub(super) recipient: String,
+    pub(super) additional: Vec<(String, String)>,
     pub(super) amount: String,
     fee_priority: usize,
     fee_rate: String,
@@ -75,6 +76,7 @@ impl Forms {
     }
     pub(super) fn clear_private(&mut self) {
         self.recipient.zeroize();
+        self.additional.zeroize();
         self.recipient_name = None;
         self.amount.zeroize();
         self.fee_priority = 0;
@@ -1492,11 +1494,28 @@ impl Wallet {
     pub(super) fn payment_fixture(&mut self, ctx: &egui::Context) {
         self.request_fee_preview(ctx);
         self.forms.fee_refresh = None;
+        if !self.forms.additional.is_empty() {
+            self.forms.fee_preview = json!({"options":{"standard":{"amount":"2000000000","fee":"15","total":"2000000015","inputs":1}}});
+            return;
+        }
         self.forms.fee_preview = json!({"options":{
             "economy":{"fee":"8"},
             "standard":{"amount":"1248099499985","fee":"15","total":"1248099500000","inputs":1},
             "priority":{"fee":"29"}
         }});
+    }
+
+    fn additional_recipients(&self) -> Value {
+        if self.forms.additional.is_empty() {
+            return Value::Null;
+        }
+        Value::Array(
+            self.forms
+                .additional
+                .iter()
+                .map(|(address, amount)| json!({"address":address.trim(),"amount":amount.trim()}))
+                .collect(),
+        )
     }
 
     fn request_fee_preview(&mut self, ctx: &egui::Context) {
@@ -1507,6 +1526,7 @@ impl Wallet {
         }
         let draft = json!({
             "op":"fee-preview", "address":self.forms.recipient.trim(),
+            "additional":self.additional_recipients(),
             "amount":self.forms.amount.trim(), "feeRateCrn":self.forms.fee_rate.trim(),
             "endpoint":self.profile["endpoint"], "spendable":self.balance["spendable"],
         });
@@ -1616,6 +1636,35 @@ impl Wallet {
         }
     }
 
+    fn recipient_fields(ui: &mut Ui, t: Theme, address: &mut String, amount: &mut String) {
+        let mut fields = |ui: &mut Ui| {
+            Self::edit(
+                ui,
+                t,
+                "Recipient address",
+                "Paste a Cairn address",
+                address,
+                true,
+            );
+        };
+        if ui.available_width() >= 560. {
+            ui.horizontal_top(|ui| {
+                let width = ui.available_width() - 168.;
+                ui.allocate_ui_with_layout(
+                    vec2(width, 0.),
+                    Layout::top_down(Align::Min),
+                    &mut fields,
+                );
+                ui.allocate_ui_with_layout(vec2(156., 0.), Layout::top_down(Align::Min), |ui| {
+                    Self::edit(ui, t, "Amount in CRN", "0.00", amount, false);
+                });
+            });
+        } else {
+            fields(ui);
+            Self::edit(ui, t, "Amount in CRN", "0.00", amount, false);
+        }
+    }
+
     pub(super) fn send_details(&mut self, ui: &mut Ui, t: Theme) {
         if self.profile["uncertain"].is_string() && self.profile["pendingPayments"].is_null() {
             if self.forms.outgoing["txid"] != self.profile["uncertain"] {
@@ -1639,19 +1688,54 @@ impl Wallet {
             });
             card(ui, t, 14, |ui| {
                 let previous = self.forms.recipient.clone();
-                Self::edit(
-                    ui,
-                    t,
-                    "Recipient address",
-                    "Paste a Cairn address",
-                    &mut self.forms.recipient,
-                    true,
-                );
+                if self.forms.additional.is_empty() {
+                    Self::edit(
+                        ui,
+                        t,
+                        "Recipient address",
+                        "Paste a Cairn address",
+                        &mut self.forms.recipient,
+                        true,
+                    );
+                } else {
+                    ui.label(heading("Recipient 1", 15., t.ink));
+                    Self::recipient_fields(
+                        ui,
+                        t,
+                        &mut self.forms.recipient,
+                        &mut self.forms.amount,
+                    );
+                }
                 if previous != self.forms.recipient {
                     self.forms.recipient_name = None;
                 }
                 self.recipients(ui, t);
             });
+            let mut remove = None;
+            for (i, (address, amount)) in self.forms.additional.iter_mut().enumerate() {
+                ui.push_id(i, |ui| {
+                    card(ui, t, 12, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(heading(format!("Recipient {}", i + 2), 15., t.ink));
+                            if action(ui, t, "Remove", None, false, vec2(82., 32.)).clicked() {
+                                remove = Some(i);
+                            }
+                        });
+                        Self::recipient_fields(ui, t, address, amount);
+                    })
+                });
+            }
+            if let Some(i) = remove {
+                self.forms.additional.remove(i).zeroize();
+            }
+            if self.forms.additional.len() < 127
+                && action(ui, t, "Add recipient", None, false, vec2(132., 34.)).clicked()
+            {
+                if self.forms.amount == "maximum" {
+                    self.forms.amount.clear();
+                }
+                self.forms.additional.push(Default::default());
+            }
             style::panel(ui, t, t.balance_fill, 14, |ui| {
                 self.data_row(
                     ui,
@@ -1662,7 +1746,24 @@ impl Wallet {
                 );
                 ui.separator();
                 self.request_fee_preview(ui.ctx());
-                if self.forms.amount == "maximum" {
+                if !self.forms.additional.is_empty() {
+                    let option =
+                        &self.forms.fee_preview["options"][PRIORITIES[self.forms.fee_priority]];
+                    self.data_row(
+                        ui,
+                        t,
+                        "Recipients",
+                        &(self.forms.additional.len() + 1).to_string(),
+                        false,
+                    );
+                    self.data_row(
+                        ui,
+                        t,
+                        "You send",
+                        &format!("{} CRN", self.money(option, "amount")),
+                        true,
+                    );
+                } else if self.forms.amount == "maximum" {
                     let option =
                         &self.forms.fee_preview["options"][PRIORITIES[self.forms.fee_priority]];
                     let value = if !self.profile["endpoint"].is_string() {
@@ -1816,10 +1917,43 @@ impl Wallet {
                 && self.busy.is_none()
             {
                 self.call("prepare",json!({"op":"prepare","address":self.forms.recipient.trim(),
+                        "additional":self.additional_recipients(),
                         "amount":self.forms.amount.trim(),"feePriority":PRIORITIES[self.forms.fee_priority],
                         "feeRateCrn":self.forms.fee_rate.trim()}));
             }
         });
+    }
+
+    pub(super) fn reviewed_recipients(&self, ui: &mut Ui, t: Theme) {
+        if let Some(rows) = self.reviewed["recipients"]
+            .as_array()
+            .filter(|rows| rows.len() > 1)
+        {
+            for (i, row) in rows.iter().enumerate() {
+                if i > 0 {
+                    ui.separator();
+                }
+                self.data_row(
+                    ui,
+                    t,
+                    &format!("Recipient {}", i + 1),
+                    &format!("{} CRN", self.money(row, "amount")),
+                    true,
+                );
+                ui.add(
+                    egui::Label::new(RichText::new(str_field(row, "address")).monospace())
+                        .selectable(true)
+                        .wrap(),
+                );
+            }
+        } else {
+            ui.label(heading("Recipient address", 13., t.quiet));
+            ui.add(
+                egui::Label::new(RichText::new(str_field(&self.reviewed, "address")).monospace())
+                    .selectable(true)
+                    .wrap(),
+            );
+        }
     }
 
     pub(super) fn confirm_send(&mut self, ui: &mut Ui, t: Theme) {
@@ -1856,15 +1990,7 @@ impl Wallet {
                     &format!("{} CRN", self.money(&self.reviewed, "fee")),
                     true,
                 );
-                ui.separator();
-                ui.label(heading("Recipient address", 13., t.quiet));
-                ui.add(
-                    egui::Label::new(
-                        RichText::new(str_field(&self.reviewed, "address")).monospace(),
-                    )
-                    .selectable(true)
-                    .wrap(),
-                );
+                self.reviewed_recipients(ui, t);
             });
             card(ui, t, 14, |ui| {
                 style::reading(
@@ -1994,6 +2120,7 @@ impl Wallet {
                     .clicked()
                     {
                         self.forms.recipient.clear();
+                        self.forms.additional.zeroize();
                         self.forms.amount.clear();
                         self.forms.outgoing = Value::Null;
                         self.reviewed = Value::Null;
@@ -2366,7 +2493,7 @@ mod tests {
                     .collect::<Vec<_>>()
                     .join(" ");
                 if page != Page::Authorize {
-                    assert!(text.contains("1 of 128"));
+                    assert!(text.contains("1 of 256"));
                 }
                 assert!(text.contains("test recipient"));
                 assert_eq!(text.contains("12,480.99499985"), !hidden);

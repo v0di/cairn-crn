@@ -3,9 +3,9 @@ use crate::Result;
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 #[repr(u32)]
 pub enum Network {
-    Mainnet = 0x5051_0001,
-    Testnet = 0x5051_0002,
-    Regtest = 0x5051_0003,
+    Mainnet = 0x5052_0001,
+    Testnet = 0x5052_0002,
+    Regtest = 0x5052_0003,
 }
 
 impl Network {
@@ -20,9 +20,9 @@ impl Network {
 
     pub fn from_id(id: u32) -> Result<Self> {
         match id {
-            0x5051_0001 => Ok(Self::Mainnet),
-            0x5051_0002 => Ok(Self::Testnet),
-            0x5051_0003 => Ok(Self::Regtest),
+            0x5052_0001 => Ok(Self::Mainnet),
+            0x5052_0002 => Ok(Self::Testnet),
+            0x5052_0003 => Ok(Self::Regtest),
             _ => Err("network"),
         }
     }
@@ -105,9 +105,9 @@ impl Network {
 
     pub(crate) const fn genesis_nonce(self) -> u64 {
         match self {
-            Self::Mainnet => 3261,
-            Self::Testnet => 44,
-            Self::Regtest => 1,
+            Self::Mainnet => 3621,
+            Self::Testnet => 17,
+            Self::Regtest => 3,
         }
     }
 }

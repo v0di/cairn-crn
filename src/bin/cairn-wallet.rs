@@ -29,6 +29,7 @@ const HELP: &str = "Cairn Wallet
   cairn-wallet --network NETWORK address WALLET
   cairn-wallet --network NETWORK [--node NODE ...] [--no-discover] balance|history WALLET
   cairn-wallet --network NETWORK [--node NODE ...] [--no-discover] sign WALLET RECIPIENT AMOUNT_GRAINS FEE_GRAINS OUTBOX
+  cairn-wallet --network NETWORK [--node NODE ...] sign WALLET RECIPIENT AMOUNT_GRAINS [RECIPIENT AMOUNT_GRAINS ...] FEE_GRAINS OUTBOX
   cairn-wallet --network NETWORK [--node NODE ...] [--no-discover] broadcast OUTBOX
   Use --node IP:PORT and --trust-on-first-use for a new address.
   Use --replace-node-trust IP:PORT to explicitly accept a changed node identity.
@@ -211,19 +212,42 @@ fn run(args: &[&str]) -> RunResult<()> {
                 );
             }
         }
-        ["sign", _, recipient, amount, fee, output] => {
-            let draft = scan.prepare(
-                &headers,
-                owner,
-                crypto::decode_address(network, recipient)?,
-                amount.parse()?,
-                fee.parse()?,
-            )?;
+        ["sign", _, recipients @ .., fee, output] => {
+            if recipients.len() < 2
+                || !recipients.len().is_multiple_of(2)
+                || recipients.len() > 2 * cairn::transaction::MAX_OUTPUTS
+            {
+                return Err("Provide an address and amount in grains for each recipient.".into());
+            }
+            let mut outputs = Vec::new();
+            for pair in recipients.as_chunks::<2>().0 {
+                outputs.push(cairn::transaction::Output {
+                    owner: crypto::decode_address(network, pair[0])?,
+                    amount: pair[1].parse()?,
+                });
+            }
+            let draft = if outputs.len() == 1 {
+                scan.prepare(
+                    &headers,
+                    owner,
+                    outputs[0].owner,
+                    outputs[0].amount,
+                    fee.parse()?,
+                )?
+            } else {
+                scan.prepare_many(&headers, owner, outputs, fee.parse()?)?
+            };
             let review = draft.review();
+            for pair in recipients.as_chunks::<2>().0 {
+                println!(
+                    "recipient={} amount_grains={}",
+                    pair[0],
+                    pair[1].parse::<u64>()?
+                );
+            }
             println!(
-                "network={} recipient={} amount_grains={} fee_grains={} debit_grains={}",
+                "network={} amount_grains={} fee_grains={} debit_grains={}",
                 network.name(),
-                recipient,
                 review.amount,
                 review.fee,
                 review.total

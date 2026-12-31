@@ -36,6 +36,7 @@ private enum WorkspaceError: LocalizedError {
         case "fee-rate-format", "fee-rate-range": return "Enter 0.00000001 to 1 CRN per kB with up to eight decimal places."
         case "fee-rate-below-policy": return "This fee is below the connected node’s relay minimum."
         case "payment-limit": return "This wallet has 128 unresolved payments. Check Activity before sending again."
+        case "payment-recipients": return "Use a distinct address and fixed positive amount for each recipient."
         case "payment-in-progress": return "Another payment is being processed. Try again shortly."
         case "payment-storage": return "The saved payments could not be checked. Review the wallet storage."
         case "workspace-unavailable": return "The wallet workspace could not be opened."
@@ -227,10 +228,10 @@ private final class WalletWorkspace: ObservableObject {
         }
     }
 
-    func previewFees(address: String, amount: String, rate: String) async -> [String: Any]? {
+    func previewFees(address: String, amount: String, rate: String, additional: [[String:String]]) async -> [String: Any]? {
         guard opened, !loading, endpoint != nil, let access else { return nil }
         let stamp = revision
-        let result = try? await send(access, op: "fee-preview", fields: ["address": address, "amount": amount, "feeRateCrn": rate], secret: Data())
+        let result = try? await send(access, op: "fee-preview", fields: ["address": address, "amount": amount, "feeRateCrn": rate, "additional": additional.isEmpty ? NSNull() as Any : additional], secret: Data())
         guard revision == stamp, !Task.isCancelled else { return nil }
         return result?["options"] as? [String: Any]
     }
@@ -518,6 +519,7 @@ private struct WorkspaceScreen: View {
     @State private var name = ""
     @State private var password = ""
     @State private var recipient = ""
+    @State private var additional: [[String:String]] = []
     @State private var recipientName = ""
     @State private var editingRecipient = false
     @State private var sender: String?
@@ -1308,7 +1310,14 @@ private struct WorkspaceScreen: View {
             } else if let review {
                 Text("Review and authorize").font(.title2.bold())
                 HStack { Text(model.wallet["name"] as? String ?? "Wallet"); Spacer(); Text(network.capitalized) }
-                identifier("Recipient", review["address"] as? String ?? "")
+                if let recipients = review["recipients"] as? [[String:Any]], recipients.count > 1 {
+                    ForEach(recipients.indices, id: \.self) { index in
+                        HStack { Text("Recipient \(index + 1)"); Spacer(); number(recipients[index], "amount") }
+                        identifier("Address", recipients[index]["address"] as? String ?? "")
+                    }
+                } else {
+                    identifier("Recipient", review["address"] as? String ?? "")
+                }
                 Divider()
                 Text("Total debit").foregroundStyle(colors.quiet)
                 number(review, "total", large: true)
@@ -1316,7 +1325,7 @@ private struct WorkspaceScreen: View {
                 HStack { Text(review["maximum"] as? Bool == true ? "Maximum" : "Amount"); Spacer(); number(review, "amount") }
                 HStack { Text("Network fee"); Spacer(); number(review, "fee") }
                 if let inputs = review["inputs"] as? Int {
-                    HStack { Text("Inputs used"); Spacer(); Text("\(inputs) of 128") }
+                    HStack { Text("Inputs used"); Spacer(); Text("\(inputs) of 256") }
                 }
                 if let selection = review["feeSelection"] as? [String: Any] {
                     if let priority = selection["priority"] as? String {
@@ -1394,14 +1403,30 @@ private struct WorkspaceScreen: View {
                     action("Enter an amount") { amount = ""; feeOptions = nil }
                 } else {
                     field("Amount in CRN", text: $amount, decimal: true)
-                    action("Use maximum") { amount = "maximum"; feeOptions = nil }
+                    if additional.isEmpty { action("Use maximum") { amount = "maximum"; feeOptions = nil } }
+                }
+                ForEach(additional.indices, id: \.self) { index in
+                    Divider()
+                    HStack {
+                        Text("Recipient \(index + 2)").bold()
+                        Spacer()
+                        Button("Remove") { additional.remove(at: index) }
+                    }
+                    field("Recipient address", text: $additional[index]["address", default: ""])
+                    field("Amount in CRN", text: $additional[index]["amount", default: ""], decimal: true)
+                }
+                if additional.count < 127 {
+                    action("Add recipient") {
+                        if amount == "maximum" { amount = "" }
+                        additional.append(["address":"","amount":""])
+                    }
                 }
                 Picker("Network fee", selection: $feePriority) {
                     ForEach(["economy", "standard", "priority", "custom"], id: \.self) { priority in
                         Text(feeOptionTitle(priority)).tag(priority)
                     }
                 }
-                .task(id: [model.address, model.endpoint ?? "", recipient, amount, feeRate,
+                .task(id: [model.address, model.endpoint ?? "", recipient, amount, feeRate, String(describing: additional),
                            (model.snapshot["balance"] as? [String: Any])?["spendable"] as? String ?? ""]) {
                     feeOptions = nil
                     try? await Task.sleep(for: .milliseconds(320))
@@ -1409,7 +1434,8 @@ private struct WorkspaceScreen: View {
                     let options = await model.previewFees(
                         address: recipient.trimmingCharacters(in: .whitespacesAndNewlines),
                         amount: amount.trimmingCharacters(in: .whitespacesAndNewlines),
-                        rate: feeRate.trimmingCharacters(in: .whitespacesAndNewlines)
+                        rate: feeRate.trimmingCharacters(in: .whitespacesAndNewlines),
+                        additional: additional
                     )
                     if !Task.isCancelled { feeOptions = options ?? [:] }
                 }
@@ -1430,6 +1456,7 @@ private struct WorkspaceScreen: View {
                     action("Review payment", primary: true) {
                         Task {
                             if let prepared = await model.call("prepare", fields:["address":recipient.trimmingCharacters(in:.whitespacesAndNewlines),
+                                                                  "additional":additional.isEmpty ? NSNull() as Any : additional,
                                                                   "amount":amount.trimmingCharacters(in:.whitespacesAndNewlines),
                                                                   "feePriority":feePriority,
                                                                   "feeRateCrn":feeRate.trimmingCharacters(in:.whitespacesAndNewlines)]) {
@@ -1736,6 +1763,7 @@ private struct WorkspaceScreen: View {
 
     private func clearDraft() {
         password = ""; recipient = ""; amount = ""; feePriority = "standard"; feeRate = ""; feeOptions = nil
+        additional = []
         entry = ""; review = nil; outcome = nil; detail = nil; sender = nil
         editingRecipient = false; recipientName = ""
     }

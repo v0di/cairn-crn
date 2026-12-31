@@ -155,7 +155,7 @@ mod android {
         password: JByteArray<'_>,
     ) -> jstring {
         let response = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let command = Zeroizing::new(bytes(&env, &command, 8192)?);
+            let command = Zeroizing::new(bytes(&env, &command, 32 * 1024)?);
             let secret = Zeroizing::new(bytes(&env, &password, 1024)?);
             Some(super::request(id, &command, &secret))
         }))
@@ -226,7 +226,7 @@ mod c_adapter {
         let response = std::panic::catch_unwind(|| {
             // SAFETY: input ownership contract is enforced by the native wrapper.
             unsafe {
-                let command = bytes(command, command_len, 8192)?;
+                let command = bytes(command, command_len, 32 * 1024)?;
                 let secret = Zeroizing::new(bytes(secret, secret_len, 1024)?.to_vec());
                 Some(super::request(handle, command, &secret))
             }
@@ -263,7 +263,7 @@ mod tests {
         unsafe {
             assert_eq!(cairn_mobile_open(ptr::null(), 1, ptr::null(), 0), 0);
             assert_eq!(cairn_mobile_open(ptr::null(), 4097, ptr::null(), 0), 0);
-            for (command_length, secret_length) in [(1, 0), (8193, 0), (0, 1025)] {
+            for (command_length, secret_length) in [(1, 0), (32769, 0), (0, 1025)] {
                 let response = cairn_mobile_request(
                     0,
                     ptr::null(),

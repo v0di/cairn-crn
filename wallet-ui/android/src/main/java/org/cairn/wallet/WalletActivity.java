@@ -87,6 +87,7 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
     String scannedNodeNetwork="";
     boolean nodeTrustReview;
     String recipient="",amount="",scanned="",query="";
+    final java.util.ArrayList<String[]> additional=new java.util.ArrayList<>();
     String feePriority="standard",feeRate="";
     private JSONObject feePreview=new JSONObject();
     private String feePreviewKey="";
@@ -555,6 +556,7 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
 
         view=new JSONObject();review=new JSONObject();outcome=new JSONObject();selected=new JSONObject();
         clearNodeForm();scanned="";recipient="";amount="";query="";
+        additional.clear();
         feePriority="standard";feeRate="";sendMaximum=false;
         feePreview=new JSONObject();feePreviewKey="";feeCaption=null;maximumCaption=null;feeButton=null;
         cycle.removeCallbacks(feePreviewJob);
@@ -618,7 +620,7 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
             }
         }
         if(next==SEND){
-            if(screen==RESULT){recipient="";amount="";sendMaximum=false;outcome=new JSONObject();}
+            if(screen==RESULT){recipient="";amount="";additional.clear();sendMaximum=false;outcome=new JSONObject();}
             if(screen==REVIEW||screen==AUTHORIZE){
                 review=new JSONObject();call(ignored->{screen=SEND;},"cancel");return;
             }
@@ -1273,8 +1275,20 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
         }
     }
 
+    private Object additionalRecipients(){
+        if(additional.isEmpty())return JSONObject.NULL;
+        var rows=new org.json.JSONArray();
+        for(String[] item:additional){
+            var row=new JSONObject();
+            put(row,"address",item[0].trim());put(row,"amount",item[1].trim());
+            rows.put(row);
+        }
+        return rows;
+    }
+
     private JSONObject feeDraft(){
         return command("fee-preview","address",recipient.trim(),"amount",sendMaximum?"maximum":amount.trim(),
+            "additional",additionalRecipients(),
             "feeRateCrn",feeRate.trim(),"endpoint",profile.optString("endpoint"),
             "spendable",number(view.optJSONObject("balance"),"spendable"));
     }
@@ -1357,7 +1371,7 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
             if(option.optBoolean("example"))label="Example fee for one input and two outputs.";
             else if(!option.isNull("total")){
                 label="Estimated total debit · "+(hidden?"•••••":WalletPane.money(option.optString("total"))+" CRN");
-                if(!option.isNull("inputs"))label+=" · "+option.optInt("inputs")+" of 128 inputs";
+                if(!option.isNull("inputs"))label+=" · "+option.optInt("inputs")+" of 256 inputs";
             }else label="Estimated network fee";
         }else if(option!=null){
             label="Estimate unavailable for this amount and fee rate.";
@@ -1411,6 +1425,7 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
             if(funding!=null){problem=funding.isNull("singlePayment")?"The available outputs cannot cover the amount and fee.":"One transaction cannot use that many outputs. Try a smaller amount.";}
             else{review=next;screen=REVIEW;}
         },"prepare","address",recipient.trim(),"amount",sendMaximum?"maximum":amount.trim(),
+            "additional",additionalRecipients(),
             "feePriority",feePriority,"feeRateCrn",feeRate.trim());
     }
     void submitPayment(EditText password){
@@ -1678,6 +1693,7 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
             case "password-length-12-to-1024"->"Use a password between 12 and 1,024 bytes.";
             case "sender-unavailable"->"Sender details are unavailable from this node.";
             case "recipient-already-saved"->"This address is already saved. Rename it instead.";
+            case "payment-recipients"->"Use a different address and a fixed positive amount for each recipient.";
             case "name-length-or-character"->"Use 1 to 48 characters without control characters.";
             case "wallet-authentication-failed"->"That password didn’t unlock this wallet.";
             case "wallet-authentication"->"That password didn’t unlock this wallet or identity.";
@@ -1712,7 +1728,7 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
             case "wallet-scan-incomplete"->"Wait for the wallet to verify and scan the chain.";
             case "connection-pin","node-identity","identity-pin"->"The node identity did not match. Verify the fingerprint with the operator.";
             case "connection-denied","identity-denied"->"Ask the node operator to authorize your wallet connection identity.";
-            case "input-limit-or-insufficient-funds"->"The largest 128 spendable inputs cannot cover this amount and fee.";
+            case "input-limit-or-insufficient-funds"->"The largest 256 spendable inputs cannot cover this amount and fee.";
             case "node-trust-confirmation"->"Review the node’s identity before connecting.";
             case "node-trust-review-expired"->"The identity review expired or the connection changed. Try again.";
             case "connection-network","connection-genesis"->"This address belongs to a different Cairn network.";

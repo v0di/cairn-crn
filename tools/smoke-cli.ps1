@@ -6,7 +6,7 @@ $run = (New-Item -ItemType Directory -Path $RunDirectory).FullName
 $vectors = Join-Path $PSScriptRoot '../tests/vectors'
 $addressOwner = [byte[]]::new(64)
 $payload = [byte[]]([Text.Encoding]::ASCII.GetBytes('CAIRN/PQ/1') + @(11) +
-    @(0,0,0,0,0,0,0,4,0x50,0x51,0,3) + @(0,0,0,0,0,0,0,64) + $addressOwner)
+    @(0,0,0,0,0,0,0,4,0x50,0x52,0,3) + @(0,0,0,0,0,0,0,64) + $addressOwner)
 $checksum = [Convert]::ToHexString([Security.Cryptography.SHA3_512]::HashData($payload))[0..7] -join ''
 $address = 'rcrn1' + ('0' * 128) + $checksum.ToLowerInvariant()
 

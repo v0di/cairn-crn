@@ -10,9 +10,9 @@ An owner is `H(1, network:u32, public-key:2592)`. An address is the ASCII networ
 
 ## Transactions and block commitment
 
-Body encoding is `version:u16=1, network:u32, kind:u8, height:u32, extra:u64, input-count:u16, inputs, output-count:u16, outputs`. An input is `previous-txid:64, index:u32`. An output is `amount:u64, owner:64`. Normal transactions have kind zero, zero height and extra, 1–128 distinct inputs and 1–128 positive outputs. Coinbase has kind one, the block height and a nonce in extra, zero inputs and one output. Amounts and sums are checked against the 37 million CRN cap. Zero coinbase outputs add no UTXO. Coinbase height zero is prohibited.
+Body encoding is `version:u16=1, network:u32, kind:u8, height:u32, extra:u64, input-count:u16, inputs, output-count:u16, outputs`. An input is `previous-txid:64, index:u32`. An output is `amount:u64, owner:64`. Normal transactions have kind zero, zero height and extra, 1–256 distinct inputs and 1–128 positive outputs. Coinbase has kind one, the block height and a nonce in extra, zero inputs and one output. Amounts and sums are checked against the 37 million CRN cap. Zero coinbase outputs add no UTXO. Coinbase height zero is prohibited.
 
-The witness section appends one public key then one signature per input. Counts are validated before allocations. The transaction ID commits only to the body using domain 2. The witness ID commits to the complete encoding using domain 3. Blocks commit to ordered witness IDs. Empty and singleton trees use domains 4 and 5. Otherwise split at half the next power of two and hash the two ordered child hashes with domain 6. Hash the transaction count (`u32`) and resulting tree with domain 7. A body and entire block are each bounded by 1,048,576 bytes. A block contains at most 1,024 transactions and 128 spending signatures.
+The witness section appends one public key then one signature per input. Counts are validated before allocations. The transaction ID commits only to the body using domain 2. The witness ID commits to the complete encoding using domain 3. Blocks commit to ordered witness IDs. Empty and singleton trees use domains 4 and 5. Otherwise split at half the next power of two and hash the two ordered child hashes with domain 6. Hash the transaction count (`u32`) and resulting tree with domain 7. A signed transaction and entire block are each bounded by 2,097,152 bytes. The unsigned body is bounded by 26,647 bytes. A block contains at most 1,024 transactions and 256 spending signatures.
 
 ## Block and work
 
@@ -22,9 +22,9 @@ PoW uses Argon2d v19 and a 64-byte tag. The password is `H(9, header)` and the s
 
 | Profile | ID / address prefix | Port | Epoch time | Nonce | Interval / ASERT half-life | Maturity | Initial target / maximum target |
 |---|---|---:|---:|---:|---|---:|---|
-| Mainnet | `50510001` / `crn1` | 49701 | 1796313600 | 3261 | 300 s / 172800 s | 100 | `2^501-1` / `2^507-1` |
-| Testnet | `50510002` / `tcrn1` | 59701 | 1796313600 | 44 | 300 s / 172800 s | 100 | `2^505-1` / `2^510-1` |
-| Regtest | `50510003` / `rcrn1` | 39701 | 1794614400 | 1 | 10 s / 60 s | 3 | `2^511-1` / `2^512-1` |
+| Mainnet | `50520001` / `crn1` | 49701 | 1796313600 | 3621 | 300 s / 172800 s | 100 | `2^501-1` / `2^507-1` |
+| Testnet | `50520002` / `tcrn1` | 59701 | 1796313600 | 17 | 300 s / 172800 s | 100 | `2^505-1` / `2^510-1` |
+| Regtest | `50520003` / `rcrn1` | 39701 | 1794614400 | 3 | 10 s / 60 s | 3 | `2^511-1` / `2^512-1` |
 
 The [Mainnet](tests/vectors/genesis-mainnet.txt), [Testnet](tests/vectors/genesis-testnet.txt) and [Regtest](tests/vectors/genesis.txt) vectors record the exact proofs and commitments.
 

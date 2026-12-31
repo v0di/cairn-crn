@@ -67,7 +67,7 @@ pub fn target(network: Network, input: &str) -> RunResult<Peer> {
 /// Location for the standalone public Wallet and Miner trust catalog.
 pub fn user_book() -> RunResult<TrustBook> {
     Ok(TrustBook::new(
-        user_config_root()?.join("endpoint-trust-v1.json"),
+        user_config_root()?.join("endpoint-trust-v2.json"),
     ))
 }
 

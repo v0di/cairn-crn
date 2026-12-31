@@ -45,7 +45,7 @@ const FRAME_TIME: Duration = Duration::from_secs(8);
 const REQUEST_IDLE: Duration = Duration::from_secs(30);
 const BLOCK_RESULT_START: Duration = Duration::from_secs(30);
 const IDLE_CANCEL_POLL: Duration = Duration::from_millis(500);
-pub const MAX_FRAME: usize = 1_048_577;
+pub const MAX_FRAME: usize = crate::transaction::MAX_BYTES + 1;
 const FRAME_WIRE_BYTES: usize = MAX_FRAME + 64 * 1024;
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;

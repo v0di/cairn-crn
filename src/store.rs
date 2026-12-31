@@ -35,8 +35,8 @@ pub struct PruneLimit(u64);
 
 impl PruneLimit {
     pub fn from_mib(mib: u64) -> Result<Self> {
-        if mib == 0 {
-            return Err("The retained block limit must be at least 1 MiB.".into());
+        if mib < 2 {
+            return Err("The retained block limit must be at least 2 MiB.".into());
         }
         Ok(Self(
             mib.checked_mul(MIB)
@@ -71,7 +71,7 @@ impl PrunedStorage {
         let discarded_blocks = u64::from_be_bytes(read.fixed()?);
         let retained_bytes = u64::from_be_bytes(read.fixed()?);
         read.end()?;
-        if ceiling % MIB != 0 || ceiling < MIB || retained_bytes > ceiling {
+        if ceiling % MIB != 0 || ceiling < 2 * MIB || retained_bytes > ceiling {
             return Err("archive-prune-state".into());
         }
         Ok(Self {

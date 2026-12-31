@@ -46,6 +46,7 @@ impl Scratch {
 
 impl Drop for Scratch {
     fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(self.0.join("mining-cache"));
         let _ = std::fs::remove_dir_all(self.0.join("wallet-check"));
         for i in 0..6 {
             let _ = std::fs::remove_file(self.0.join(format!("node-{i}.redb")));
@@ -57,8 +58,8 @@ impl Drop for Scratch {
             "recovered.redb",
             "main.redb",
             "test.redb",
-            "cairn/endpoint-trust-v1.json",
-            "cairn/endpoint-trust-v1.lock",
+            "cairn/endpoint-trust-v2.json",
+            "cairn/endpoint-trust-v2.lock",
         ] {
             let _ = std::fs::remove_file(self.0.join(name));
         }
@@ -360,7 +361,7 @@ fn public_jobs_scan_and_submit_across_isolated_nodes() {
     };
     assert!(success);
     let trust =
-        cairn::address_connection::TrustBook::new(scratch.0.join("cairn/endpoint-trust-v1.json"));
+        cairn::address_connection::TrustBook::new(scratch.0.join("cairn/endpoint-trust-v2.json"));
     assert_eq!(
         trust.pin(network, follower.peer.endpoint).unwrap(),
         Some(follower.peer.id)
@@ -470,9 +471,57 @@ fn scoped_service_discovery_respects_chain_role_and_opt_out() {
             )
             .is_err()
         );
+        if network == Network::Regtest {
+            use cairn::{
+                miner::{self, Event},
+                miner_profiles::Profiles,
+            };
+            let root = scratch.0.join("mining-cache");
+            let profiles = Profiles::new(&root);
+            let configured = [seed.peer];
+            let run = |enabled| {
+                let mut provider = None;
+                miner::mine_cached(
+                    miner::Config {
+                        network,
+                        endpoints: &configured,
+                        discover: enabled,
+                        reward: [7; 64],
+                        workers: 1,
+                        memory_kib: pow::MEMORY_KIB,
+                    },
+                    &stop,
+                    |event| match event {
+                        Event::Template(template) => {
+                            provider = Some(template.source);
+                            false
+                        }
+                        Event::Waiting(_) => false,
+                        _ => true,
+                    },
+                    &root,
+                    None,
+                )
+                .unwrap();
+                provider
+            };
+            await_result("authenticated mining fallback persisted", || {
+                run(true).is_some() && profiles.discoveries(network).unwrap() == [miner.peer]
+            });
+            assert!(profiles.discoveries(Network::Mainnet).unwrap().is_empty());
+            assert!(seed.stop());
+            await_result(
+                "cached fallback survives a miner restart with the seed offline",
+                || run(true) == Some(miner.peer),
+            );
+            profiles.forget_discovery(miner.peer).unwrap();
+            assert!(run(true).is_none());
+            assert!(profiles.discoveries(network).unwrap().is_empty());
+        } else {
+            assert!(seed.stop());
+        }
         assert!(wallet.stop());
         assert!(miner.stop());
-        assert!(seed.stop());
     }
 }
 
@@ -514,6 +563,114 @@ fn await_result<F: FnMut() -> bool>(label: &str, mut check: F) {
 }
 
 #[test]
+fn full_input_budget_round_trips_over_the_wire_and_commits_as_one_payment() {
+    let scratch = Scratch::new();
+    let network = Network::Regtest;
+    let identity = Identity::generate(network).unwrap();
+    let key = Recovery::generate(network)
+        .unwrap()
+        .spending_key(0)
+        .unwrap();
+    let owner = crypto::owner(network, &key.public_key());
+    let path = scratch.0.join("node-0.redb");
+    let mut store = Store::create(network, &path).unwrap();
+    let stop = AtomicBool::new(false);
+    let mut rewards = vec![];
+    for height in 1..=5 {
+        let mut payments = Vec::new();
+        if height >= 4 {
+            payments.push(
+                Transaction::authorize(
+                    Body {
+                        network,
+                        height: 0,
+                        extra: 0,
+                        inputs: vec![Outpoint {
+                            txid: rewards[height - 4],
+                            index: 0,
+                        }],
+                        outputs: vec![
+                            Output {
+                                owner,
+                                amount: 39_062_499
+                            };
+                            128
+                        ],
+                    },
+                    &[&key],
+                )
+                .unwrap(),
+            );
+        }
+        let mut block = store
+            .chain()
+            .template(
+                &store.tip_id(),
+                store.chain().tip().time + 10,
+                height as u64,
+                if height <= 2 { owner } else { [10; 64] },
+                payments,
+            )
+            .unwrap();
+        block.header = pow::mine(&block.header, 2048, 1, pow::MEMORY_KIB, &stop)
+            .unwrap()
+            .unwrap();
+        rewards.push(block.transactions()[0].id());
+        store.accept(block, cairn::now()).unwrap();
+    }
+    drop(store);
+    let mut server = Process::start_with_public(&path, &identity, None, "wm");
+    let mut wallet = Client::connect(server.peer, &identity, Service::Wallet).unwrap();
+    let (_, coins) = wallet.coins(&owner).unwrap();
+    assert_eq!(coins.len(), 256);
+    let fee = 2000;
+    let amount = 256 * 39_062_499 - fee;
+    let draft = cairn::payment::Draft::prepare(&mut wallet, owner, [11; 64], amount, fee).unwrap();
+    assert_eq!(draft.review().input_count, 256);
+    let signed = draft.authorize(&mut wallet, &key).unwrap();
+    assert_eq!(wallet.submit_transaction(&signed).unwrap(), signed.id());
+    let mut miner = Client::connect_public(server.peer, Service::Mining).unwrap();
+    let template = miner.mining_template().unwrap();
+    assert_eq!(template.advertised_fees, fee);
+    assert_eq!(template.transactions()[0].id(), signed.id());
+    let mut accepted = None;
+    cairn::miner::mine(
+        cairn::miner::Config {
+            network,
+            endpoints: &[server.peer],
+            discover: false,
+            reward: [10; 64],
+            workers: 1,
+            memory_kib: pow::MEMORY_KIB,
+        },
+        &stop,
+        |event| match event {
+            cairn::miner::Event::Accepted { id, .. } => {
+                accepted = Some(id);
+                false
+            }
+            cairn::miner::Event::Waiting(error) => panic!("mining failed: {error}"),
+            _ => true,
+        },
+    )
+    .unwrap();
+    let mut sync = Client::connect_public(server.peer, Service::WalletSync).unwrap();
+    let block = sync.public_block(&accepted.unwrap()).unwrap();
+    assert_eq!(
+        block.transactions()[0].body().outputs[0].amount,
+        5_000_002_000
+    );
+    assert_eq!(block.transactions()[1].encode(), signed.encode());
+    assert!(block.encode().len() > 1_048_576);
+    assert_eq!(wallet.balance(&[11; 64]).unwrap().spendable, amount);
+    drop((wallet, miner, sync));
+    assert!(server.stop());
+    let reopened = Store::open(network, &path, cairn::now()).unwrap();
+    assert_eq!(reopened.tip_id(), block.header.id());
+    reopened.verify(cairn::now()).unwrap();
+}
+
+#[test]
 fn pruned_node_syncs_reopens_reorganizes_and_supports_archival_wallet_fallback() {
     let scratch = Scratch::new();
     let network = Network::Regtest;
@@ -529,8 +686,9 @@ fn pruned_node_syncs_reopens_reorganizes_and_supports_archival_wallet_fallback()
     let clock = cairn::now();
     let genesis = Block::genesis(network).header;
     let stop = AtomicBool::new(false);
-    let limit = PruneLimit::from_mib(1).unwrap();
+    let limit = PruneLimit::from_mib(2).unwrap();
     assert!(PruneLimit::from_mib(0).is_err());
+    assert!(PruneLimit::from_mib(1).is_err());
     assert!(PruneLimit::from_mib(u64::MAX).is_err());
 
     let append = |store: &mut Store, parent, height, reward, transactions| {
@@ -560,7 +718,7 @@ fn pruned_node_syncs_reopens_reorganizes_and_supports_archival_wallet_fallback()
             txid: initial_txid,
             index: 0,
         }];
-        for height in 4..=6 {
+        for height in 4..=7 {
             let tx = Transaction::authorize(
                 Body {
                     network,
@@ -588,12 +746,12 @@ fn pruned_node_syncs_reopens_reorganizes_and_supports_archival_wallet_fallback()
             parent = block.header.id();
         }
         original_tip = parent;
-        assert_eq!(store.chain().balance(&owner).unwrap(), (127_999_744, 0));
+        assert_eq!(store.chain().balance(&owner).unwrap(), (127_999_616, 0));
     }
     let cli = Command::new(env!("CARGO_BIN_EXE_cairn-node"))
         .args(["--network", "regtest", "init"])
         .arg(&pruned)
-        .args(["--prune-mib", "1"])
+        .args(["--prune-mib", "2"])
         .output()
         .unwrap();
     assert!(
@@ -601,7 +759,7 @@ fn pruned_node_syncs_reopens_reorganizes_and_supports_archival_wallet_fallback()
         "{}",
         String::from_utf8_lossy(&cli.stderr)
     );
-    assert!(String::from_utf8_lossy(&cli.stdout).contains("storage=pruned limit_mib=1"));
+    assert!(String::from_utf8_lossy(&cli.stdout).contains("storage=pruned limit_mib=2"));
     assert_eq!(Store::archive_network(&pruned).unwrap(), network);
     assert!(Store::open(Network::Testnet, &pruned, clock).is_err());
 
@@ -640,11 +798,12 @@ fn pruned_node_syncs_reopens_reorganizes_and_supports_archival_wallet_fallback()
         history
             .synchronize(&headers, &mut sources, FilterPolicy::RequireTwoNodes, &stop)
             .unwrap();
-        assert_eq!(history.balance(&headers).unwrap().spendable, 127_999_744);
-        assert_eq!(history.history(&headers).unwrap().len(), 4);
+        assert_eq!(history.balance(&headers).unwrap().spendable, 127_999_616);
+        assert_eq!(history.history(&headers).unwrap().len(), 5);
         let mut trusted = Client::connect(follower.peer, &wallet, Service::Wallet).unwrap();
-        assert_eq!(trusted.balance(&owner).unwrap().spendable, 127_999_744);
-        assert_eq!(trusted.history(&owner, None).unwrap().entries.len(), 4);
+        assert_eq!(trusted.balance(&owner).unwrap().spendable, 127_999_616);
+        assert_eq!(trusted.history(&owner, None).unwrap().entries.len(), 5);
+        assert_eq!(trusted.coins(&owner).unwrap().1.len(), 128);
 
         let new = Node::new(Store::create(network, &fresh).unwrap()).unwrap();
         let mut source = Client::connect(follower.peer, &wallet, Service::Peer).unwrap();
@@ -654,7 +813,7 @@ fn pruned_node_syncs_reopens_reorganizes_and_supports_archival_wallet_fallback()
         );
         assert_eq!(new.status().unwrap().height, 0);
         let mut source = Client::connect(seed.peer, &wallet, Service::Peer).unwrap();
-        assert_eq!(new.synchronize(&mut source, &stop).unwrap(), 6);
+        assert_eq!(new.synchronize(&mut source, &stop).unwrap(), 7);
         assert_eq!(new.status().unwrap().tip, original_tip);
     }
     {
@@ -699,7 +858,7 @@ fn pruned_node_syncs_reopens_reorganizes_and_supports_archival_wallet_fallback()
             "application scans through its saved archival fallback",
             || {
                 let result = wallet.execute(request.clone(), &[]).unwrap();
-                result["view"]["balance"]["spendable"] == "127999744"
+                result["view"]["balance"]["spendable"] == "127999616"
             },
         );
     }
@@ -709,7 +868,7 @@ fn pruned_node_syncs_reopens_reorganizes_and_supports_archival_wallet_fallback()
         assert_eq!(store.tip_id(), original_tip);
         let state = store.pruned_storage().unwrap();
         assert_eq!(state.discarded_blocks, 5);
-        assert!(state.retained_bytes > MIB / 2 && state.retained_bytes <= MIB);
+        assert!(state.retained_bytes > MIB && state.retained_bytes <= 2 * MIB);
         assert_eq!(
             store.chain().confirmed_height(&initial_txid).unwrap(),
             Some(1)
@@ -725,7 +884,7 @@ fn pruned_node_syncs_reopens_reorganizes_and_supports_archival_wallet_fallback()
     {
         let mut store = Store::open(network, &archive, clock).unwrap();
         let mut parent = genesis.id();
-        for height in 1..=7 {
+        for height in 1..=8 {
             parent = append(&mut store, parent, height, other, Vec::new())
                 .header
                 .id();

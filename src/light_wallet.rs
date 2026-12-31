@@ -15,8 +15,8 @@ use crate::{
     header_chain::HeaderChain,
     ledger::Block,
     node::{AvailableCoin, Client, FILTER_PAGE, Status},
-    payment::{Price, Review, quote},
-    transaction::{self, Body, Outpoint, Output, Transaction},
+    payment::{Plan, Price, Review},
+    transaction::{self, Body, Outpoint, Transaction},
     wallet_file,
 };
 
@@ -348,15 +348,44 @@ impl WalletScan {
         amount: Option<u64>,
         price: Price,
     ) -> RunResult<LocalDraft> {
-        self.prepare_priced_excluding(headers, sender, recipient, amount, price, &BTreeSet::new())
+        self.prepare_priced_excluding(
+            headers,
+            sender,
+            Plan::single(recipient, amount),
+            price,
+            &BTreeSet::new(),
+        )
+    }
+
+    pub fn prepare_many(
+        &self,
+        headers: &HeaderChain,
+        sender: Digest,
+        mut outputs: Vec<transaction::Output>,
+        fee: u64,
+    ) -> RunResult<LocalDraft> {
+        if outputs.len() < 2 || outputs.len() > transaction::MAX_OUTPUTS {
+            return Err("payment-recipients".into());
+        }
+        let first = outputs.remove(0);
+        self.prepare_priced_excluding(
+            headers,
+            sender,
+            Plan {
+                recipient: first.owner,
+                amount: Some(first.amount),
+                additional: outputs,
+            },
+            Price::Fee(fee),
+            &BTreeSet::new(),
+        )
     }
 
     pub(crate) fn prepare_priced_excluding(
         &self,
         headers: &HeaderChain,
         sender: Digest,
-        recipient: Digest,
-        amount: Option<u64>,
+        plan: Plan,
         price: Price,
         reserved: &BTreeSet<Outpoint>,
     ) -> RunResult<LocalDraft> {
@@ -365,18 +394,9 @@ impl WalletScan {
             return Err("wallet-payment-owner".into());
         }
         let coins = self.spendable_coins_excluding(headers, reserved)?;
-        let (count, amount, fee, change) = quote(&coins, amount, price)?;
+        let (count, amount, fee, change) = plan.quote(&coins, price)?;
         let inputs = coins[..count].iter().map(|coin| coin.point).collect();
-        let mut outputs = vec![Output {
-            amount,
-            owner: recipient,
-        }];
-        if change > 0 {
-            outputs.push(Output {
-                amount: change,
-                owner: sender,
-            });
-        }
+        let (outputs, review) = plan.finish(self.network, sender, count, amount, fee, change)?;
         let body = Body {
             network: self.network,
             height: 0,
@@ -390,15 +410,7 @@ impl WalletScan {
         Ok(LocalDraft {
             status,
             body,
-            review: Review {
-                network: self.network,
-                sender,
-                recipient,
-                amount,
-                fee,
-                total: transaction::add_amount(amount, fee)?,
-                input_count: count,
-            },
+            review,
         })
     }
 

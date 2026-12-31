@@ -27,11 +27,11 @@ function Get-Commitment([byte]$Domain, [byte[][]]$Fields) {
 function Get-Hex([byte[]]$Value) { [Convert]::ToHexStringLower($Value) }
 
 $config = switch ($Profile) {
-    'mainnet' { @{ number=1; bits=501; time=1796313600; selected=3261 } }
-    'testnet' { @{ number=2; bits=505; time=1796313600; selected=44 } }
-    'regtest' { @{ number=3; bits=511; time=1794614400; selected=1 } }
+    'mainnet' { @{ number=1; bits=501; time=1796313600; selected=3621 } }
+    'testnet' { @{ number=2; bits=505; time=1796313600; selected=17 } }
+    'regtest' { @{ number=3; bits=511; time=1794614400; selected=3 } }
 }
-$network = [byte[]](0x50,0x51,0,$config.number)
+$network = [byte[]](0x50,0x52,0,$config.number)
 $version = [byte[]](0,1)
 $height = [byte[]]::new(4)
 $parent = [byte[]]::new(64)

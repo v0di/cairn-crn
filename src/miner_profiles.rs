@@ -164,10 +164,46 @@ impl Profiles {
     }
 
     pub fn set_discovery(&self, enabled: bool) -> RunResult<()> {
+        if !enabled {
+            for network in NETWORKS {
+                let root = self.0.parent().ok_or("mining connections directory")?;
+                if root
+                    .join(network.name())
+                    .join("mining-discoveries.cache")
+                    .try_exists()?
+                {
+                    crate::miner_cache::HeaderCache::open(root, network)?
+                        .save_discoveries(&Default::default())?;
+                }
+            }
+        }
         self.update(|_, _, discover| {
             *discover = enabled;
             Ok(())
         })?;
+        Ok(())
+    }
+
+    pub fn discoveries(&self, network: Network) -> RunResult<Vec<Peer>> {
+        let root = self.0.parent().ok_or("mining connections directory")?;
+        if !root
+            .join(network.name())
+            .join("mining-discoveries.cache")
+            .try_exists()?
+        {
+            return Ok(Vec::new());
+        }
+        let cache = crate::miner_cache::HeaderCache::open(root, network)?;
+        Ok(cache.discoveries()?.into_iter().collect())
+    }
+
+    pub fn forget_discovery(&self, peer: Peer) -> RunResult<()> {
+        let root = self.0.parent().ok_or("mining connections directory")?;
+        let cache = crate::miner_cache::HeaderCache::open(root, peer.network)?;
+        let mut peers = cache.discoveries()?;
+        if peers.remove(&peer) {
+            cache.save_discoveries(&peers)?;
+        }
         Ok(())
     }
 

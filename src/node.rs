@@ -1969,7 +1969,7 @@ impl State {
             .select_coins(owner, |point| !self.pool.reserved.contains(point))?;
         let count = coins.len();
         write_status(out, self.status());
-        out.push(count as u8);
+        out.extend_from_slice(&(count as u16).to_be_bytes());
         for (point, coin) in coins {
             out.extend_from_slice(&point.txid);
             out.extend_from_slice(&point.index.to_be_bytes());
@@ -2507,7 +2507,7 @@ impl Client {
         let response = self.checked(COINS, owner)?;
         let mut input = Reader(&response);
         let status = read_status(&mut input)?;
-        let [count] = input.fixed()?;
+        let count = u16::from_be_bytes(input.fixed()?);
         if usize::from(count) > transaction::MAX_ITEMS {
             return Err("wallet-utxo-count".into());
         }

@@ -838,6 +838,32 @@ fn connections(app: &mut MinerApp, ui: &mut Ui, theme: Theme, snapshot: &Snapsho
             style::card(ui, theme, 10, |ui| node_card(app, ui, theme, active, peer));
         });
     }
+    if app.discover && !app.discoveries.is_empty() {
+        ui.label(style::heading("Remembered fallbacks", 15., theme.ink));
+        for peer in app.discoveries.clone() {
+            if app
+                .endpoints
+                .iter()
+                .any(|p| p.network == peer.network && p.endpoint == peer.endpoint)
+            {
+                continue;
+            }
+            style::card(ui, theme, 10, |ui| {
+                style::control_row(ui, |ui| {
+                    ui.label(peer.endpoint.to_string());
+                    if !active
+                        && style::action(ui, theme, "Forget", None, false, vec2(75., 32.)).clicked()
+                        && let Some(root) = &app.state_root
+                    {
+                        match cairn::miner_profiles::Profiles::new(root).forget_discovery(peer) {
+                            Ok(()) => app.refresh_discoveries(),
+                            Err(error) => app.error = error.to_string(),
+                        }
+                    }
+                });
+            });
+        }
+    }
     if active {
         ui.label(
             RichText::new(format!(

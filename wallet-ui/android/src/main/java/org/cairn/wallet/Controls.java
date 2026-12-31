@@ -408,18 +408,39 @@ final class Controls {
         ui.adjacent(tools,ui.button("Scan address",SCAN,false,owner::startScan),true);
         ui.adjacent(tools,ui.button("Recipients",null,false,owner::recipients),true);
         ui.add(details,tools,6);
+        if(!owner.additional.isEmpty()){
+            field(ui,details,"Amount in CRN",owner.amount,InputType.TYPE_CLASS_NUMBER|InputType.TYPE_NUMBER_FLAG_DECIMAL,value->{owner.amount=value;owner.editFeeDraft();});
+        }
+        for(int i=0;i<owner.additional.size();i++){
+            var row=owner.additional.get(i);
+            var card=ui.card(12);
+            ui.add(body,card,Ink.SECTION_GAP);
+            var title=ui.row();
+            ui.expand(title,ui.sectionTitle("Recipient "+(i+2),15));
+            ui.adjacent(title,ui.button("Remove",null,false,()->{owner.additional.remove(row);owner.render();}),false);
+            ui.add(card,title,0);
+            field(ui,card,"Recipient address",row[0],InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_MULTI_LINE,value->{row[0]=value;owner.editFeeDraft();});
+            field(ui,card,"Amount in CRN",row[1],InputType.TYPE_CLASS_NUMBER|InputType.TYPE_NUMBER_FLAG_DECIMAL,value->{row[1]=value;owner.editFeeDraft();});
+        }
+        if(owner.additional.size()<127)button(ui,body,"Add recipient",null,false,()->{
+            if(owner.sendMaximum)owner.amount="";
+            owner.sendMaximum=false;
+            owner.additional.add(new String[]{"",""});
+            owner.render();
+        });
         details=ui.card(12);
         details.setBackground(ui.surface(ui.p.balanceFill(),Ink.CARD_RADIUS,0));
         ui.add(body,details,Ink.SECTION_GAP);
         pane.pair(details,"Available",owner.hidden?"•••••":WalletPane.money(owner.funds())+" CRN",true);
         ui.rule(details,8);
-        if(!owner.sendMaximum)field(ui,details,"Amount in CRN",owner.amount,InputType.TYPE_CLASS_NUMBER|InputType.TYPE_NUMBER_FLAG_DECIMAL,value->{owner.amount=value;owner.editFeeDraft();});
+        if(!owner.additional.isEmpty())pane.pair(details,"Recipients",Integer.toString(owner.additional.size()+1),false);
+        else if(!owner.sendMaximum)field(ui,details,"Amount in CRN",owner.amount,InputType.TYPE_CLASS_NUMBER|InputType.TYPE_NUMBER_FLAG_DECIMAL,value->{owner.amount=value;owner.editFeeDraft();});
         else {
             var maximum=ui.figures("",17,ui.p.balanceInk(),true);
             ui.add(details,maximum,6);
             owner.bindMaximum(maximum);
         }
-        button(ui,details,owner.sendMaximum?"Enter an amount":"Use maximum",null,false,()->{
+        if(owner.additional.isEmpty())button(ui,details,owner.sendMaximum?"Enter an amount":"Use maximum",null,false,()->{
             owner.sendMaximum=!owner.sendMaximum;owner.render();
         });
         String priority=owner.feePriority;
@@ -454,7 +475,7 @@ final class Controls {
         pane.pair(summary,"Network fee",owner.hidden?"•••••":WalletPane.money(owner.review.optString("fee"))+" CRN",true);
         ui.rule(summary,8);
         description(ui,summary,"Recipient address");
-        ui.add(summary,ui.identifier(owner.review.optString("address")),6);
+        pane.paymentRecipients(summary,owner.review);
         var panel=ui.card(12);
         ui.add(body,panel,Ink.SECTION_GAP);
         ui.add(panel,ui.label(owner.profile.optString("name")+" · "+owner.networkTitle(),13,ui.p.quiet(),true),0);

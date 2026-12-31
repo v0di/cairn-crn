@@ -48,6 +48,7 @@ enum Screen {
 }
 
 struct MinerApp {
+    discoveries: Vec<Peer>,
     state_root: Option<PathBuf>,
     screen: Screen,
     network: Network,
@@ -79,6 +80,7 @@ impl Default for MinerApp {
     fn default() -> Self {
         Self {
             state_root: None,
+            discoveries: Vec::new(),
             screen: Screen::Overview,
             network: Network::Regtest,
             endpoints: Vec::new(),
@@ -411,10 +413,23 @@ impl MinerApp {
                 }
                 app.settings = cairn_wallet_desktop::operator_settings::Settings::load(&root);
                 app.state_root = Some(root);
+                app.refresh_discoveries();
             }
             Err(_) => app.error = "Mining settings storage is unavailable.".into(),
         }
         app
+    }
+
+    fn refresh_discoveries(&mut self) {
+        self.discoveries.clear();
+        if self.discover
+            && let Some(root) = &self.state_root
+        {
+            match Profiles::new(root).discoveries(self.network) {
+                Ok(peers) => self.discoveries = peers,
+                Err(_) => self.error = "Could not verify remembered mining nodes.".into(),
+            }
+        }
     }
 
     fn select_network(&mut self, network: Network) -> RunResult<()> {
@@ -425,6 +440,7 @@ impl MinerApp {
             self.endpoints = Profiles::new(root).select_network(network)?;
         }
         self.network = network;
+        self.refresh_discoveries();
         self.reward.clear();
         self.tests.clear();
         self.last_session = Snapshot::default();
@@ -462,6 +478,7 @@ impl MinerApp {
             Profiles::new(root).set_discovery(enabled)?;
         }
         self.discover = enabled;
+        self.refresh_discoveries();
         Ok(())
     }
 
@@ -759,6 +776,7 @@ impl MinerApp {
                 }
                 self.last_session = std::mem::take(&mut *final_snapshot);
             }
+            self.refresh_discoveries();
             if self.close_when_stopped {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }

@@ -15,7 +15,7 @@ use crate::{
 };
 
 const MAX_TRANSACTIONS: usize = 1_024;
-const MAX_SIGNATURES: usize = 128;
+const MAX_SIGNATURES: usize = crate::transaction::MAX_ITEMS;
 
 #[derive(Clone)]
 pub struct Block {

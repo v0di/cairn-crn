@@ -9,7 +9,7 @@ use crate::{
 };
 
 const VERSION: u8 = 1;
-const MAX_TRANSACTIONS: usize = 128;
+const MAX_TRANSACTIONS: usize = crate::transaction::MAX_ITEMS;
 
 pub struct MiningTemplate {
     pub header: Header,

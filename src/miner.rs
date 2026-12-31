@@ -126,7 +126,7 @@ pub fn mine_metered(
 }
 
 pub fn user_state_root() -> RunResult<PathBuf> {
-    Ok(address_connection::user_config_root()?.join("miner-v1"))
+    Ok(address_connection::user_config_root()?.join("miner-v2"))
 }
 
 pub fn mine_cached(
@@ -250,6 +250,22 @@ fn mine_inner(
     };
     let mut backoff = 1u16;
     let mut discovery = service_discovery::Resolver::new(config.network, Service::Mining);
+    if let Some(state) = &checkpoint {
+        if config.discover {
+            match state.cache.discoveries() {
+                Ok(peers) => discovery.restore_mining(peers),
+                Err(_) => {
+                    if !report(Event::CheckpointWarning(
+                        "Saved mining discoveries could not be verified.",
+                    )) {
+                        return Ok(());
+                    }
+                }
+            }
+        } else if state.cache.save_discoveries(&Default::default()).is_err() {
+            return Err("Could not clear saved mining discoveries.".into());
+        }
+    }
     let result = 'mining: loop {
         if stop.load(Ordering::Relaxed) {
             break Ok(());
@@ -342,6 +358,16 @@ fn round(
                     persist(checkpoint, headers, false, report);
                 }
                 Ok(None) => {
+                    if config.discover
+                        && discovery.retain_mining(peer, config.endpoints)
+                        && let Some(state) = checkpoint
+                        && state.cache.save_discoveries(discovery.retained()).is_err()
+                        && !report(Event::CheckpointWarning(
+                            "Could not save the discovered mining node.",
+                        ))
+                    {
+                        return Ok(None);
+                    }
                     synced.push((
                         peer,
                         client,

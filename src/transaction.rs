@@ -6,9 +6,10 @@ use crate::{
     require,
 };
 
-pub const MAX_BYTES: usize = 1_048_576;
-pub const MAX_ITEMS: usize = 128;
-pub(crate) const MAX_BODY_BYTES: usize = 23 + MAX_ITEMS * (68 + 72);
+pub const MAX_BYTES: usize = 2_097_152;
+pub const MAX_ITEMS: usize = 256;
+pub const MAX_OUTPUTS: usize = 128;
+pub(crate) const MAX_BODY_BYTES: usize = 23 + MAX_ITEMS * 68 + MAX_OUTPUTS * 72;
 
 pub(crate) fn signed_len(inputs: usize, outputs: usize) -> usize {
     23 + (68 + 2592 + 4627) * inputs + 72 * outputs
@@ -46,7 +47,7 @@ impl Body {
 
     pub fn validate(&self) -> Result<()> {
         require(
-            self.inputs.len() <= MAX_ITEMS && (1..=MAX_ITEMS).contains(&self.outputs.len()),
+            self.inputs.len() <= MAX_ITEMS && (1..=MAX_OUTPUTS).contains(&self.outputs.len()),
             "transaction-count",
         )?;
         if self.is_coinbase() {
@@ -123,7 +124,7 @@ impl Body {
             });
         }
         let count = usize::from(u16::from_be_bytes(bytes.fixed()?));
-        require((1..=MAX_ITEMS).contains(&count), "output-count")?;
+        require((1..=MAX_OUTPUTS).contains(&count), "output-count")?;
         let mut outputs = Vec::with_capacity(count);
         for _ in 0..count {
             outputs.push(Output {
@@ -307,6 +308,73 @@ pub(crate) fn witness_root(transactions: &[Transaction]) -> Digest {
 #[cfg(test)]
 mod sender_tests {
     use super::*;
+    #[test]
+    fn capacity_boundaries_apply_to_transactions_blocks_and_templates() {
+        use crate::{ledger::Block, template::MiningTemplate};
+        let network = Network::Regtest;
+        let key = SpendingKey::from_seed(&zeroize::Zeroizing::new([1; 32].into()));
+        let owner = crypto::owner(network, &key.public_key());
+        let mut body = Body {
+            network,
+            height: 0,
+            extra: 0,
+            inputs: (0..256)
+                .map(|index| Outpoint {
+                    txid: [7; 64],
+                    index,
+                })
+                .collect(),
+            outputs: vec![Output { owner, amount: 1 }; 128],
+        };
+        let tx = Transaction::authorize(body.clone(), &vec![&key; 256]).unwrap();
+        assert_eq!(tx.encode().len(), 23 + 256 * 7287 + 128 * 72);
+        Transaction::decode(&tx.encode())
+            .unwrap()
+            .verify(&[owner; 256])
+            .unwrap();
+        let mut header = Block::genesis(network).header;
+        header.height = 1;
+        header.nonce = 0;
+        let reward = Transaction::authorize(
+            Body {
+                network,
+                height: 1,
+                extra: 0,
+                inputs: vec![],
+                outputs: vec![Output {
+                    owner,
+                    amount: crate::ledger::subsidy(1),
+                }],
+            },
+            &[],
+        )
+        .unwrap();
+        let block = Block::assemble(header.clone(), vec![reward.clone(), tx.clone()]).unwrap();
+        assert!(block.encode().len() > 1_048_576);
+        assert!(Block::decode(&block.encode()).is_ok());
+        let template = MiningTemplate::from_block(block).unwrap();
+        assert!(MiningTemplate::decode(&template.encode()).is_ok());
+        body.inputs.push(Outpoint {
+            txid: [8; 64],
+            index: 0,
+        });
+        assert!(body.validate().is_err());
+        body.inputs = vec![Outpoint {
+            txid: [8; 64],
+            index: 0,
+        }];
+        let other = Transaction::authorize(body.clone(), &[&key]).unwrap();
+        assert_eq!(
+            Block::assemble(header, vec![reward, tx, other]).err(),
+            Some("block-signature-count")
+        );
+        body.outputs.push(Output { owner, amount: 1 });
+        assert!(body.validate().is_err());
+        assert_eq!(Block::decode(&vec![0; 2_097_153]).err(), Some("block-size"));
+        assert!(Network::from_id(0x5051_0003).is_err());
+        assert!(Network::from_id(0x5051_0001).is_err());
+        assert!(Network::from_id(0x5051_0002).is_err());
+    }
     #[test]
     fn one_address_across_multiple_inputs_and_distinct_signers() {
         let network = Network::Regtest;

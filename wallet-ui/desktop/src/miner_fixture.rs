@@ -111,6 +111,13 @@ fn example(screen: Screen, _appearance: egui::ThemePreference) -> MinerApp {
     app.last_session.elapsed = Duration::from_secs(189);
     app.last_session.height = Some(184);
     app.last_session.accepted = 2;
+    if matches!(screen, Screen::Connections) {
+        app.discoveries.push(Peer {
+            network: app.network,
+            endpoint: "192.0.2.90:49371".parse().unwrap(),
+            id: [53; 64],
+        });
+    }
     if matches!(screen, Screen::Mining | Screen::Overview) {
         if screen == Screen::Overview {
             app.last_session.stage = super::Stage::Hashing;

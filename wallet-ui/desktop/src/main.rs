@@ -2270,8 +2270,11 @@ fn public_error(code: &str) -> &str {
         "connection-denied" | "identity-denied" => {
             "Ask the node operator to authorize your wallet connection identity."
         }
+        "payment-recipients" => {
+            "Use a distinct address and fixed positive amount for each recipient."
+        }
         "input-limit-or-insufficient-funds" => {
-            "The largest 128 spendable inputs cannot cover this amount and fee."
+            "The largest 256 spendable inputs cannot cover this amount and fee."
         }
         "mining-settings" => "Review the mining settings and try again.",
         "mining-stopped" => "Mining was stopped.",
@@ -2506,15 +2509,23 @@ impl Wallet {
         app.balance["spendable"] = json!("1248099500000");
         app.payment_fixture(ctx);
         app.reviewed = json!({"amount":"1248099499985","maximum":true,"fee":"15","total":"1248099500000","inputs":1,"address":app.forms.recipient});
+        if matches!(view, "batch-review" | "batch-authorize" | "batch-send") {
+            let second = crypto::address(network, &[43; 64]);
+            app.forms.amount = "12.50".into();
+            app.forms.additional.push((second.clone(), "7.50".into()));
+            app.payment_fixture(ctx);
+            app.reviewed = json!({"amount":"2000000000","fee":"15","total":"2000000015","inputs":1,"address":app.forms.recipient,
+                "recipients":[{"address":app.forms.recipient,"amount":"1250000000"},{"address":second,"amount":"750000000"}]});
+        }
         app.page = match view {
-            "review" => Page::Review,
-            "authorize" => Page::Authorize,
+            "review" | "batch-review" => Page::Review,
+            "authorize" | "batch-authorize" => Page::Authorize,
             "result" => {
                 app.forms.outgoing =
                     json!({"txid":"afbe".repeat(32),"uncertain":true,"state":"unknown"});
                 Page::Result
             }
-            "send" => Page::Details,
+            "send" | "batch-send" => Page::Details,
             "receive" => Page::Receive,
             "activity" | "transaction" => Page::Activity,
             "network"

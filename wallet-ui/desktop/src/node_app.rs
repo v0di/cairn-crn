@@ -769,7 +769,7 @@ fn main() -> eframe::Result<()> {
                     ..NodeApp::default()
                 },
                 |root| {
-                    let mut app = NodeApp::open(ProfileCatalog::new(root.join("node-profiles-v1.json")));
+                    let mut app = NodeApp::open(ProfileCatalog::new(root.join("node-profiles-v2.json")));
                     app.settings = cairn_wallet_desktop::operator_settings::Settings::load(&root);
                     app.settings.apply(&cc.egui_ctx);
                     app

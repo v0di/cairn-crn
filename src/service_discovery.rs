@@ -48,6 +48,7 @@ pub(crate) struct Resolver {
     network: Network,
     service: Service,
     offers: BTreeMap<Peer, ServiceRecord>,
+    remembered: BTreeSet<Peer>,
 }
 
 impl Resolver {
@@ -56,7 +57,29 @@ impl Resolver {
             network,
             service,
             offers: BTreeMap::new(),
+            remembered: BTreeSet::new(),
         }
+    }
+
+    pub(crate) fn restore_mining(&mut self, peers: BTreeSet<Peer>) {
+        self.remembered = peers;
+    }
+
+    pub(crate) fn retained(&self) -> &BTreeSet<Peer> {
+        &self.remembered
+    }
+
+    pub(crate) fn retain_mining(&mut self, peer: Peer, pins: &[Peer]) -> bool {
+        self.service == Service::Mining
+            && self.allowed(peer, pins)
+            && !pins.contains(&peer)
+            && self.offers.contains_key(&peer)
+            && self.remembered.len() < usize::from(MAX_RECORDS)
+            && !self
+                .remembered
+                .iter()
+                .any(|p| p.endpoint == peer.endpoint || p.id == peer.id)
+            && self.remembered.insert(peer)
     }
 
     pub(crate) fn resolve(
@@ -103,6 +126,7 @@ impl Resolver {
         }
         let mut pending: VecDeque<_> = configured.iter().map(|peer| (*peer, false)).collect();
         if discover {
+            pending.extend(self.remembered.iter().map(|peer| (*peer, true)));
             pending.extend(self.offers.keys().map(|peer| (*peer, true)));
         }
         let mut attempted = BTreeSet::new();
@@ -126,10 +150,15 @@ impl Resolver {
                     .any(|(active, _)| active.id == peer.id || active.endpoint == peer.endpoint)
                 || (learned
                     && (!self.allowed(peer, pins)
+                        || (!self.remembered.contains(&peer)
+                            && self
+                                .offers
+                                .get(&peer)
+                                .is_none_or(|offer| offer.expires <= crate::now()))
                         || self
-                            .offers
-                            .get(&peer)
-                            .is_none_or(|offer| offer.expires <= crate::now())
+                            .remembered
+                            .iter()
+                            .any(|saved| saved.endpoint == peer.endpoint && saved.id != peer.id)
                         || (discovery::scope(self.network, peer.endpoint)
                             == Some(discovery::Scope::Global)
                             && groups.contains(&group))
@@ -175,7 +204,14 @@ impl Resolver {
             Service::Mining => record.services.mining,
             _ => false,
         };
-        if !offered || !self.allowed(record.peer, pins) || record.expires <= crate::now() {
+        if !offered
+            || !self.allowed(record.peer, pins)
+            || record.expires <= crate::now()
+            || self
+                .remembered
+                .iter()
+                .any(|saved| saved.endpoint == record.peer.endpoint && saved.id != record.peer.id)
+        {
             return false;
         }
         if let Some(stored) = self.offers.get_mut(&record.peer) {
@@ -312,5 +348,15 @@ mod tests {
         ));
         assert!(miner.remember(record, &[record.peer]));
         assert_eq!(miner.offers.len(), 1);
+        assert!(!miner.retain_mining(record.peer, &[pinned]));
+        assert!(miner.retain_mining(record.peer, &[]));
+        assert!(!miner.remember(
+            ServiceRecord {
+                peer: pinned,
+                ..record
+            },
+            &[]
+        ));
+        assert!(!miner.retain_mining(record.peer, &[]));
     }
 }

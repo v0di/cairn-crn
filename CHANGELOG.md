@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.10.0
+
+- New genesis blocks and network IDs isolate all three chains from 0.9.x. Blocks now hold up to 2 MiB and 256 spending inputs. A single transaction can use up to 256 inputs and 128 outputs.
+- Send to distinct recipients in one transaction with a fixed amount for each. Review every address, the fee and total before signing. Maximum remains available for single recipients.
+- Mining remembers authenticated, synchronized fallback providers by network. Forget a fallback in Connections or disable discovery to clear them.
+
 ## 0.9.22
 
 - Wallet Network shows the saved address, network, access mode and connection state. Live height belongs to the connected endpoint, including when a backup is in use. Sync details retain the exact verified and scanned heights.

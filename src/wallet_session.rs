@@ -69,22 +69,25 @@ impl WalletSession {
         amount: Option<u64>,
         price: Price,
     ) -> Result<Review> {
-        self.review_excluding(client, destination, amount, price, &BTreeSet::new())
+        let recipient = crypto::decode_address(self.network, destination)?;
+        self.review_excluding(
+            client,
+            crate::payment::Plan::single(recipient, amount),
+            price,
+            &BTreeSet::new(),
+        )
     }
 
     pub(crate) fn review_excluding(
         &mut self,
         client: &mut Client,
-        destination: &str,
-        amount: Option<u64>,
+        plan: crate::payment::Plan,
         price: Price,
         reserved: &BTreeSet<Outpoint>,
     ) -> Result<Review> {
         self.cancel_review();
         self.check_network(client)?;
-        let recipient = crypto::decode_address(self.network, destination)?;
-        let draft =
-            Draft::prepare_excluding(client, self.owner, recipient, amount, price, reserved)?;
+        let draft = Draft::prepare_excluding(client, self.owner, plan, price, reserved)?;
         let review = draft.review();
         self.pending_review = Some(draft);
         Ok(review)
