@@ -2,6 +2,8 @@
 
 Cairn is a proof-of-work payment network with a 37 million CRN issuance cap and a five-minute Mainnet block target. It uses ML-DSA-87 for transaction and connection signatures, ML-KEM-1024 in its TLS key exchange, and memory-hard Argon2d mining. The CLI and the Windows, Android and iOS wallet clients share the same Rust core. [Build and installation](BUILD.md) · [Ledger protocol](PROTOCOL.md) · [Connections](CONNECTION.md) · [Security boundaries](THREAT_MODEL.md) · [Validation](VALIDATION_REPORT.md)
 
+**Cairn 0.10.0** starts separate chains on Mainnet, Testnet and Regtest. Use fresh node directories and wallets. Blocks hold up to 2 MiB and 256 inputs in total. One transaction can use all 256 inputs. The wallet supports multiple recipients in one transaction, with a fixed CRN amount per recipient and one fee for the batch. The 128-output limit includes change. Miner remembers authenticated providers across restarts while discovery is enabled. See the [cutover details](STATUS.md).
+
 The source includes independent Node, Wallet and Miner commands with opt-in public service roles. The [independent services guide](docs/INDEPENDENT_SERVICES.md) has a Regtest walkthrough, protocol details and the current client cutover status.
 
 From the Cairn repository, with the pinned Rust toolchain available, run:

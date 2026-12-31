@@ -57,6 +57,148 @@ impl Drop for Temporary {
 }
 
 #[test]
+fn near_two_mib_block_survives_filtering_and_replay() {
+    let network = Network::Regtest;
+    let temp = Temporary::new();
+    let path = temp.0.join("chain.redb");
+    let mut store = Store::create(network, &path).unwrap();
+    let key = Recovery::restore(network, Zeroizing::new([71; 32]))
+        .spending_key(0)
+        .unwrap();
+    let owner = crypto::owner(network, &key.public_key());
+    let mut rewards = Vec::new();
+    let mut inputs = Vec::new();
+    for height in 1..=5 {
+        let mut payments = Vec::new();
+        if height >= 4 {
+            let count = if height == 4 { 128 } else { 5 };
+            let split = Transaction::authorize(
+                Body {
+                    network,
+                    height: 0,
+                    extra: 0,
+                    inputs: vec![Outpoint {
+                        txid: rewards[height - 4],
+                        index: 0,
+                    }],
+                    outputs: vec![
+                        Output {
+                            owner,
+                            amount: 1_000_000
+                        };
+                        count
+                    ],
+                },
+                &[&key],
+            )
+            .unwrap();
+            inputs.extend((0..count as u32).map(|index| Outpoint {
+                txid: split.id(),
+                index,
+            }));
+            payments.push(split);
+        }
+        let mut block = store
+            .chain()
+            .template(
+                &store.tip_id(),
+                store.chain().tip().time + 10,
+                height as u64,
+                owner,
+                payments,
+            )
+            .unwrap();
+        mine(&mut block);
+        rewards.push(block.transactions()[0].id());
+        store.accept(block, cairn::now()).unwrap();
+    }
+
+    // 321 block overhead + 133 × 7314 bytes + 15612 × 72 bytes.
+    let mut payments = Vec::new();
+    let mut recipient = 0u32;
+    for (i, point) in inputs.into_iter().enumerate() {
+        let count = if i < 51 { 118 } else { 117 };
+        let outputs = (0..count)
+            .map(|_| {
+                recipient += 1;
+                let mut destination = [0; 64];
+                destination[..4].copy_from_slice(&recipient.to_be_bytes());
+                Output {
+                    owner: destination,
+                    amount: 1000,
+                }
+            })
+            .collect();
+        payments.push(
+            Transaction::authorize(
+                Body {
+                    network,
+                    height: 0,
+                    extra: 0,
+                    inputs: vec![point],
+                    outputs,
+                },
+                &[&key],
+            )
+            .unwrap(),
+        );
+    }
+    assert_eq!(recipient, 15_612);
+    let parent = store.tip_id();
+    let time = store.chain().tip().time + 10;
+    let mut block = store
+        .chain()
+        .template(&parent, time, 6, owner, payments.clone())
+        .unwrap();
+    assert_eq!(block.encode().len(), 2_097_147);
+    let mut oversized = payments.pop().unwrap().body().clone();
+    oversized.outputs.push(Output { owner, amount: 1 });
+    payments.push(Transaction::authorize(oversized, &[&key]).unwrap());
+    assert_eq!(
+        store
+            .chain()
+            .template(&parent, time, 6, owner, payments)
+            .err(),
+        Some("block-size")
+    );
+    assert_eq!(store.tip_id(), parent);
+
+    mine(&mut block);
+    let id = block.header.id();
+    let bytes = block.encode();
+    let filter = cairn::compact_filter::Filter::for_block(&block)
+        .unwrap()
+        .encode();
+    let decoded = cairn::compact_filter::Filter::decode(&filter).unwrap();
+    for tx in &block.transactions()[1..] {
+        assert!(decoded.matches_spend(&id, &tx.body().inputs[0]));
+        for output in &tx.body().outputs {
+            assert!(decoded.matches_owner(&id, &output.owner));
+        }
+    }
+    let last = block
+        .transactions()
+        .last()
+        .unwrap()
+        .body()
+        .outputs
+        .last()
+        .unwrap()
+        .owner;
+    assert!(
+        store
+            .accept(Block::decode(&bytes).unwrap(), cairn::now())
+            .unwrap()
+    );
+    drop(store);
+    let reopened = Store::open(network, &path, cairn::now()).unwrap();
+    assert_eq!(reopened.tip_id(), id);
+    assert_eq!(reopened.chain().balance(&last).unwrap(), (1000, 0));
+    assert_eq!(reopened.block_bytes(&id).unwrap(), Some(bytes));
+    reopened.verify(cairn::now()).unwrap();
+}
+
+#[test]
 fn wallet_file_round_trip_has_no_overwrite_path() {
     let temp = Temporary::new();
     let active = temp.0.join("wallet.cpw");
