@@ -117,6 +117,8 @@ pub struct LocalStatus {
     pub next_block_work: String,
     pub peer_count: usize,
     pub peer_sessions: usize,
+    /// Live outbound observations for the operator UI. Never used to choose a chain.
+    pub sync: PeerSync,
     pub last_peer_check: Option<u64>,
     pub peer_issue: Option<String>,
     pub pruned_storage: Option<PrunedStorage>,
@@ -264,7 +266,7 @@ pub struct Node {
     peer_issue: Mutex<Option<(SocketAddr, String)>>,
     state: Mutex<State>,
     proofs: Mutex<Verifier>,
-    active_peers: Mutex<BTreeMap<Digest, usize>>,
+    active_peers: Mutex<BTreeMap<Digest, PeerActivity>>,
     last_peer_check: AtomicU64,
     wallet_sessions: AtomicUsize,
     mining_sessions: AtomicUsize,
@@ -292,19 +294,77 @@ impl Drop for PeerSession<'_> {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PeerSync {
+    #[default]
+    Unknown,
+    Checked,
+    Downloading {
+        reported_height: Option<u32>,
+    },
+}
+
+#[derive(Default)]
+struct PeerActivity {
+    sessions: usize,
+    observation: Option<(Instant, PeerSync)>,
+}
+
+fn peer_progress(peers: &BTreeMap<Digest, PeerActivity>) -> PeerSync {
+    peers
+        .values()
+        .filter_map(|peer| peer.observation)
+        .filter(|(at, _)| at.elapsed() < Duration::from_secs(10))
+        .map(|(_, state)| state)
+        .max_by_key(|state| match state {
+            PeerSync::Unknown => (0, 0),
+            PeerSync::Checked => (1, 0),
+            PeerSync::Downloading { reported_height } => (2, reported_height.unwrap_or(0)),
+        })
+        .unwrap_or_default()
+}
+
 struct ActivePeer<'a> {
-    peers: &'a Mutex<BTreeMap<Digest, usize>>,
+    peers: &'a Mutex<BTreeMap<Digest, PeerActivity>>,
     id: Digest,
+    height_sample: Option<(Instant, Option<u32>)>,
 }
 
 impl<'a> ActivePeer<'a> {
-    fn new(peers: &'a Mutex<BTreeMap<Digest, usize>>, id: Digest) -> Self {
-        *peers
+    fn new(peers: &'a Mutex<BTreeMap<Digest, PeerActivity>>, id: Digest) -> Self {
+        peers
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .entry(id)
-            .or_default() += 1;
-        Self { peers, id }
+            .or_default()
+            .sessions += 1;
+        Self {
+            peers,
+            id,
+            height_sample: None,
+        }
+    }
+
+    fn downloading(&mut self, remote: &mut Client) {
+        // A height is an untrusted display hint. Never use it to choose or validate a chain.
+        // Bound extra traffic to one status request per five seconds of active catch-up.
+        if self
+            .height_sample
+            .is_none_or(|(at, _)| at.elapsed() >= Duration::from_secs(5))
+        {
+            let height = remote.status().ok().map(|status| status.height);
+            self.height_sample = Some((Instant::now(), height));
+        }
+        self.observe(PeerSync::Downloading {
+            reported_height: self.height_sample.and_then(|(_, height)| height),
+        });
+    }
+
+    fn observe(&self, sync: PeerSync) {
+        let mut peers = self.peers.lock().unwrap_or_else(|error| error.into_inner());
+        if let Some(peer) = peers.get_mut(&self.id) {
+            peer.observation = Some((Instant::now(), sync));
+        }
     }
 }
 
@@ -312,10 +372,12 @@ impl Drop for ActivePeer<'_> {
     fn drop(&mut self) {
         let mut peers = self.peers.lock().unwrap_or_else(|error| error.into_inner());
         if let std::collections::btree_map::Entry::Occupied(mut entry) = peers.entry(self.id) {
-            if *entry.get() == 1 {
+            if entry.get().sessions == 1 {
                 entry.remove();
             } else {
-                *entry.get_mut() -= 1;
+                let peer = entry.get_mut();
+                peer.sessions -= 1;
+                peer.observation = None;
             }
         }
     }
@@ -520,12 +582,17 @@ impl Node {
     }
 
     pub(crate) fn local_status(&self) -> Result<LocalStatus> {
-        let (peer_count, peer_sessions) = {
+        let (peer_count, peer_sessions, sync) = {
             let peers = self
                 .active_peers
                 .lock()
                 .unwrap_or_else(|error| error.into_inner());
-            (peers.len(), peers.values().sum())
+            let sync = peer_progress(&peers);
+            (
+                peers.len(),
+                peers.values().map(|peer| peer.sessions).sum(),
+                sync,
+            )
         };
         let state = try_lock(&self.state)?;
         let chain = state.store.chain();
@@ -538,6 +605,7 @@ impl Node {
             next_block_work: crate::pow::work(&target)?.to_string(),
             peer_count,
             peer_sessions,
+            sync,
             last_peer_check: std::num::NonZeroU64::new(
                 self.last_peer_check.load(Ordering::Relaxed),
             )
@@ -614,6 +682,15 @@ impl Node {
     }
 
     pub fn synchronize(&self, remote: &mut Client, stop: &AtomicBool) -> Result<usize> {
+        self.sync_round(remote, stop, None)
+    }
+
+    fn sync_round(
+        &self,
+        remote: &mut Client,
+        stop: &AtomicBool,
+        mut session: Option<&mut ActivePeer<'_>>,
+    ) -> Result<usize> {
         if remote.channel.service() != Service::Peer {
             return Err("sync-peer-role".into());
         }
@@ -623,7 +700,7 @@ impl Node {
         let mut cursor = remote.block_cursor;
         let mut accepted = 0;
         // A separate pass continues if a long branch requires more than 64 downloads.
-        for _ in 0..4 {
+        for page in 0..4 {
             if stop.load(Ordering::Relaxed) {
                 return Ok(accepted);
             }
@@ -633,6 +710,13 @@ impl Node {
                 locators.insert(0, id);
             }
             let remote_ids = remote.next_blocks(&locators)?;
+            if let Some(session) = session.as_deref_mut() {
+                if remote_ids.is_empty() {
+                    session.observe(PeerSync::Checked);
+                } else if page == 0 {
+                    session.downloading(remote);
+                }
+            }
             if remote_ids.is_empty() {
                 break;
             }
@@ -664,6 +748,9 @@ impl Node {
                 cursor = Some(id);
             }
             if remote_ids.len() < SYNC_PAGE {
+                if let Some(session) = session.as_deref() {
+                    session.observe(PeerSync::Checked);
+                }
                 break;
             }
         }
@@ -868,7 +955,7 @@ impl Node {
                 }
             }
             if let Ok(mut client) = dial {
-                let _session = ActivePeer::new(&self.active_peers, client.endpoint_id());
+                let mut session = ActivePeer::new(&self.active_peers, client.endpoint_id());
                 let mut discover_at = std::time::Instant::now();
                 while !stop.load(Ordering::Relaxed) {
                     // Introduce reachable peers before a catch-up round occupies the connection.
@@ -876,7 +963,7 @@ impl Node {
                         let _ = self.exchange_peers(&mut client, identity, listen);
                         discover_at = Instant::now() + Duration::from_secs(5);
                     }
-                    match self.synchronize(&mut client, stop) {
+                    match self.sync_round(&mut client, stop, Some(&mut session)) {
                         Ok(_) => {
                             delay = 1;
                             if let Ok(time) = now() {
@@ -2748,6 +2835,30 @@ pub fn parse_invitation(text: &str) -> Result<Peer> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn peer_progress_expires_and_is_removed_with_the_session() {
+        let peers = Mutex::new(BTreeMap::new());
+        let session = ActivePeer::new(&peers, [1; 64]);
+        let other = ActivePeer::new(&peers, [2; 64]);
+        other.observe(PeerSync::Checked);
+        let download = PeerSync::Downloading {
+            reported_height: Some(100),
+        };
+        session.observe(download);
+        assert_eq!(peer_progress(&peers.lock().unwrap()), download);
+        peers
+            .lock()
+            .unwrap()
+            .get_mut(&session.id)
+            .unwrap()
+            .observation = Some((Instant::now() - Duration::from_secs(11), download));
+        assert_eq!(peer_progress(&peers.lock().unwrap()), PeerSync::Checked);
+        drop(other);
+        assert_eq!(peer_progress(&peers.lock().unwrap()), PeerSync::Unknown);
+        drop(session);
+        assert!(peers.lock().unwrap().is_empty());
+    }
 
     #[test]
     fn pending_page_keeps_newest_even_when_ids_sort_first() {

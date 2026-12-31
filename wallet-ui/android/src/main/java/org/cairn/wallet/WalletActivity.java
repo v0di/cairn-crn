@@ -370,10 +370,10 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
         if(screen==NETWORK||screen==HOME){
             var chain=node.optJSONObject("chain");
             String issue=node.optString("problem");
-            pane.updateConnectionSummary(label,activeNodeName(),heightLabel(chain),elapsed(node.optLong("lastContact")*1000),
+            pane.updateConnectionSummary(label,activeNodeName(),screen==NETWORK?WalletPane.homeSync(node):heightLabel(chain),elapsed(node.optLong("lastContact")*1000),
                 state.equals("disconnected")&&!issue.isEmpty()?message(issue):"");
         }
-        if(screen==NETWORK)controls.updateNodeStatus(state);
+        if(screen==NETWORK)controls.updateNodeStatus();
         if(screen==HOME){
             pane.updateWallet(view.optJSONObject("balance"),balanceFreshness(),balanceCached());
             if(walletDataChanged&&!busy)pane.updateRecent(activityEntries(false));
@@ -1092,23 +1092,24 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
         worker.execute(()->{
             try{
                 var request=command("test-node","id",id);
+                JSONObject result;
                 if(current){
                     if(core==null)throw new IllegalStateException("workspace-unavailable");
-                    core.request(request,new byte[0]);
+                    result=core.request(request,new byte[0]);
                 }else try(var candidate=new RustBridge(getNoBackupFilesDir().getAbsolutePath(),target)){
-                    candidate.request(request,new byte[0]);
+                    result=candidate.request(request,new byte[0]);
                 }
-                runOnUiThread(()->finishNodeTest(scope,id,target,null));
+                runOnUiThread(()->finishNodeTest(scope,id,target,result,null));
             }catch(Exception error){
-                runOnUiThread(()->finishNodeTest(scope,id,target,error));
+                runOnUiThread(()->finishNodeTest(scope,id,target,null,error));
             }
         });
     }
 
-    private void finishNodeTest(long scope,String id,String target,Exception error){
+    private void finishNodeTest(long scope,String id,String target,JSONObject result,Exception error){
         testingNode=false;
         if(stale(scope)||screen!=NETWORK)return;
-        controls.nodeTested(target,id,error==null);
+        controls.nodeTested(target,id,result);
         render();
         if(error==null)confirm("Node connection verified");
         else showFeedback("Connection test failed. "+message(error.getMessage()),WalletPane.NoticeTone.ERROR);
@@ -1752,7 +1753,7 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
     static String networkTitle(String network){return switch(network){case "mainnet"->"Mainnet";case "regtest"->"Regtest";default->"Testnet";};}
     String funds(){return number(view.optJSONObject("balance"),"spendable");}
     private static String number(JSONObject data,String key){return data==null?"":data.optString(key);}
-    private static String elapsed(long time){
+    static String elapsed(long time){
         if(time<=0)return "No successful contact";
         long minutes=Math.max(0,(System.currentTimeMillis()-time)/60_000);
         return minutes==0?"Just now":minutes+" min ago";

@@ -11,7 +11,7 @@ import java.util.function.Consumer;
 final class SavedNodeCard {
     private SavedNodeCard() {}
 
-    static LinearLayout create(Ink ui,String name,String endpoint,String state,boolean active,boolean expanded,
+    static LinearLayout create(Ink ui,String name,String endpoint,String metadata,String state,boolean active,boolean expanded,
                                Consumer<Boolean> changed,Runnable test,Runnable select,Runnable edit,Runnable remove){
         var card=ui.card(0);
         int fill=active?ColorUtils.blendARGB(ui.p.paper(),ui.p.selected(),0.48f):ui.p.paper();
@@ -26,11 +26,11 @@ final class SavedNodeCard {
         title.setEllipsize(TextUtils.TruncateAt.END);
         ui.add(identity,title,0);
         var type=ui.row();
-        var kind=ui.label("Wallet endpoint",11,ui.p.quiet(),false);
-        var kindSize=new LinearLayout.LayoutParams(-2,-2);kindSize.setMarginStart(ui.dp(4));
+        var kind=ui.label(metadata,12,ui.p.quiet(),false);
+        var kindSize=new LinearLayout.LayoutParams(0,-2,1);kindSize.setMarginStart(ui.dp(5));
         type.addView(kind,kindSize);ui.add(identity,type,3);
         if(active)ui.add(identity,ui.label("Selected",11,ui.p.teal(),true),3);
-        var caption=ui.label(endpoint,12,ui.p.quiet(),false);
+        var caption=ui.label(endpoint,12,ui.p.text(),false);
         caption.setMaxLines(1);
         caption.setEllipsize(TextUtils.TruncateAt.END);
         ui.add(identity,caption,3);
@@ -64,9 +64,12 @@ final class SavedNodeCard {
             showDetails(details,disclosure,header,open);
             changed.accept(open);
         });
-        Consumer<String> bind=next->{
+        java.util.function.BiConsumer<String,String> bind=(next,info)->{
+            if(!info.contentEquals(kind.getText()))kind.setText(info);
             String label=switch(next){
                 case "connected"->"Connected";
+                case "backup"->"Connected · Backup";
+                case "preferred"->"Preferred node";
                 case "disconnected"->"Offline";
                 case "reachable"->"Last test reached the endpoint";
                 case "unreachable"->"Last test could not reach the endpoint";
@@ -74,9 +77,11 @@ final class SavedNodeCard {
                 default->"Not tested";
             };
             var text=(TextView)status.getChildAt(1);
+            String description=name+(active?", selected, ":", ")+endpoint+", "+info+", "+label;
+            if(!description.contentEquals(header.getContentDescription()))header.setContentDescription(description);
             if(label.contentEquals(text.getText()))return;
             int color=switch(next){
-                case "connected","reachable"->ui.p.green();
+                case "connected","backup","reachable"->ui.p.green();
                 case "disconnected","unreachable"->ui.p.red();
                 default->ui.p.quiet();
             };
@@ -84,17 +89,16 @@ final class SavedNodeCard {
             type.addView(ui.icon(statusIcon(next),color),0,new LinearLayout.LayoutParams(ui.dp(12),ui.dp(12)));
             status.getChildAt(0).setBackground(ui.surface(color,10,0));
             text.setText(label);
-            header.setContentDescription(name+(active?", selected, ":", ")+label);
         };
         card.setTag(new StatusBinding(bind));
-        bind.accept(state);
+        bind.accept(state,metadata);
         return card;
     }
 
-    private record StatusBinding(Consumer<String> update) {}
+    private record StatusBinding(java.util.function.BiConsumer<String,String> update) {}
 
-    static void updateStatus(LinearLayout card,String state){
-        if(card!=null&&card.getTag() instanceof StatusBinding binding)binding.update.accept(state);
+    static void updateStatus(LinearLayout card,String state,String metadata){
+        if(card!=null&&card.getTag() instanceof StatusBinding binding)binding.update.accept(state,metadata);
     }
 
     static Ink.Glyph statusIcon(String state){

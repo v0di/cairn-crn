@@ -12,6 +12,15 @@ pub(super) fn node_type(kind: &str) -> (&'static str, Icon) {
     }
 }
 
+pub(super) fn connection_mode(row: &Value) -> &'static str {
+    match row["mode"].as_str() {
+        Some("public") => "Public network",
+        Some("trusted") => "Trusted node only",
+        Some("authorized") => "Authorized node",
+        _ => node_type(str_field(row, "nodeType")).0,
+    }
+}
+
 pub(super) fn sync_label(node: &Value) -> Option<&'static str> {
     if node["state"] != "connected" {
         return None;
@@ -63,7 +72,11 @@ impl NodeFilters {
                 ("Status filter", STATES.as_slice(), &mut self.status),
             ] {
                 egui::ComboBox::from_id_salt(label)
-                    .width(105.)
+                    .width(if ui.available_width() < 420. {
+                        80.
+                    } else {
+                        105.
+                    })
                     .selected_text(options[*selected].1)
                     .show_ui(ui, |ui| {
                         for (index, (_, title)) in options.iter().enumerate() {

@@ -345,13 +345,27 @@ impl Wallet {
                 self.forms.add_wallet = false;
                 self.feedback("Wallet saved");
             }
-            "inspect-local-node" => self.node_detail = Some(value),
+            "inspect-local-node" => {
+                if self.live_node(&value) {
+                    value["chain"] = self.node["chain"].clone();
+                }
+                self.node_detail = Some(value);
+            }
             "test-node" => {
                 if let Some(details) = &mut self.node_detail
                     && details["id"] == value["id"]
                     && details["network"] == value["network"]
                 {
                     details["chain"] = value["chain"].clone();
+                }
+                if let Some(rows) = self.saved_nodes["nodes"].as_array_mut()
+                    && let Some(row) = rows.iter_mut().find(|row| {
+                        row["id"] == value["id"]
+                            && row["network"] == value["network"]
+                            && row["endpoint"] == value["endpoint"]
+                    })
+                {
+                    row["testedHeight"] = value["chain"]["height"].clone();
                 }
                 self.feedback("Node connection verified");
             }
@@ -913,15 +927,55 @@ impl Wallet {
 
     pub(super) fn nodes(&mut self, ui: &mut Ui, t: Theme) {
         Self::limited(ui, 1020., |ui| {
-            style::headline(ui, t, "Node connections");
-            style::panel(ui, t, t.paper, 18, |ui| {
-                ui.label(heading("Wallet connection", 18., t.ink));
-                let (label, tone) = self.connection_indicator(t);
-                style::signal(ui, t, label, tone, 13.);
-                ui.add(egui::Separator::default().spacing(13.));
-                self.connection_details(ui, t);
-                ui.add_space(6.);
-                ui.horizontal_wrapped(|ui| {
+            let (label, tone) = self.connection_indicator(t);
+            let active = self.active_node();
+            let name = if self.node["usingFallback"] == true {
+                format!("Backup · {}", str_field(&self.node, "endpoint"))
+            } else {
+                active
+                    .map(|node| str_field(node, "name"))
+                    .filter(|name| !name.is_empty())
+                    .unwrap_or("Wallet connection")
+                    .to_owned()
+            };
+            let configured = active.is_some();
+            let progress = super::statement::sync_summary(&self.node);
+            style::panel(ui, t, t.paper, 12, |ui| {
+                let wide = ui.available_width() >= 620.;
+                let mut controls = |ui: &mut Ui| {
+                    if action(ui, t, "Sync details", None, false, vec2(105., 34.)).clicked() {
+                        self.sync_open = true;
+                    }
+                    if configured
+                        && ui
+                            .add_enabled_ui(self.busy.is_none(), |ui| {
+                                action(ui, t, "Reconnect", None, false, vec2(105., 34.))
+                            })
+                            .inner
+                            .clicked()
+                    {
+                        self.call("reconnect", json!({"op":"reconnect"}));
+                    }
+                };
+                ui.horizontal(|ui| {
+                    let width = (ui.available_width() - if wide { 420. } else { 168. }).max(40.);
+                    ui.allocate_ui_with_layout(
+                        vec2(width, 34.),
+                        Layout::left_to_right(Align::Center),
+                        |ui| {
+                            ui.add(egui::Label::new(heading(&name, 16., t.ink)).truncate())
+                                .on_hover_text(&name);
+                        },
+                    );
+                    style::signal(ui, t, label, tone, 13.);
+                    if wide {
+                        controls(ui);
+                    }
+                });
+                if !wide {
+                    style::control_row(ui, &mut controls);
+                }
+                let mut network_control = |ui: &mut Ui| {
                     ui.label("App network");
                     let mut selected = self.network.clone();
                     ui.add_enabled_ui(self.busy.is_none(), |ui| {
@@ -930,14 +984,37 @@ impl Wallet {
                     if selected != self.network {
                         self.switch(selected);
                     }
-                    if self.active_node().is_some()
-                        && action(ui, t, "Reconnect", None, false, vec2(104., 36.)).clicked()
-                    {
-                        self.call("reconnect", json!({"op":"reconnect"}));
-                    }
-                });
+                };
+                if wide {
+                    ui.horizontal(|ui| {
+                        ui.allocate_ui_with_layout(
+                            vec2(ui.available_width() - 215., 34.),
+                            Layout::left_to_right(Align::Center),
+                            |ui| {
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(progress).color(t.quiet).size(13.),
+                                    )
+                                    .truncate(),
+                                );
+                            },
+                        );
+                        network_control(ui);
+                    });
+                } else {
+                    ui.label(RichText::new(progress).color(t.quiet).size(13.));
+                    ui.horizontal(network_control);
+                }
+                if self.node["problem"] == "wallet-fallback-behind" {
+                    style::signal(
+                        ui,
+                        t,
+                        "The backup node is behind. Waiting for it to catch up.",
+                        t.amber,
+                        13.,
+                    );
+                }
             });
-            ui.add_space(12.);
             if self.node["state"] == "connected" && self.node["chain"]["connections"] == 0 {
                 style::signal(
                     ui,
@@ -947,8 +1024,7 @@ impl Wallet {
                     13.,
                 );
             }
-            card(ui, t, 16, |ui| {
-                ui.label(heading("Saved nodes", 18., t.ink));
+            let mut connect = |ui: &mut Ui| {
                 ui.add_enabled_ui(self.busy.is_none(), |ui| {
                     if action(
                         ui,
@@ -963,7 +1039,16 @@ impl Wallet {
                         self.open_remote_form();
                     }
                 });
-            });
+            };
+            if ui.available_width() < 340. {
+                connect(ui);
+                ui.label(heading("Saved nodes", 17., t.ink));
+            } else {
+                ui.horizontal(|ui| {
+                    ui.label(heading("Saved nodes", 17., t.ink));
+                    connect(ui);
+                });
+            }
             if let Some(unavailable) = self.saved_nodes["unavailable"].as_array()
                 && !unavailable.is_empty()
             {
@@ -1044,14 +1129,30 @@ impl Wallet {
         });
     }
 
+    fn live_node(&self, row: &Value) -> bool {
+        self.node["state"] == "connected"
+            && row["network"] == self.network
+            && row["endpoint"].is_string()
+            && row["endpoint"] == self.node["endpoint"]
+            && (row["active"] == true || self.node["usingFallback"] == true)
+    }
+
+    fn card_status(&self, t: Theme, row: &Value) -> (&'static str, egui::Color32, Icon) {
+        if self.live_node(row) && self.node["usingFallback"] == true {
+            return ("Connected · Backup", t.green, Icon::Lightning);
+        }
+        if row["active"] == true && self.node["usingFallback"] == true {
+            return ("Preferred node", t.quiet, Icon::Lightning);
+        }
+        self.node_style(t, str_field(row, "state"), row["active"] == true)
+    }
+
     fn saved_node_card(&mut self, ui: &mut Ui, t: Theme, row: &Value) {
         let id = str_field(row, "id");
         let name = str_field(row, "name");
         let network = str_field(row, "network");
         let active = row["active"] == true;
-        let state = str_field(row, "state");
-        let (status, hue, glyph) = self.node_style(t, state, active);
-        let (kind, _) = crate::node_view::node_type(str_field(row, "nodeType"));
+        let (status, hue, glyph) = self.card_status(t, row);
         let available = self.busy.is_none();
         let fill = if active {
             t.paper.lerp_to_gamma(t.teal, 0.13)
@@ -1067,22 +1168,71 @@ impl Wallet {
         let focused = {
             let ui = &mut frame.content_ui;
             ui.set_min_width(ui.available_width());
+            let endpoint = str_field(row, "endpoint");
+            let mode = crate::node_view::connection_mode(row);
+            let metadata = format!("{} · {mode}", network_name(network));
+            let mut observation = String::new();
+            if !self.live_node(row)
+                && let Some(height) = row["testedHeight"].as_u64()
+            {
+                observation = format!("Last test at height {height}");
+            }
+            if self.live_node(row) {
+                if let Some(height) = self.node["chain"]["height"].as_u64() {
+                    observation = format!("Height {height}");
+                }
+                if let Some(contact) = self.node["lastContact"].as_u64() {
+                    if !observation.is_empty() {
+                        observation.push_str(" · ");
+                    }
+                    observation
+                        .push_str(&format!("Contact {}", model::last_contact(Some(contact))));
+                }
+            }
             let summary = ui.vertical(|ui| {
                 ui.set_min_width(ui.available_width());
-                ui.horizontal_wrapped(|ui| {
-                    let (slot, _) = ui.allocate_exact_size(vec2(28., 28.), egui::Sense::hover());
-                    icon(ui.painter(), slot.center(), 21., glyph, hue);
-                    ui.label(heading(name, 17., t.ink));
-                    ui.label(heading(network_name(network), 12., t.quiet));
-                    ui.label(heading(kind, 12., t.quiet));
+                let wide = ui.available_width() >= 600.;
+                ui.horizontal(|ui| {
+                    let (slot, _) = ui.allocate_exact_size(vec2(24., 28.), egui::Sense::hover());
+                    icon(ui.painter(), slot.center(), 19., glyph, hue);
+                    let width = (ui.available_width() - if wide { 330. } else { 112. }).max(40.);
+                    ui.allocate_ui_with_layout(
+                        vec2(width, 28.),
+                        Layout::left_to_right(Align::Center),
+                        |ui| {
+                            ui.add(egui::Label::new(heading(name, 15., t.ink)).truncate())
+                                .on_hover_text(name);
+                        },
+                    );
                     if active {
                         ui.label(heading("Selected", 12., t.teal));
                     }
+                    if wide {
+                        style::signal(ui, t, status, hue, 13.);
+                        ui.label(RichText::new("Details").color(t.teal).size(13.));
+                    }
                 });
-                ui.horizontal_wrapped(|ui| {
-                    style::signal(ui, t, status, hue, 13.);
-                    ui.label(RichText::new("Details").size(12.).color(t.teal));
-                });
+                if wide {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new(endpoint).monospace().size(12.).color(t.ink));
+                        ui.label(RichText::new(&metadata).size(12.).color(t.quiet));
+                        if !observation.is_empty() {
+                            ui.label(RichText::new(&observation).size(12.).color(t.quiet));
+                        }
+                    });
+                } else {
+                    ui.label(RichText::new(endpoint).monospace().size(12.).color(t.ink));
+                    ui.label(RichText::new(&metadata).size(12.).color(t.quiet));
+                    if !observation.is_empty() {
+                        ui.label(RichText::new(&observation).size(12.).color(t.quiet));
+                    }
+                }
+                if !wide {
+                    ui.horizontal(|ui| {
+                        style::signal(ui, t, status, hue, 13.);
+                        ui.label(RichText::new("Details").color(t.teal).size(13.));
+                    });
+                }
             });
             let hit = ui.interact(
                 summary.response.rect,
@@ -1209,8 +1359,17 @@ impl Wallet {
                 13.,
                 t.quiet,
             ));
-            let (status, hue, _) = self.node_style(t, str_field(detail, "state"), false);
+            let (status, hue, _) = self.card_status(t, detail);
             style::signal(ui, t, status, hue, 13.);
+            if external {
+                self.data_row(
+                    ui,
+                    t,
+                    "Connection mode",
+                    crate::node_view::connection_mode(detail),
+                    false,
+                );
+            }
             self.data_row(
                 ui,
                 t,
@@ -2268,5 +2427,22 @@ mod tests {
             assert_eq!(color, theme.red);
             assert!(matches!(symbol, Icon::LightningOff));
         }
+    }
+
+    #[test]
+    fn fallback_metadata_belongs_to_the_connected_endpoint_on_the_current_network() {
+        let mut app = Wallet::new(&egui::Context::default(), PathBuf::new());
+        app.network = "testnet".into();
+        app.node = json!({"state":"connected","endpoint":"192.0.2.3:39371","usingFallback":true});
+        let mut row = json!({"state":"external","network":"testnet","endpoint":"192.0.2.2:39371","active":true});
+        let theme = Theme::new(false);
+        assert_eq!(app.card_status(theme, &row).0, "Preferred node");
+        assert!(!app.live_node(&row));
+        row["endpoint"] = app.node["endpoint"].clone();
+        row["active"] = json!(false);
+        assert_eq!(app.card_status(theme, &row).0, "Connected · Backup");
+        assert!(app.live_node(&row));
+        row["network"] = json!("mainnet");
+        assert!(!app.live_node(&row));
     }
 }

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.9.22
+
+- Wallet Network shows the saved address, network, access mode and connection state. Live height belongs to the connected endpoint, including when a backup is in use. Sync details retain the exact verified and scanned heights.
+- Wallet shows remaining verification and scanning work when the heights agree. The payment review and signing screens show the recipient and the exact debit. An uncertain payment offers a retry of the same transaction.
+- Node shows catch-up progress based on peer reports. Estimates are informational. Chain validation and selection remain independent.
+- Miner puts the live hash rate next to its graph and shows block fees and rewards in CRN. Automatic stop conditions stay in Mining.
+- Node and Miner remember dashboard refresh and close confirmation preferences.
+
 ## 0.9.21
 
 - **Use maximum** shows the exact sendable CRN after the selected fee. Review shows the final amount and fee before authorization.

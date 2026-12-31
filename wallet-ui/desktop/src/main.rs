@@ -2478,9 +2478,9 @@ impl Wallet {
             {"id":"fixture-stopped","name":"Regtest Sandbox","network":"regtest","state":"stopped","active":false,
                 "bytes":450560,"folder":"C:/CAIRN/regtest/sandbox","local":true,"nodeType":"local"},
             {"id":"fixture-external","name":"Remote test relay","network":"testnet","local":false,
-                "state":"external","active":false,"nodeType":"wallet","endpoint":"node.example:39491"},
+                "state":"external","active":false,"nodeType":"wallet","mode":"public","endpoint":"192.0.2.2:39491"},
             {"id":"fixture-spare","name":"External backup","network":"regtest","local":false,
-                "state":"external","active":false,"nodeType":"wallet","endpoint":"backup.example:39492"}
+                "state":"external","active":false,"nodeType":"wallet","mode":"trusted","endpoint":"192.0.2.3:39492"}
         ]});
         app.profile["nodes"] = json!([
             {"id":"fixture-node","active":true,"local":true,"name":"Harbor Test Node"},
@@ -2533,11 +2533,13 @@ impl Wallet {
             _ => Page::Overview,
         };
         match view {
-            "network-external" | "network-external-offline" | "transfer-details" => {
+            "network" | "network-external" | "network-external-offline" | "transfer-details" => {
                 app.saved_nodes["nodes"][0]["active"] = json!(false);
                 app.saved_nodes["nodes"][3]["active"] = json!(true);
                 app.profile["nodes"] = json!([app.saved_nodes["nodes"][3].clone()]);
                 app.node["nodeType"] = json!("wallet");
+                app.node["chain"] = json!({"height":1248460});
+                app.node["endpoint"] = app.saved_nodes["nodes"][3]["endpoint"].clone();
                 app.node["traffic"]["scope"] = json!("wallet");
                 if view == "network-external-offline" {
                     app.node["state"] = json!("disconnected");

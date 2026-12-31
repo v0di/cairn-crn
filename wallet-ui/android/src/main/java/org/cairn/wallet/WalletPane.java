@@ -78,7 +78,6 @@ final class WalletPane {
     private TextView headerStatus;
     private View headerType;
     private LinearLayout transferChip;
-    private TextView connectionTransfers;
     private TextView downRate, upRate;
     private HeaderState headerState=HeaderState.NO_NODE;
     private TextView balanceTitle, availableValue, freshnessLabel, confirmedValue, pendingValue, immatureValue, reservedValue;
@@ -321,7 +320,6 @@ final class WalletPane {
     }
 
     void updateTransfers(JSONObject status){
-        setText(connectionTransfers,transferDetails(status));
         if(transferChip==null)return;
         var traffic="connected".equals(status.optString("state"))?status.optJSONObject("traffic"):null;
         String down=rate(traffic,"downRate","—"),up=rate(traffic,"upRate","—");
@@ -530,15 +528,32 @@ final class WalletPane {
         if(!status.optString("state").equals("connected"))
             return height.isEmpty()?"Waiting for a connection":"Last known · "+height;
         var scan=status.optJSONObject("walletSync");
-        if(scan==null||scan.isNull("verifiedHeight")||scan.isNull("scannedHeight"))
+        if(scan==null)
             return height.isEmpty()?"Waiting for node height":"Node "+height;
         if(scan.optString("problem").equals("wallet-checkpoint-locked"))return "Unlock to resume the encrypted checkpoint";
         if(scan.optString("problem").equals("wallet-node-behind"))
             return "Node behind · "+height+(scan.isNull("previousVerifiedHeight")?"":" · Previously verified "+scan.optLong("previousVerifiedHeight"));
-        String text="Verified "+scan.optLong("verifiedHeight")+" · Scanned "+scan.optLong("scannedHeight");
-        if(scan.optInt("backgroundTotal")>0&&!scan.isNull("backgroundSynced"))
+        String problem=scan.optString("problem","");
+        if(!problem.isEmpty())return switch(problem){
+            case "wallet-filter-quorum-unavailable"->"Waiting for another wallet-sync node";
+            case "wallet-history-pruned"->"History unavailable · Connect to a full node";
+            case "wallet-filter-scan-unavailable"->"Scan unavailable · Check the connection";
+            default->"Check sync details";
+        };
+        if(height.isEmpty()||scan.isNull("verifiedHeight")||scan.isNull("scannedHeight"))
+            return height.isEmpty()?"Waiting for node height":"Node "+height;
+        String text=progressLabel(chain.optLong("height"),scan.optLong("verifiedHeight"),scan.optLong("scannedHeight"),scan.optBoolean("complete"));
+        if(scan.optInt("backgroundTotal")>scan.optInt("backgroundSynced")&&!scan.isNull("backgroundSynced"))
             text+=" · Other wallets "+scan.optInt("backgroundSynced")+"/"+scan.optInt("backgroundTotal");
         return text;
+    }
+
+    static String progressLabel(long tip,long verified,long scanned,boolean complete){
+        if(scanned<0||verified<scanned||tip<verified)return "Checking wallet status";
+        long verify=tip-verified,scan=tip-scanned;
+        if(scan==0)return complete?"Wallet synced":"Checking wallet status";
+        if(verify==0)return scan==1?"1 block to scan":scan+" blocks to scan";
+        return (verify==1?"1 block":verify+" blocks")+" to verify · "+scan+" to scan";
     }
 
     void updateWallet(JSONObject balance,String freshness,boolean cached){
@@ -562,21 +577,19 @@ final class WalletPane {
     }
 
     LinearLayout connection(boolean showDetails){
-        var panel=ui.card(14);
+        var panel=ui.card(12);
         connectionPanel=panel;
         optionalConnection=showDetails&&input.walletOpen();
         var headline=ui.row();
-        ui.expand(headline,ui.label("Network connection",15,ui.p.text(),true));
-        headline.addView(ui.icon(NETWORK,ui.p.quiet()),new LinearLayout.LayoutParams(ui.dp(23),ui.dp(23)));
-        ui.add(panel,headline,0);
+        connectionNode=ui.label(a.node,15,ui.p.text(),true);
+        connectionNode.setMaxLines(2);
+        connectionNode.setEllipsize(TextUtils.TruncateAt.END);
+        ui.expand(headline,connectionNode);
         connectionSignal=ui.signal(a.connection,connectionTone(a.connection),13);
-        ui.add(panel,connectionSignal,7);
-        var specifics=ui.row();
-        connectionNode=ui.label(a.node,12,ui.p.quiet(),false);
-        connectionHeight=ui.figures(a.chain,12,ui.p.text(),true);
-        ui.expand(specifics,connectionNode);
-        ui.adjacent(specifics,connectionHeight,false);
-        ui.add(panel,specifics,6);
+        ui.adjacent(headline,connectionSignal,false);
+        ui.add(panel,headline,0);
+        connectionHeight=ui.figures(a.chain,13,ui.p.text(),false);
+        ui.add(panel,connectionHeight,5);
         var summary=ui.row();
         connectionContact=ui.label(a.contact,12,ui.p.quiet(),false);
         ui.expand(summary,connectionContact);
@@ -590,10 +603,6 @@ final class WalletPane {
         connectionProblem=ui.label("",12,ui.p.amber(),false);
         connectionProblem.setVisibility(View.GONE);
         ui.add(panel,connectionProblem,6);
-        if(!showDetails){
-            connectionTransfers=ui.label("",12,ui.p.quiet(),false);
-            ui.add(panel,connectionTransfers,6);
-        }else connectionTransfers=null;
         ui.add(content,panel,showDetails?14:0);
         setVisible(panel,!optionalConnection||!a.connection.equals("Connected"));
         return panel;

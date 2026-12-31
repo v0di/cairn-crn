@@ -194,17 +194,21 @@ fn overview(app: &mut MinerApp, ui: &mut Ui, theme: Theme, snapshot: &Snapshot) 
                 ui.available_width() / 2.,
             );
         };
-        if wide {
-            ui.columns(3, |columns| {
-                rate(&mut columns[0]);
-                chart(&mut columns[1]);
-                counters(&mut columns[2]);
-            });
-        } else {
-            ui.columns(2, |columns| {
-                rate(&mut columns[0]);
-                counters(&mut columns[1]);
-            });
+        // Keep the rate cell stable as the digits change. Give the chart the flexible space.
+        ui.horizontal_top(|ui| {
+            let layout = egui::Layout::top_down(egui::Align::Min);
+            let width = ui.available_width();
+            let gap = ui.spacing().item_spacing.x;
+            let rate_width = if wide { 166. } else { (width * 0.43).min(166.) };
+            ui.allocate_ui_with_layout(vec2(rate_width, 0.), layout, rate);
+            if wide {
+                let counter_width = (width * 0.32).clamp(245., 320.);
+                let chart_width = ui.available_width() - counter_width - gap;
+                ui.allocate_ui_with_layout(vec2(chart_width, 0.), layout, chart);
+            }
+            ui.allocate_ui_with_layout(vec2(ui.available_width(), 0.), layout, counters);
+        });
+        if !wide {
             chart(ui);
         }
         if !active {
@@ -270,10 +274,13 @@ fn overview(app: &mut MinerApp, ui: &mut Ui, theme: Theme, snapshot: &Snapshot) 
                         theme,
                         "Subsidy and fees",
                         &format!(
-                            "{}.{:08} CRN + {} grains",
-                            template.subsidy / 100_000_000,
-                            template.subsidy % 100_000_000,
-                            template.offered_fees
+                            "{} + {} CRN",
+                            cairn_wallet_desktop::format_amount(Some(
+                                &template.subsidy.to_string()
+                            )),
+                            cairn_wallet_desktop::format_amount(Some(
+                                &template.offered_fees.to_string()
+                            ))
                         ),
                     );
                 } else {
@@ -319,12 +326,7 @@ fn overview(app: &mut MinerApp, ui: &mut Ui, theme: Theme, snapshot: &Snapshot) 
                         &recent.blocks.to_string(),
                     );
                     style::reading(ui, theme, "Payments included", &recent.payments.to_string());
-                    style::reading(
-                        ui,
-                        theme,
-                        "Fees collected",
-                        &format!("{} grains", recent.fees),
-                    );
+                    style::reading(ui, theme, "Fees collected", &crn(recent.fees));
                 } else {
                     ui.label(RichText::new("No accepted blocks yet").color(theme.quiet));
                 }
@@ -337,26 +339,41 @@ fn overview(app: &mut MinerApp, ui: &mut Ui, theme: Theme, snapshot: &Snapshot) 
         Default::default()
     };
     let missing = || "—".to_owned();
-    let cpu = sample
-        .cpu_percent
-        .map_or_else(missing, |v| format!("{v:.1}%"));
-    let memory = sample
-        .resident
-        .map_or_else(missing, |v| format!("{:.1} MiB", v as f64 / 1048576.));
-    let temp = sample
-        .temperature
-        .map_or_else(missing, |v| format!("{v:.1} °C"));
-    let clock = sample
-        .clock_mhz
-        .map_or_else(missing, |v| format!("{v} MHz"));
     style::card(ui, theme, 10, |ui| {
-        let label = if active {
-            format!(
-                "Miner resources    ·    CPU {cpu}    ·    {clock}    ·    {temp}    ·    Memory {memory}"
-            )
-        } else {
-            "Miner resources".to_string()
-        };
+        if !active {
+            ui.label(
+                RichText::new("Live hardware readings appear while mining.").color(theme.quiet),
+            );
+            return;
+        }
+        let mut readings = Vec::new();
+        if let Some(cpu) = sample.cpu_percent {
+            readings.push(format!("CPU {cpu:.1}%"));
+        }
+        if let Some(clock) = sample.clock_mhz {
+            readings.push(format!("{clock} MHz"));
+        }
+        if let Some(temp) = sample.temperature {
+            readings.push(format!("{temp:.1} °C"));
+        }
+        if let Some(memory) = sample.resident {
+            readings.push(format!("Memory {:.1} MiB", memory as f64 / 1048576.));
+        }
+        if let Some(ac) = sample.ac {
+            readings.push(if ac {
+                "Plugged in".into()
+            } else {
+                "Battery".into()
+            });
+        }
+        if let Some(level) = sample.battery {
+            readings.push(format!("{level}% charge"));
+        }
+        if readings.is_empty() {
+            ui.label(RichText::new("Hardware readings unavailable").color(theme.quiet));
+            return;
+        }
+        let label = format!("Miner resources · {}", readings.join(" · "));
         egui::CollapsingHeader::new(label)
             .id_salt("miner-resources")
             .show(ui, |ui| {
@@ -406,13 +423,9 @@ fn overview(app: &mut MinerApp, ui: &mut Ui, theme: Theme, snapshot: &Snapshot) 
                     }
                 });
                 ui.label(
-                    RichText::new(if active {
-                        "—  Reading unavailable"
-                    } else {
-                        "Live readings appear while mining."
-                    })
-                    .size(12.)
-                    .color(theme.quiet),
+                    RichText::new("—  Reading unavailable")
+                        .size(12.)
+                        .color(theme.quiet),
                 );
             });
     });
@@ -614,19 +627,14 @@ fn inspection(ui: &mut Ui, theme: Theme, snapshot: &Snapshot) {
                     &format!("{:.1} ms", template.request_time.as_secs_f64() * 1000.),
                 );
                 row(ui, theme, "Candidate timestamp", &timestamp(header.time));
-                row(ui, theme, "Subsidy (grains)", &template.subsidy.to_string());
+                row(ui, theme, "Subsidy", &crn(template.subsidy));
                 row(
                     ui,
                     theme,
                     "Included payments",
                     &template.offered_transactions.to_string(),
                 );
-                row(
-                    ui,
-                    theme,
-                    "Included fees (grains)",
-                    &template.offered_fees.to_string(),
-                );
+                row(ui, theme, "Included fees", &crn(template.offered_fees));
                 for (label, value) in [
                     ("Parent block", &header.parent),
                     ("Proof-of-work target", &header.target),
@@ -1017,7 +1025,7 @@ fn activity(ui: &mut Ui, theme: Theme, snapshot: &Snapshot, expanded: &mut Optio
                         .map_or_else(|| "—".into(), |(h, _)| h.to_string()),
                 ),
                 ("Payments in recent blocks", recent.payments.to_string()),
-                ("Fees in recent blocks", format!("{} grains", recent.fees)),
+                ("Fees in recent blocks", crn(recent.fees)),
             ],
             175.,
         );
@@ -1067,10 +1075,7 @@ fn activity(ui: &mut Ui, theme: Theme, snapshot: &Snapshot, expanded: &mut Optio
                     let open = *expanded == Some(*id);
                     let time = timestamp(item.at);
                     let payments = details.transactions.saturating_sub(1).to_string();
-                    let reward = format!(
-                        "{} CRN",
-                        cairn_wallet_desktop::format_amount(Some(&details.reward.to_string()))
-                    );
+                    let reward = crn(details.reward);
                     let mut toggle = |ui: &mut Ui| {
                         if style::action(
                             ui,
@@ -1118,7 +1123,7 @@ fn activity(ui: &mut Ui, theme: Theme, snapshot: &Snapshot, expanded: &mut Optio
                                 theme,
                                 &[
                                     ("Transactions", details.transactions.to_string()),
-                                    ("Fees", format!("{} grains", details.fees)),
+                                    ("Fees", crn(details.fees)),
                                     ("Size", format!("{} bytes", details.bytes)),
                                     ("Nonce", details.nonce.to_string()),
                                 ],
@@ -1246,6 +1251,13 @@ fn icon_label(ui: &mut Ui, theme: Theme, icon: Icon, label: &str) {
         style::icon(ui.painter(), bounds.center(), 18., icon, theme.teal);
         ui.label(style::heading(label, 15., theme.ink));
     });
+}
+
+fn crn(grains: impl ToString) -> String {
+    format!(
+        "{} CRN",
+        cairn_wallet_desktop::format_amount(Some(&grains.to_string()))
+    )
 }
 
 fn format_rate(rate: Option<f64>) -> String {

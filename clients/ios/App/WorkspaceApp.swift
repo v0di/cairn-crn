@@ -925,14 +925,31 @@ private struct WorkspaceScreen: View {
     private var overviewSync: String {
         let chain = model.node["chain"] as? [String: Any]
         let height = (chain?["height"] as? Int).map { "Node height \($0)" } ?? "Waiting for node height"
+        if model.node["state"] as? String != "connected" {
+            return (chain?["height"] as? Int).map { "Last known node height \($0)" } ?? "Waiting for a connection"
+        }
         guard let sync = model.node["walletSync"] as? [String: Any] else { return height }
         if sync["problem"] as? String == "wallet-checkpoint-locked" { return "Unlock to resume" }
         if sync["problem"] as? String == "wallet-node-behind" {
             return (sync["previousVerifiedHeight"] as? Int).map { height + " · Previously verified \($0)" } ?? height
         }
-        guard let verified = sync["verifiedHeight"] as? Int, let scanned = sync["scannedHeight"] as? Int else { return height }
-        var progress = "Verified \(verified) · Scanned \(scanned)"
-        if let total = sync["backgroundTotal"] as? Int, total > 0, let done = sync["backgroundSynced"] as? Int {
+        if let problem = sync["problem"] as? String {
+            switch problem {
+            case "wallet-filter-quorum-unavailable": return "Waiting for another wallet-sync node"
+            case "wallet-history-pruned": return "History unavailable · Connect to a full node"
+            case "wallet-filter-scan-unavailable": return "Scan unavailable · Check the connection"
+            default: return "Check sync details"
+            }
+        }
+        guard let tip = chain?["height"] as? Int, let verified = sync["verifiedHeight"] as? Int,
+              let scanned = sync["scannedHeight"] as? Int else { return height }
+        guard scanned >= 0, verified >= scanned, tip >= verified else { return "Checking wallet status" }
+        let verify = tip - verified, scan = tip - scanned
+        var progress: String
+        if scan == 0 { progress = sync["complete"] as? Bool == true ? "Wallet synced" : "Checking wallet status" }
+        else if verify == 0 { progress = scan == 1 ? "1 block to scan" : "\(scan) blocks to scan" }
+        else { progress = "\(verify) block\(verify == 1 ? "" : "s") to verify · \(scan) to scan" }
+        if let total = sync["backgroundTotal"] as? Int, let done = sync["backgroundSynced"] as? Int, done < total {
             progress += " · Other wallets \(done)/\(total)"
         }
         return progress
@@ -1072,6 +1089,15 @@ private struct WorkspaceScreen: View {
         Task { if let state = await model.call("node-status") { model.node = state } }
     }
 
+    private func connectionMode(_ row: [String: Any]) -> String {
+        switch row["mode"] as? String {
+        case "public": return "Public network"
+        case "trusted": return "Trusted node only"
+        case "authorized": return "Authorized node"
+        default: return "Wallet endpoint"
+        }
+    }
+
     private var networkPage: some View {
         VStack(alignment: .leading, spacing: 12) {
             card(network.capitalized) {
@@ -1079,6 +1105,8 @@ private struct WorkspaceScreen: View {
                 Label(state == "connected" ? "Connected" : state == "disconnected" ? "Connection lost" : "No connection verified",
                       systemImage: state == "connected" ? "checkmark.circle" : "exclamationmark.circle")
                     .foregroundStyle(state == "connected" ? colors.accent : colors.warning)
+                Text(overviewSync).font(.footnote).foregroundStyle(colors.quiet)
+                DisclosureGroup("Sync details") {
                 if let height = (model.node["chain"] as? [String: Any])?["height"] as? Int {
                     Text("Node chain height \(height)").font(.footnote).foregroundStyle(colors.quiet)
                 }
@@ -1101,12 +1129,23 @@ private struct WorkspaceScreen: View {
                 if let unix = model.node["lastContact"] as? TimeInterval {
                     Text("Last contact \(Date(timeIntervalSince1970: unix).formatted(date: .abbreviated, time: .shortened))").font(.footnote)
                 }
+                }
                 action("Reconnect and test") { Task { if let value = await model.call("reconnect") { model.node = value } } }
             }
             ForEach(model.nodes, id: \.walletIdentifier) { row in
                 card(row["name"] as? String ?? "Node") {
                     Text(row["endpoint"] as? String ?? "").textSelection(.enabled)
-                    if row["active"] as? Bool == true { Text("Selected").font(.footnote).foregroundStyle(colors.accent) }
+                    let chain = row["network"] as? String ?? network
+                    let fallback = model.node["usingFallback"] as? Bool == true
+                    let live = model.node["state"] as? String == "connected" && chain == network &&
+                        row["endpoint"] as? String == model.node["endpoint"] as? String
+                    Text("\(chain.capitalized) · \(connectionMode(row))").font(.footnote).foregroundStyle(colors.quiet)
+                    if live {
+                        Text(fallback ? "Connected · Backup" : "Selected · Connected").font(.footnote).foregroundStyle(colors.accent)
+                    } else if row["active"] as? Bool == true {
+                        Text(fallback ? "Preferred node" : "Selected").font(.footnote).foregroundStyle(colors.accent)
+                    }
+                    DisclosureGroup("Details") {
                     action("Use this node") {
                         Task { if let value = await model.call("use-node",fields:["id":row["id"] ?? ""]) { model.adopt(value); clearDraft() } }
                     }
@@ -1119,6 +1158,7 @@ private struct WorkspaceScreen: View {
                     }
                     action("Remove node", destructive: true) {
                         Task { if let value = await model.call("remove-node",fields:["id":row["id"] ?? ""]) { model.adopt(value); clearDraft() } }
+                    }
                     }
                 }
             }

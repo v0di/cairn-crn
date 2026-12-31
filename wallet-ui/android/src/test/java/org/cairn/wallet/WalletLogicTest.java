@@ -4,6 +4,14 @@ import static org.junit.Assert.assertEquals;
 import org.junit.Test;
 
 public final class WalletLogicTest {
+    @Test public void progressRequiresConsistentHeightsAndCompletion(){
+        assertEquals("10 blocks to verify · 38 to scan",WalletPane.progressLabel(90,80,52,false));
+        assertEquals("1 block to scan",WalletPane.progressLabel(90,90,89,false));
+        assertEquals("Checking wallet status",WalletPane.progressLabel(90,91,90,true));
+        assertEquals("Checking wallet status",WalletPane.progressLabel(90,90,90,false));
+        assertEquals("Wallet synced",WalletPane.progressLabel(90,90,90,true));
+    }
+
     @Test public void syncDetailsReportEachCursorIndependently(){
         assertEquals("Wallet verified height · 17\nWallet scanned height · 8",WalletActivity.scanHeights(17,8));
         assertEquals("Wallet verified height · 17\nWallet scanned height · 17",WalletActivity.scanHeights(17,17));

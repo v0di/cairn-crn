@@ -41,7 +41,7 @@ public final class FixtureActivity extends Activity {
                 for(int i=1;i<=12;i++){
                     String name=i==1?"Harbor Test Node":"Branch Test Node "+i;
                     String status=i==1?"connected":i==2?"unreachable":"untested";
-                    var card=SavedNodeCard.create(ink,name,"node"+i+".example.test:39491",status,i==1,false,
+                    var card=SavedNodeCard.create(ink,name,"node"+i+".example.test:39491","Testnet · Public network",status,i==1,false,
                         expanded->{},()->{
                             pane.notice("Testing connection…",WalletPane.NoticeTone.PROGRESS);
                             body.postDelayed(()->pane.notice(

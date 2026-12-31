@@ -132,6 +132,7 @@ pub(super) fn example(screen: Screen, _appearance: egui::ThemePreference) -> Nod
                 next_block_work: "256".into(),
                 peer_count: 3,
                 peer_sessions: 4,
+                sync: cairn::node::PeerSync::Checked,
                 last_peer_check: Some(cairn::now().saturating_sub(12)),
                 peer_issue: None,
                 pruned_storage: None,

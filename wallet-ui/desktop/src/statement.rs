@@ -1,6 +1,6 @@
 use super::*;
 
-fn sync_summary(node: &Value) -> String {
+pub(super) fn sync_summary(node: &Value) -> String {
     let sync = &node["walletSync"];
     let height = node["chain"]["height"].as_u64();
     if node["state"] != "connected" {
@@ -19,13 +19,41 @@ fn sync_summary(node: &Value) -> String {
             _ => "Waiting for a node with the verified chain work".into(),
         };
     }
+    match sync["problem"].as_str() {
+        Some("wallet-filter-quorum-unavailable") => {
+            return "Waiting for another wallet-sync node".into();
+        }
+        Some("wallet-history-pruned") => {
+            return "History unavailable · Connect to a full node".into();
+        }
+        Some("wallet-filter-scan-unavailable") => {
+            return "Scan unavailable · Check the connection".into();
+        }
+        Some(_) => return "Check sync details".into(),
+        None => {}
+    }
     if let (Some(verified), Some(scanned)) = (
         sync["verifiedHeight"].as_u64(),
         sync["scannedHeight"].as_u64(),
     ) {
-        let mut text = format!("Verified {verified} · Scanned {scanned}");
+        let mut text = match height {
+            Some(tip) if verified <= tip && scanned <= verified && sync["problem"].is_null() => {
+                let verify = tip - verified;
+                let scan = tip - scanned;
+                match (verify, scan) {
+                    (0, 0) if sync["complete"] == true => "Wallet synced".to_owned(),
+                    (0, 0) => "Checking wallet status".to_owned(),
+                    (0, 1) => "1 block to scan".to_owned(),
+                    (0, scan) => format!("{scan} blocks to scan"),
+                    (1, scan) => format!("1 block to verify · {scan} to scan"),
+                    (verify, scan) => format!("{verify} blocks to verify · {scan} to scan"),
+                }
+            }
+            _ => "Checking wallet status".to_owned(),
+        };
         if let Some(total) = sync["backgroundTotal"].as_u64().filter(|n| *n > 0)
             && let Some(done) = sync["backgroundSynced"].as_u64()
+            && done < total
         {
             text.push_str(&format!(" · Other wallets {done}/{total}"));
         }
@@ -45,8 +73,19 @@ fn overview_distinguishes_scanned_verified_and_previous_heights() {
         json!({"verifiedHeight":80,"scannedHeight":52,"backgroundTotal":3,"backgroundSynced":1});
     assert_eq!(
         sync_summary(&node),
-        "Verified 80 · Scanned 52 · Other wallets 1/3"
+        "10 blocks to verify · 38 to scan · Other wallets 1/3"
     );
+    node["walletSync"] = json!({"verifiedHeight":90,"scannedHeight":89,"complete":false});
+    assert_eq!(sync_summary(&node), "1 block to scan");
+    node["walletSync"]["scannedHeight"] = json!(90);
+    assert_eq!(sync_summary(&node), "Checking wallet status");
+    node["walletSync"]["complete"] = json!(true);
+    assert_eq!(sync_summary(&node), "Wallet synced");
+    node["walletSync"]["problem"] = json!("wallet-filter-quorum-unavailable");
+    assert_eq!(sync_summary(&node), "Waiting for another wallet-sync node");
+    node["walletSync"]["problem"] = Value::Null;
+    node["walletSync"]["verifiedHeight"] = json!(91);
+    assert_eq!(sync_summary(&node), "Checking wallet status");
     node["walletSync"]["problem"] = json!("wallet-node-behind");
     node["walletSync"]["previousVerifiedHeight"] = json!(125);
     assert_eq!(

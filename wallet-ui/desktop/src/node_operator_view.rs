@@ -445,6 +445,29 @@ fn overview(app: &mut NodeApp, ui: &mut Ui, theme: Theme) {
                     13.,
                 );
             }
+            if let Some(status) = status
+                && !snapshot.status_stale(std::time::Instant::now())
+            {
+                let progress = match status.sync {
+                    cairn::node::PeerSync::Checked => {
+                        Some("Peers checked · no further blocks offered".to_owned())
+                    }
+                    cairn::node::PeerSync::Downloading { reported_height } => {
+                        let remaining = reported_height
+                            .and_then(|tip| tip.checked_sub(status.status.height))
+                            .filter(|n| *n > 0);
+                        Some(match remaining {
+                            Some(1) => "Syncing · about 1 block left by peer height".to_owned(),
+                            Some(n) => format!("Syncing · about {n} blocks left by peer height"),
+                            None => "Checking offered blocks".to_owned(),
+                        })
+                    }
+                    cairn::node::PeerSync::Unknown => None,
+                };
+                if let Some(progress) = progress {
+                    ui.label(RichText::new(progress).color(theme.quiet).size(13.));
+                }
+            }
             let missing = || "—".to_owned();
             style::metrics(
                 ui,
