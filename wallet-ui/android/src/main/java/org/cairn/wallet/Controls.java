@@ -402,6 +402,7 @@ final class Controls {
         var details=ui.card(12);
         ui.add(body,details,Ink.SECTION_GAP);
         var recipient=field(ui,details,"Recipient address",owner.recipient,InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_MULTI_LINE,value->{owner.recipient=value;owner.editFeeDraft();});
+        recipient.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
         recipient.setHint("Paste a "+owner.networkTitle()+" address");
         recipient.setMinLines(2);
         var tools=ui.row();
@@ -419,7 +420,8 @@ final class Controls {
             ui.expand(title,ui.sectionTitle("Recipient "+(i+2),15));
             ui.adjacent(title,ui.button("Remove",null,false,()->{owner.additional.remove(row);owner.render();}),false);
             ui.add(card,title,0);
-            field(ui,card,"Recipient address",row[0],InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_MULTI_LINE,value->{row[0]=value;owner.editFeeDraft();});
+            field(ui,card,"Recipient address",row[0],InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_MULTI_LINE,value->{row[0]=value;owner.editFeeDraft();})
+                .setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
             field(ui,card,"Amount in CRN",row[1],InputType.TYPE_CLASS_NUMBER|InputType.TYPE_NUMBER_FLAG_DECIMAL,value->{row[1]=value;owner.editFeeDraft();});
         }
         if(owner.additional.size()<127)button(ui,body,"Add recipient",null,false,()->{

@@ -452,6 +452,22 @@ impl Wallet {
         }
     }
 
+    fn multiline_input<'a>(text: &'a mut String, placeholder: &str) -> egui::TextEdit<'a> {
+        egui::TextEdit::multiline(text)
+            .desired_width(f32::INFINITY)
+            .desired_rows(2)
+            .hint_text(placeholder)
+            .font(FontId::monospace(13.))
+    }
+
+    fn recipient_address(ui: &mut Ui, t: Theme, address: &mut String) {
+        ui.label(heading("Recipient address", 13., t.ink));
+        ui.add(
+            Self::multiline_input(address, "Paste a Cairn address")
+                .align(egui::Align2::LEFT_CENTER),
+        );
+    }
+
     pub(super) fn edit(
         ui: &mut Ui,
         t: Theme,
@@ -462,14 +478,7 @@ impl Wallet {
     ) -> egui::Response {
         ui.label(heading(label, 13., t.ink));
         if multi {
-            ui.add(
-                egui::TextEdit::multiline(text)
-                    .desired_width(f32::INFINITY)
-                    .desired_rows(2)
-                    .hint_text(placeholder)
-                    .align(egui::Align2::CENTER_CENTER)
-                    .font(FontId::monospace(13.)),
-            )
+            ui.add(Self::multiline_input(text, placeholder).align(egui::Align2::CENTER_CENTER))
         } else {
             ui.add_sized(
                 vec2(ui.available_width(), 39.),
@@ -1638,14 +1647,7 @@ impl Wallet {
 
     fn recipient_fields(ui: &mut Ui, t: Theme, address: &mut String, amount: &mut String) {
         let mut fields = |ui: &mut Ui| {
-            Self::edit(
-                ui,
-                t,
-                "Recipient address",
-                "Paste a Cairn address",
-                address,
-                true,
-            );
+            Self::recipient_address(ui, t, address);
         };
         if ui.available_width() >= 560. {
             ui.horizontal_top(|ui| {
@@ -1689,14 +1691,7 @@ impl Wallet {
             card(ui, t, 14, |ui| {
                 let previous = self.forms.recipient.clone();
                 if self.forms.additional.is_empty() {
-                    Self::edit(
-                        ui,
-                        t,
-                        "Recipient address",
-                        "Paste a Cairn address",
-                        &mut self.forms.recipient,
-                        true,
-                    );
+                    Self::recipient_address(ui, t, &mut self.forms.recipient);
                 } else {
                     ui.label(heading("Recipient 1", 15., t.ink));
                     Self::recipient_fields(
