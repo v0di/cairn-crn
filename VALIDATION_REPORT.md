@@ -1,4 +1,16 @@
-# Cairn 0.9.0 validation
+# Cairn validation
+
+## 0.10.0 consensus cutover
+
+The development build uses network IDs 50520001, 50520002 and 50520003. The new chains begin at empty genesis. The existing five-minute target, subsidy schedule and maturity remain intact. The 2 MiB block budget includes all headers and framing inside the block. The 256-input limit applies to both a transaction and the block aggregate. A transaction can use all 256 inputs and exclude other payments. Outputs remain limited to 128 including change.
+
+The first Windows run failed four temporary-file tests with access denied. With TEMP and TMP pointing to a disposable writable directory the core suite passed. The initial full-input network fixture used a peer-only template method and was correctly denied. The corrected test uses public mining, checks the actual signed transaction and the reward including fees, reads the block through wallet sync and replays the reopened database.
+
+On Windows, the core, desktop and mobile Rust packages passed strict Clippy. The first build passed 87 core tests and six mobile bridge tests. The revised network suite passed seven tests, including a 256-input payment and discovery after the preferred provider stopped. A 93-second reconnect exercise and a 48-block wallet scan passed. The latter reached height 48 after 7.389 seconds cold and 65 ms after restart. These measurements use disposable Regtest data. The Windows dependency inventories returned zero OSV matches. The isolated source archive scan returned zero findings.
+
+Reproduce with Rust 1.100.0 and writable temporary storage. Run `cargo test --release --locked --all-targets --all-features`, `cargo test --release --locked --test clients -- --ignored --nocapture`, then `cargo test --release --locked --manifest-path wallet-ui/desktop/Cargo.toml` and `cargo test --release --locked --manifest-path mobile/rust/Cargo.toml`. Run `cargo clippy --locked --all-targets --all-features -- -D warnings` for each manifest. Use `tools/reference-genesis.ps1` with the independent Argon2 executable on each profile to compare all five vector fields. The first platform run covered commit 3fb5006. The fallback rotation change followed that run.
+
+## 0.9.0 validation
 
 For the 0.9.1 wallet update, see the [live wallet validation record](docs/LIVE_WALLET_VALIDATION.md). The measurements below apply to their recorded 0.9.0 and earlier builds.
 

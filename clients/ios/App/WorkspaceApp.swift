@@ -519,7 +519,16 @@ private struct WorkspaceScreen: View {
     @State private var name = ""
     @State private var password = ""
     @State private var recipient = ""
-    @State private var additional: [[String:String]] = []
+    private struct RecipientDraft: Identifiable, Hashable {
+        let id = UUID()
+        var address = ""
+        var amount = ""
+        var fields: [String:String] {
+            ["address": address.trimmingCharacters(in: .whitespacesAndNewlines),
+             "amount": amount.trimmingCharacters(in: .whitespacesAndNewlines)]
+        }
+    }
+    @State private var additional: [RecipientDraft] = []
     @State private var recipientName = ""
     @State private var editingRecipient = false
     @State private var sender: String?
@@ -1282,6 +1291,27 @@ private struct WorkspaceScreen: View {
         }
     }
 
+    private var recipientFields: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            ForEach($additional) { $draft in
+                Divider()
+                HStack {
+                    Text("Recipient \((additional.firstIndex(of: draft) ?? 0) + 2)").bold()
+                    Spacer()
+                    Button("Remove") { additional.removeAll { $0.id == draft.id } }
+                }
+                field("Recipient address", text: $draft.address)
+                field("Amount in CRN", text: $draft.amount, decimal: true)
+            }
+            if additional.count < 127 {
+                action("Add recipient") {
+                    if amount == "maximum" { amount = "" }
+                    additional.append(RecipientDraft())
+                }
+            }
+        }
+    }
+
     private var sendPage: some View {
         card {
             Text(model.name + " · " + network.capitalized).font(.footnote).foregroundStyle(colors.quiet)
@@ -1405,22 +1435,7 @@ private struct WorkspaceScreen: View {
                     field("Amount in CRN", text: $amount, decimal: true)
                     if additional.isEmpty { action("Use maximum") { amount = "maximum"; feeOptions = nil } }
                 }
-                ForEach(additional.indices, id: \.self) { index in
-                    Divider()
-                    HStack {
-                        Text("Recipient \(index + 2)").bold()
-                        Spacer()
-                        Button("Remove") { additional.remove(at: index) }
-                    }
-                    field("Recipient address", text: $additional[index]["address", default: ""])
-                    field("Amount in CRN", text: $additional[index]["amount", default: ""], decimal: true)
-                }
-                if additional.count < 127 {
-                    action("Add recipient") {
-                        if amount == "maximum" { amount = "" }
-                        additional.append(["address":"","amount":""])
-                    }
-                }
+                recipientFields
                 Picker("Network fee", selection: $feePriority) {
                     ForEach(["economy", "standard", "priority", "custom"], id: \.self) { priority in
                         Text(feeOptionTitle(priority)).tag(priority)
@@ -1435,7 +1450,7 @@ private struct WorkspaceScreen: View {
                         address: recipient.trimmingCharacters(in: .whitespacesAndNewlines),
                         amount: amount.trimmingCharacters(in: .whitespacesAndNewlines),
                         rate: feeRate.trimmingCharacters(in: .whitespacesAndNewlines),
-                        additional: additional
+                        additional: additional.map(\.fields)
                     )
                     if !Task.isCancelled { feeOptions = options ?? [:] }
                 }
@@ -1456,7 +1471,7 @@ private struct WorkspaceScreen: View {
                     action("Review payment", primary: true) {
                         Task {
                             if let prepared = await model.call("prepare", fields:["address":recipient.trimmingCharacters(in:.whitespacesAndNewlines),
-                                                                  "additional":additional.isEmpty ? NSNull() as Any : additional,
+                                                                  "additional":additional.isEmpty ? NSNull() as Any : additional.map(\.fields),
                                                                   "amount":amount.trimmingCharacters(in:.whitespacesAndNewlines),
                                                                   "feePriority":feePriority,
                                                                   "feeRateCrn":feeRate.trimmingCharacters(in:.whitespacesAndNewlines)]) {

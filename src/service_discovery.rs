@@ -49,6 +49,7 @@ pub(crate) struct Resolver {
     service: Service,
     offers: BTreeMap<Peer, ServiceRecord>,
     remembered: BTreeSet<Peer>,
+    next_fallback: usize,
 }
 
 impl Resolver {
@@ -58,15 +59,35 @@ impl Resolver {
             service,
             offers: BTreeMap::new(),
             remembered: BTreeSet::new(),
+            next_fallback: 0,
         }
     }
 
     pub(crate) fn restore_mining(&mut self, peers: BTreeSet<Peer>) {
         self.remembered = peers;
+        self.next_fallback = 0;
     }
 
     pub(crate) fn retained(&self) -> &BTreeSet<Peer> {
         &self.remembered
+    }
+
+    fn queue_fallbacks(&mut self, pending: &mut VecDeque<(Peer, bool)>) {
+        let count = self.remembered.len();
+        if count == 0 {
+            return;
+        }
+        let offset = self.next_fallback % count;
+        pending.extend(
+            self.remembered
+                .iter()
+                .cycle()
+                .skip(offset)
+                .take(count)
+                .map(|peer| (*peer, true)),
+        );
+        // Even with four configured nodes, the next round reaches a fresh group.
+        self.next_fallback = (offset + 12 - MAX_CONNECTIONS) % count;
     }
 
     pub(crate) fn retain_mining(&mut self, peer: Peer, pins: &[Peer]) -> bool {
@@ -126,7 +147,7 @@ impl Resolver {
         }
         let mut pending: VecDeque<_> = configured.iter().map(|peer| (*peer, false)).collect();
         if discover {
-            pending.extend(self.remembered.iter().map(|peer| (*peer, true)));
+            self.queue_fallbacks(&mut pending);
             pending.extend(self.offers.keys().map(|peer| (*peer, true)));
         }
         let mut attempted = BTreeSet::new();
@@ -311,6 +332,28 @@ pub(crate) fn fields(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remembered_endpoints_beyond_the_first_attempt_budget_get_a_turn() {
+        let network = Network::Regtest;
+        let mut resolver = Resolver::new(network, Service::Mining);
+        resolver.restore_mining(
+            (1..=32)
+                .map(|i| Peer {
+                    network,
+                    endpoint: std::net::SocketAddr::from(([127, 0, 0, 1], 40000 + u16::from(i))),
+                    id: [i; 64],
+                })
+                .collect(),
+        );
+        let mut attempted = BTreeSet::new();
+        for _ in 0..4 {
+            let mut pending = VecDeque::new();
+            resolver.queue_fallbacks(&mut pending);
+            attempted.extend(pending.into_iter().take(8).map(|(peer, _)| peer));
+        }
+        assert_eq!(attempted, resolver.remembered);
+    }
 
     #[test]
     fn learned_offers_cannot_override_pins_or_survive_expiry() {

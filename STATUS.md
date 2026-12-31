@@ -1,5 +1,7 @@
 # Cairn release status
 
+The 0.10.0 development branch uses fresh identities and genesis blocks for all networks. Use a new node directory, create a new wallet and reconfigure the miner. Old chain balances and encrypted wallet files belong to the prior networks. The application stores its new profiles separately. See [validation](VALIDATION_REPORT.md) and [protocol](PROTOCOL.md).
+
 The current validation workflow runs a bounded network endurance check against the active protocol, adds Linux storage fault checks, and exercises the privacy scanner on Windows. See [verification entry points](BUILD.md#peer-stability-and-storage-faults) for local commands and the workload that replaces the retired peer-stability script.
 
 The [full-project validation audit](docs/FULL_PROJECT_TEST_AUDIT.md) records run evidence, confirmed findings, fixture changes, measurements and remaining coverage.
