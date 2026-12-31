@@ -400,16 +400,29 @@ final class Controls {
     }
 
     private void authorize(Ink ui,WalletPane pane,LinearLayout body){
-        ui.add(body,ui.sectionTitle("Step 3 of 3",13),2);
-        var panel=box(ui,body,"Authorize payment");
-        pane.pair(panel,"Total debit",owner.hidden?"•••••":WalletPane.money(owner.review.optString("total"))+" CRN",true);
-        description(ui,panel,"Use your wallet password to sign and submit the transaction you reviewed.");
+        var header=ui.row();
+        ui.expand(header,ui.sectionTitle("Authorize payment",19));
+        header.addView(ui.label("Step 3 of 3",13,ui.p.quiet(),false));
+        ui.add(body,header,2);
+        var summary=ui.card(12);
+        summary.setBackground(ui.surface(ui.p.balanceFill(),Ink.CARD_RADIUS,0));
+        ui.add(body,summary,Ink.SECTION_GAP);
+        pane.pair(summary,"Total debit",owner.hidden?"•••••":WalletPane.money(owner.review.optString("total"))+" CRN",true);
+        pane.pair(summary,owner.review.optBoolean("maximum")?"Maximum":"You send",owner.hidden?"•••••":WalletPane.money(owner.review.optString("amount"))+" CRN",true);
+        pane.pair(summary,"Network fee",owner.hidden?"•••••":WalletPane.money(owner.review.optString("fee"))+" CRN",true);
+        ui.rule(summary,8);
+        description(ui,summary,"Recipient address");
+        ui.add(summary,ui.identifier(owner.review.optString("address")),6);
+        var panel=ui.card(12);
+        ui.add(body,panel,Ink.SECTION_GAP);
+        ui.add(panel,ui.label(owner.profile.optString("name")+" · "+owner.networkTitle(),13,ui.p.quiet(),true),0);
         var password=pane.password(panel,"Wallet password");
         password.setOnEditorActionListener((view,id,event)->{
             if(id!=android.view.inputmethod.EditorInfo.IME_ACTION_GO)return false;
             owner.submitPayment(password);return true;
         });
         button(ui,panel,owner.busy?"Submitting…":"Sign and submit",LOCK,true,()->owner.submitPayment(password));
+        button(ui,panel,"Back to review",null,false,()->owner.navigate(WalletPane.Screen.REVIEW));
         if(!owner.problem.isEmpty())button(ui,panel,"Review again",null,false,()->owner.navigate(WalletPane.Screen.SEND));
     }
 
@@ -419,14 +432,26 @@ final class Controls {
         resultTitle.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         ui.add(panel,resultTitle,0);
         ui.add(body,panel,8);
-        description(ui,panel,"Transaction ID");
-        String id=owner.outcome.optString("txid");ui.add(panel,ui.identifier(id),6);
         resultDetails=ui.label("",13,ui.p.quiet(),false);
         ui.add(panel,resultDetails,8);
-        button(ui,panel,"Copy ID",COPY,false,()->owner.copy(id,"Transaction ID copied"));
-        button(ui,panel,"New payment",SEND,true,()->owner.navigate(WalletPane.Screen.SEND));
-        retryResult=ui.button("Retry same transaction",SEND,false,()->owner.paymentStatus(true));
-        ui.add(panel,retryResult,8);
+        ui.rule(panel,8);
+        String id=owner.outcome.optString("txid");
+        var identifier=ui.row();
+        ui.expand(identifier,ui.label("Transaction ID",13,ui.p.quiet(),false));
+        identifier.addView(ui.iconButton(COPY,"Copy transaction ID",()->owner.copy(id,"Transaction ID copied")));
+        ui.add(panel,identifier,0);
+        ui.add(panel,ui.identifier(id),6);
+        var retry=ui.card(12);
+        retry.setBackground(ui.surface(ui.p.selected(),Ink.CARD_RADIUS,0));
+        ui.add(retry,ui.sectionTitle("Retry the signed transaction",15),0);
+        description(ui,retry,"Cairn will ask for your password before resending this same transaction ID.");
+        button(ui,retry,"Retry same transaction",SEND,true,()->owner.paymentStatus(true));
+        retryResult=retry;
+        ui.add(body,retry,Ink.SECTION_GAP);
+        var actions=ui.row();
+        ui.adjacent(actions,ui.button("View activity",LIST,false,()->owner.navigate(WalletPane.Screen.ACTIVITY)),true);
+        ui.adjacent(actions,ui.button("New payment",null,false,()->owner.navigate(WalletPane.Screen.SEND)),true);
+        ui.add(body,actions,Ink.SECTION_GAP);
         updatePaymentResult();
     }
 
@@ -434,7 +459,7 @@ final class Controls {
         if(resultTitle==null||resultDetails==null||retryResult==null)return;
         boolean uncertain=owner.outcome.optBoolean("uncertain");
         String state=owner.outcome.optString("state");
-        int title=uncertain?R.string.payment_result_unknown:state.startsWith("confirmed")
+        int title=uncertain||state.equals("unknown")?R.string.payment_result_unknown:state.startsWith("confirmed")
             ?R.string.payment_result_confirmed:state.equals("replaced")
             ?R.string.payment_result_replaced:R.string.payment_result_pending;
         String label=owner.getString(title);

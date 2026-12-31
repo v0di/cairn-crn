@@ -95,10 +95,9 @@ fn capture(args: &[OsString]) -> eframe::Result<()> {
     )
 }
 
-pub(super) fn example(screen: Screen, appearance: egui::ThemePreference) -> NodeApp {
+pub(super) fn example(screen: Screen, _appearance: egui::ThemePreference) -> NodeApp {
     let mut app = NodeApp {
         screen,
-        appearance,
         directory: "Cairn profiles / Local regtest".into(),
         open_peers: true,
         ..Default::default()

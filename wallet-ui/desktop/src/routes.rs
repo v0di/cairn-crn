@@ -279,8 +279,8 @@ impl Wallet {
                 ) {
                     self.forms.outgoing["uncertain"] = json!(false);
                     self.profile["uncertain"] = Value::Null;
-                } else if state == "unknown" && value["retryable"] == true {
-                    self.forms.outgoing["uncertain"] = json!(true);
+                } else if state == "unknown" && value["retryable"].is_boolean() {
+                    self.forms.outgoing["uncertain"] = value["retryable"].clone();
                 }
             }
             "rebroadcast" => {
@@ -1664,9 +1664,14 @@ impl Wallet {
     }
 
     pub(super) fn confirm_send(&mut self, ui: &mut Ui, t: Theme) {
-        Self::limited(ui, 590., |ui| {
-            card(ui, t, 24, |ui| {
-                ui.label(heading("Authorize payment", 24., t.ink));
+        Self::limited(ui, 780., |ui| {
+            ui.horizontal(|ui| {
+                ui.label(heading("Authorize payment", 21., t.ink));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.label(RichText::new("Step 3 of 3").color(t.quiet));
+                });
+            });
+            style::panel(ui, t, t.balance_fill, 14, |ui| {
                 self.data_row(
                     ui,
                     t,
@@ -1674,17 +1679,48 @@ impl Wallet {
                     &format!("{} CRN", self.money(&self.reviewed, "total")),
                     true,
                 );
-                ui.label(
-                    RichText::new(
-                        "Use your wallet password to sign and submit the reviewed transaction.",
+                self.data_row(
+                    ui,
+                    t,
+                    if self.reviewed["maximum"] == true {
+                        "Maximum"
+                    } else {
+                        "You send"
+                    },
+                    &format!("{} CRN", self.money(&self.reviewed, "amount")),
+                    true,
+                );
+                self.data_row(
+                    ui,
+                    t,
+                    "Network fee",
+                    &format!("{} CRN", self.money(&self.reviewed, "fee")),
+                    true,
+                );
+                ui.separator();
+                ui.label(heading("Recipient address", 13., t.quiet));
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(str_field(&self.reviewed, "address")).monospace(),
                     )
-                    .color(t.quiet),
+                    .selectable(true)
+                    .wrap(),
+                );
+            });
+            card(ui, t, 14, |ui| {
+                style::reading(
+                    ui,
+                    t,
+                    network_name(&self.network),
+                    str_field(&self.profile, "name"),
                 );
                 let enter = self.secret_field(ui, t);
                 ui.horizontal_wrapped(|ui| {
                     if ui
                         .add_enabled_ui(
-                            self.busy.is_none() && self.reviewed["approval"].is_string(),
+                            self.busy.is_none()
+                                && !self.password.is_empty()
+                                && self.reviewed["approval"].is_string(),
                             |ui| {
                                 action(
                                     ui,
@@ -1698,7 +1734,10 @@ impl Wallet {
                         )
                         .inner
                         .clicked()
-                        || (enter && self.busy.is_none() && self.reviewed["approval"].is_string())
+                        || (enter
+                            && self.busy.is_none()
+                            && !self.password.is_empty()
+                            && self.reviewed["approval"].is_string())
                     {
                         self.authorize(
                             "send",
@@ -1722,7 +1761,7 @@ impl Wallet {
             card(ui, t, 24, |ui| {
                 let state = str_field(&self.forms.outgoing, "state").to_owned();
                 let uncertain = self.forms.outgoing["uncertain"] == true;
-                let title = if uncertain {
+                let title = if uncertain || state == "unknown" {
                     "Submission status unknown"
                 } else if state.starts_with("confirmed") {
                     "Transaction confirmed"
@@ -1731,7 +1770,15 @@ impl Wallet {
                 } else {
                     "Awaiting confirmation"
                 };
-                ui.label(heading(title, 24., if uncertain { t.amber } else { t.ink }));
+                ui.label(heading(
+                    title,
+                    21.,
+                    if uncertain || state == "unknown" {
+                        t.amber
+                    } else {
+                        t.ink
+                    },
+                ));
                 let id = str_field(&self.forms.outgoing, "txid").to_owned();
                 ui.label(RichText::new("Transaction ID").color(t.quiet));
                 ui.add(
@@ -1751,26 +1798,41 @@ impl Wallet {
                 if let Some(count) = self.forms.outgoing["confirmations"].as_u64() {
                     self.data_row(ui, t, "Confirmations", &count.to_string(), true);
                 }
-                ui.horizontal_wrapped(|ui| {
-                    if action(ui, t, "Copy ID", Some(Icon::Copy), false, vec2(99., 39.)).clicked() {
-                        ui.ctx().copy_text(id.clone());
-                        self.feedback("Transaction ID copied");
-                    }
-                    if uncertain
-                        && state == "unknown"
-                        && action(
-                            ui,
-                            t,
-                            "Retry same transaction",
-                            None,
-                            false,
-                            vec2(161., 39.),
-                        )
+                if uncertain && state == "unknown" {
+                    ui.separator();
+                    ui.label(heading("Retry the signed transaction", 15., t.ink));
+                    ui.label(RichText::new("Cairn will ask for your password before resending this same transaction ID.").color(t.quiet));
+                    if ui
+                        .add_enabled_ui(self.busy.is_none(), |ui| {
+                            action(
+                                ui,
+                                t,
+                                "Retry same transaction",
+                                Some(Icon::Send),
+                                true,
+                                vec2(ui.available_width(), 42.),
+                            )
+                        })
+                        .inner
                         .clicked()
                     {
                         self.open_auth(AuthDialog::RetryPayment);
                     }
-                    if action(ui, t, "New payment", Some(Icon::Send), true, vec2(0., 39.)).clicked()
+                }
+                style::control_row(ui, |ui| {
+                    if action(ui, t, "Copy ID", Some(Icon::Copy), false, vec2(99., 39.)).clicked() {
+                        ui.ctx().copy_text(id.clone());
+                        self.feedback("Transaction ID copied");
+                    }
+                    if action(
+                        ui,
+                        t,
+                        "New payment",
+                        Some(Icon::Send),
+                        !uncertain && state != "unknown",
+                        vec2(0., 39.),
+                    )
+                    .clicked()
                     {
                         self.forms.recipient.clear();
                         self.forms.amount.clear();
@@ -2125,14 +2187,14 @@ mod tests {
         app.reviewed["address"] = json!(app.forms.recipient);
         for hidden in [false, true] {
             app.hidden = hidden;
-            for review in [false, true] {
+            for page in [Page::Details, Page::Review, Page::Authorize] {
                 let output =
                     cairn_wallet_desktop::headless_frame(&ctx, egui::RawInput::default(), |ui| {
                         let t = Theme::new(false);
-                        if review {
-                            app.review(ui, t);
-                        } else {
-                            app.send_details(ui, t);
+                        match page {
+                            Page::Review => app.review(ui, t),
+                            Page::Authorize => app.confirm_send(ui, t),
+                            _ => app.send_details(ui, t),
                         }
                     });
                 let text = output
@@ -2144,7 +2206,10 @@ mod tests {
                     })
                     .collect::<Vec<_>>()
                     .join(" ");
-                assert!(text.contains("1 of 128"));
+                if page != Page::Authorize {
+                    assert!(text.contains("1 of 128"));
+                }
+                assert!(text.contains("test recipient"));
                 assert_eq!(text.contains("12,480.99499985"), !hidden);
                 assert_eq!(text.contains("0.00000015"), !hidden);
                 assert_eq!(text.contains("12,480.995"), !hidden);

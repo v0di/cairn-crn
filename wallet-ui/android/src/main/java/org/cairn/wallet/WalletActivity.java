@@ -1439,9 +1439,11 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
                 if(stale(scope)||!foreground||screen!=RESULT||!id.equals(outcome.optString("txid"))||status==null)return;
                 String state=status.optString("state");
                 long count=status.optLong("confirmations",0);
-                if(state.equals(outcome.optString("state"))&&count==outcome.optLong("confirmations",0))return;
+                boolean retryable=state.equals("unknown")&&status.optBoolean("retryable");
+                if(state.equals(outcome.optString("state"))&&count==outcome.optLong("confirmations",0)
+                    &&retryable==outcome.optBoolean("uncertain"))return;
                 put(outcome,"state",state);put(outcome,"confirmations",count);
-                if(state.equals("unknown")&&status.optBoolean("retryable"))put(outcome,"uncertain",true);
+                if(state.equals("unknown"))put(outcome,"uncertain",retryable);
                 if(state.equals("mempool")||state.startsWith("confirmed")||state.equals("replaced")){
                     put(outcome,"uncertain",false);profile.remove("uncertain");
                 }

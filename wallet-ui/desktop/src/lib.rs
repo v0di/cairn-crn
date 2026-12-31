@@ -1,7 +1,9 @@
 #![forbid(unsafe_code)]
 
 pub mod bootstrap;
+pub mod operator_settings;
 pub mod operator_shell;
+pub mod preferences;
 pub mod style;
 
 pub fn format_amount(value: Option<&str>) -> String {

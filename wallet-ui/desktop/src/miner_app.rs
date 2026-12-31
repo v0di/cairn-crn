@@ -64,7 +64,7 @@ struct MinerApp {
     limits: Limits,
     draft_limits: Limits,
     invalid_limits: bool,
-    appearance: egui::ThemePreference,
+    settings: cairn_wallet_desktop::operator_settings::Settings,
     tests: Vec<NodeTest>,
     notice: style::Notice,
     last_warning: Option<&'static str>,
@@ -96,7 +96,7 @@ impl Default for MinerApp {
             limits: Limits::default(),
             draft_limits: Limits::default(),
             invalid_limits: false,
-            appearance: egui::ThemePreference::System,
+            settings: Default::default(),
             tests: Vec::new(),
             notice: style::Notice::default(),
             last_warning: None,
@@ -409,6 +409,7 @@ impl MinerApp {
                                 .into();
                     }
                 }
+                app.settings = cairn_wallet_desktop::operator_settings::Settings::load(&root);
                 app.state_root = Some(root);
             }
             Err(_) => app.error = "Mining settings storage is unavailable.".into(),
@@ -724,10 +725,13 @@ impl MinerApp {
             Err(TryRecvError::Empty) => true,
             Err(TryRecvError::Disconnected) => false,
         });
-        if ctx.input(|input| input.viewport().close_requested())
-            && let Some(job) = &self.job
+        if self.settings.should_stop(
+            ctx,
+            self.job.is_some(),
+            self.close_when_stopped,
+            "Cairn will stop mining and wait for the worker to finish.",
+        ) && let Some(job) = &self.job
         {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.close_when_stopped = true;
             job.stop.store(true, Ordering::Relaxed);
         }
@@ -777,7 +781,14 @@ impl eframe::App for MinerApp {
         let ctx = ui.ctx().clone();
         self.update_jobs(&ctx);
         if self.job.is_some() || self.node_connect.is_some() || !self.tests.is_empty() {
-            ctx.request_repaint_after(Duration::from_millis(250));
+            let busy = self.close_when_stopped
+                || self.node_connect.is_some()
+                || !self.tests.is_empty()
+                || self
+                    .job
+                    .as_ref()
+                    .is_some_and(|job| job.stop.load(Ordering::Relaxed));
+            ctx.request_repaint_after(self.settings.refresh(busy));
         }
         view::show(self, ui);
     }
@@ -807,7 +818,9 @@ fn main() -> eframe::Result<()> {
         options,
         Box::new(|cc| {
             style::fonts(&cc.egui_ctx);
-            Ok(Box::new(MinerApp::open(miner::user_state_root())))
+            let app = MinerApp::open(miner::user_state_root());
+            app.settings.apply(&cc.egui_ctx);
+            Ok(Box::new(app))
         }),
     )
 }

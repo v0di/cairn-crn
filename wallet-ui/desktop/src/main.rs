@@ -6,7 +6,7 @@ mod local_profiles;
 mod model;
 mod node_view;
 mod operator;
-mod preferences;
+use cairn_wallet_desktop::preferences;
 mod qr;
 mod routes;
 mod statement;
@@ -2508,6 +2508,12 @@ impl Wallet {
         app.reviewed = json!({"amount":"1248099499985","maximum":true,"fee":"15","total":"1248099500000","inputs":1,"address":app.forms.recipient});
         app.page = match view {
             "review" => Page::Review,
+            "authorize" => Page::Authorize,
+            "result" => {
+                app.forms.outgoing =
+                    json!({"txid":"afbe".repeat(32),"uncertain":true,"state":"unknown"});
+                Page::Result
+            }
             "send" => Page::Details,
             "receive" => Page::Receive,
             "activity" | "transaction" => Page::Activity,
@@ -2863,6 +2869,16 @@ mod interface_tests {
         app.apply_route_reply(
             "payment-status",
             json!({"txid":"earlier-payment","state":"confirmed","confirmations":4}),
+        );
+        assert!(shows_retry(&mut app));
+        app.apply_route_reply(
+            "payment-status",
+            json!({"txid":"saved-payment","state":"unknown","retryable":false}),
+        );
+        assert!(!shows_retry(&mut app));
+        app.apply_route_reply(
+            "payment-status",
+            json!({"txid":"saved-payment","state":"unknown","retryable":true}),
         );
         assert!(shows_retry(&mut app));
         app.apply_route_reply(

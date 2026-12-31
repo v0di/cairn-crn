@@ -8,9 +8,9 @@ use std::{
 };
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
-pub(super) struct Preferences {
-    pub(super) theme: u8,
-    pub(super) idle_minutes: u64,
+pub struct Preferences {
+    pub theme: u8,
+    pub idle_minutes: u64,
 }
 
 impl Default for Preferences {
@@ -23,7 +23,7 @@ impl Default for Preferences {
 }
 
 impl Preferences {
-    pub(super) fn load(root: &Path) -> Self {
+    pub fn load(root: &Path) -> Self {
         File::open(root.join("desktop-appearance.json"))
             .ok()
             .and_then(|file| serde_json::from_reader::<_, Self>(file.take(4096)).ok())
@@ -36,7 +36,7 @@ impl Preferences {
     }
 }
 
-pub(super) fn save_json(root: &Path, filename: &str, value: &impl Serialize) -> RunResult<()> {
+pub fn save_json(root: &Path, filename: &str, value: &impl Serialize) -> RunResult<()> {
     static NEXT: AtomicU32 = AtomicU32::new(0);
     let stage = root.join(format!(
         ".{filename}-{}-{}.tmp",
@@ -62,7 +62,7 @@ pub(super) fn save_json(root: &Path, filename: &str, value: &impl Serialize) -> 
     result
 }
 
-pub(super) fn appearance(root: &Path) -> &'static str {
+pub fn appearance(root: &Path) -> &'static str {
     match Preferences::load(root).theme {
         1 => "light",
         2 => "dark",
@@ -70,7 +70,7 @@ pub(super) fn appearance(root: &Path) -> &'static str {
     }
 }
 
-pub(super) fn save_appearance(root: &Path, name: &str) -> RunResult<()> {
+pub fn save_appearance(root: &Path, name: &str) -> RunResult<()> {
     let mut preferences = Preferences::load(root);
     preferences.theme = match name {
         "system" => 0,
@@ -81,7 +81,7 @@ pub(super) fn save_appearance(root: &Path, name: &str) -> RunResult<()> {
     preferences.save(root)
 }
 
-pub(super) fn save_auto_lock_minutes(root: &Path, minutes: u64) -> RunResult<()> {
+pub fn save_auto_lock_minutes(root: &Path, minutes: u64) -> RunResult<()> {
     let mut preferences = Preferences::load(root);
     preferences.idle_minutes = minutes;
     preferences.save(root)

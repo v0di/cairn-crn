@@ -82,7 +82,7 @@ fn capture(args: &[OsString]) -> eframe::Result<()> {
     )
 }
 
-fn example(screen: Screen, appearance: egui::ThemePreference) -> MinerApp {
+fn example(screen: Screen, _appearance: egui::ThemePreference) -> MinerApp {
     let mut app = MinerApp::default();
     app.endpoints.push(Peer {
         network: app.network,
@@ -100,7 +100,6 @@ fn example(screen: Screen, appearance: egui::ThemePreference) -> MinerApp {
             id: [0x71; 64],
         });
     }
-    app.appearance = appearance;
     app.cpu_capacity = 8;
     app.workers = 4;
     app.memory_mib = 256;

@@ -1156,65 +1156,12 @@ fn activity_columns(ui: &mut Ui, mut cell: impl FnMut(&mut Ui, usize)) {
 }
 
 fn settings(app: &mut MinerApp, ui: &mut Ui, theme: Theme) {
-    if let Some(preference) = style::appearance(ui, theme, app.appearance) {
-        app.appearance = preference;
-        ui.ctx().set_theme(preference);
-    }
-    style::card(ui, theme, 12, |ui| {
-        let limits = app.limits;
-        let mut conditions = Vec::new();
-        if limits.minutes > 0 {
-            conditions.push(format!("{} min", limits.minutes));
-        }
-        if limits.blocks > 0 {
-            conditions.push(format!("{} blocks", limits.blocks));
-        }
-        if limits.temperature > 0 {
-            conditions.push(format!("{} °C", limits.temperature));
-        }
-        if limits.ac_only {
-            conditions.push("External power required".to_owned());
-        }
-        let summary = if app.invalid_limits {
-            "Check safeguards before mining".into()
-        } else if conditions.is_empty() {
-            "Duration off · Block limit off · External power optional".into()
-        } else {
-            conditions.join(" · ")
-        };
-        let wide = ui.available_width() >= 675.;
-        let info = |ui: &mut Ui| {
-            ui.label(style::heading("Automatic stop", 15., theme.ink));
-            ui.label(RichText::new(summary).color(if app.invalid_limits {
-                theme.amber
-            } else {
-                theme.quiet
-            }));
-        };
-        let mut button = |ui: &mut Ui| {
-            if style::action(
-                ui,
-                theme,
-                "Edit in Mining",
-                Some(Icon::Cpu),
-                false,
-                vec2(190., 34.),
-            )
-            .clicked()
-            {
-                app.screen = Screen::Mining;
-            }
-        };
-        if wide {
-            ui.horizontal(|ui| {
-                ui.vertical(info);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), button);
-            });
-        } else {
-            info(ui);
-            button(ui);
-        }
-    });
+    app.settings.show(
+        ui,
+        theme,
+        "Miner",
+        "Cairn stops mining and waits for the worker to finish.",
+    );
 }
 
 fn safeguards(app: &mut MinerApp, ui: &mut Ui, theme: Theme) {

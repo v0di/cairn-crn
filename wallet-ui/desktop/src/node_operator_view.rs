@@ -1255,47 +1255,12 @@ fn network(app: &mut NodeApp, ui: &mut Ui, theme: Theme) {
 }
 
 fn settings(app: &mut NodeApp, ui: &mut Ui, theme: Theme) {
-    if let Some(preference) = style::appearance(ui, theme, app.appearance) {
-        app.appearance = preference;
-        ui.ctx().set_theme(preference);
-    }
-    style::card(ui, theme, 12, |ui| {
-        let wide = ui.available_width() >= 510.;
-        let info = |ui: &mut Ui| {
-            ui.label(style::heading("Cairn Node", 15., theme.ink));
-            ui.label(
-                RichText::new(format!(
-                    "Version {} · {} saved profiles",
-                    env!("CARGO_PKG_VERSION"),
-                    app.nodes.0.len()
-                ))
-                .color(theme.quiet),
-            );
-        };
-        let mut button = |ui: &mut Ui| {
-            if style::action(
-                ui,
-                theme,
-                "Manage permissions",
-                Some(Icon::Network),
-                false,
-                vec2(200., 34.),
-            )
-            .clicked()
-            {
-                app.screen = Screen::Network;
-            }
-        };
-        if wide {
-            ui.horizontal(|ui| {
-                ui.vertical(info);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), button);
-            });
-        } else {
-            info(ui);
-            button(ui);
-        }
-    });
+    app.settings.show(
+        ui,
+        theme,
+        "Node",
+        "Cairn stops all running nodes and waits for their databases to close.",
+    );
 }
 
 fn wallet_permissions(app: &mut NodeApp, ui: &mut Ui, theme: Theme) {

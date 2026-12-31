@@ -1245,7 +1245,7 @@ private struct WorkspaceScreen: View {
             Text(model.name + " · " + network.capitalized).font(.footnote).foregroundStyle(colors.quiet)
             if let outcome {
                 let state = outcome["state"] as? String ?? ""
-                let title = outcome["uncertain"] as? Bool == true ? "Outcome unknown"
+                let title = outcome["uncertain"] as? Bool == true || state == "unknown" ? "Submission status unknown"
                     : state.hasPrefix("confirmed") ? "Payment confirmed"
                     : state == "replaced" ? "Payment replaced" : "Awaiting confirmation"
                 Text(title).font(.title2.bold())
@@ -1258,8 +1258,9 @@ private struct WorkspaceScreen: View {
                     Text("The current node has no record of this payment yet.").foregroundStyle(colors.warning)
                 }
                 if outcome["uncertain"] as? Bool == true && state == "unknown" {
+                    Text("Authorize a retry to resend the same signed transaction ID.").foregroundStyle(colors.quiet)
                     CredentialField(password: $password, colors: colors) { retryPayment(id) }
-                    action("Retry same transaction") {
+                    action("Retry same transaction", primary: true) {
                         retryPayment(id)
                     }
                 }
@@ -1437,8 +1438,8 @@ private struct WorkspaceScreen: View {
         next["confirmations"] = update["confirmations"]
         if state == "mempool" || state.hasPrefix("confirmed") || state == "replaced" {
             next["uncertain"] = false
-        } else if state == "unknown" && update["retryable"] as? Bool == true {
-            next["uncertain"] = true
+        } else if state == "unknown", let retryable = update["retryable"] as? Bool {
+            next["uncertain"] = retryable
         }
         outcome = next
     }

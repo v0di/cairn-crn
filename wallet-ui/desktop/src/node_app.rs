@@ -52,7 +52,7 @@ struct NodeApp {
     screen: Screen,
     setup_open: bool,
     restart_target: Option<usize>,
-    appearance: egui::ThemePreference,
+    settings: cairn_wallet_desktop::operator_settings::Settings,
     network: Network,
     directory: String,
     bind: String,
@@ -85,7 +85,7 @@ impl Default for NodeApp {
             screen: Screen::Overview,
             setup_open: false,
             restart_target: None,
-            appearance: egui::ThemePreference::System,
+            settings: Default::default(),
             network: Network::Regtest,
             directory: String::new(),
             bind: "127.0.0.1:0".into(),
@@ -678,10 +678,21 @@ impl NodeApp {
 
     fn collect_worker(&mut self, ctx: &egui::Context) {
         self.finish_wallet_edit();
-        if (self.wallet_edit.is_some() || self.nodes.0.iter().any(|node| node.job.is_some()))
-            && ctx.input(|input| input.viewport().close_requested())
-        {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        let count = self
+            .nodes
+            .0
+            .iter()
+            .filter(|node| node.job.is_some())
+            .count();
+        let active = count > 0 || self.wallet_edit.is_some();
+        if self.settings.should_stop(
+            ctx,
+            active,
+            self.close_when_stopped,
+            &format!(
+                "Cairn will stop {count} node session(s) and wait for storage operations to finish."
+            ),
+        ) {
             self.close_when_stopped = true;
             for node in &self.nodes.0 {
                 node.stop();
@@ -711,7 +722,15 @@ impl NodeApp {
             }
         }
         if self.wallet_edit.is_some() || self.nodes.0.iter().any(|node| node.job.is_some()) {
-            ctx.request_repaint_after(Duration::from_millis(250));
+            let busy = self.close_when_stopped
+                || self.wallet_edit.is_some()
+                || self.inspection.waiting.is_some()
+                || self
+                    .nodes
+                    .0
+                    .iter()
+                    .any(|node| matches!(node.phase(), Phase::Starting | Phase::Stopping));
+            ctx.request_repaint_after(self.settings.refresh(busy));
         } else if self.close_when_stopped {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
@@ -744,19 +763,24 @@ fn main() -> eframe::Result<()> {
         options(),
         Box::new(|cc| {
             style::fonts(&cc.egui_ctx);
-            let app = profile_catalog().map_or_else(
+            let app = profile_root().map_or_else(
                 || NodeApp {
                     error: "The local application data folder is unavailable. Node profiles cannot be saved.".into(),
                     ..NodeApp::default()
                 },
-                NodeApp::open,
+                |root| {
+                    let mut app = NodeApp::open(ProfileCatalog::new(root.join("node-profiles-v1.json")));
+                    app.settings = cairn_wallet_desktop::operator_settings::Settings::load(&root);
+                    app.settings.apply(&cc.egui_ctx);
+                    app
+                },
             );
             Ok(Box::new(app))
         }),
     )
 }
 
-fn profile_catalog() -> Option<ProfileCatalog> {
+fn profile_root() -> Option<PathBuf> {
     #[cfg(windows)]
     let root = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
     #[cfg(not(windows))]
@@ -765,7 +789,7 @@ fn profile_catalog() -> Option<ProfileCatalog> {
         .filter(|path| path.is_absolute())
         .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share")));
     root.filter(|path| path.is_absolute())
-        .map(|path| ProfileCatalog::new(path.join("Cairn/node-profiles-v1.json")))
+        .map(|path| path.join("Cairn"))
 }
 
 #[cfg(test)]
