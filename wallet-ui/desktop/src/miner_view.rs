@@ -58,20 +58,23 @@ pub(super) fn show(app: &mut MinerApp, ui: &mut Ui) {
 }
 
 fn header(app: &mut MinerApp, ui: &mut Ui, theme: Theme, snapshot: &Snapshot) {
+    let (label, hue) = match (app.job.as_ref(), snapshot.displayed_stage()) {
+        (None, Stage::Hashing) => ("Mining", theme.green),
+        (None, _) => ("Stopped", theme.quiet),
+        (Some(job), _) if job.stop.load(std::sync::atomic::Ordering::Relaxed) => {
+            ("Stopping", theme.amber)
+        }
+        (Some(_), Stage::Hashing) => ("Mining", theme.green),
+        (Some(_), Stage::Waiting) => ("Waiting for a node", theme.amber),
+        _ => ("Checking chain", theme.amber),
+    };
+    let compact = ui.available_width() < 475. && app.job.is_some();
     ui.horizontal(|ui| {
         ui.heading(style::heading("CAIRN Miner", 24., theme.ink));
-        let (label, hue) = match (app.job.as_ref(), snapshot.displayed_stage()) {
-            (None, Stage::Hashing) => ("Mining", theme.green),
-            (None, _) => ("Stopped", theme.quiet),
-            (Some(job), _) if job.stop.load(std::sync::atomic::Ordering::Relaxed) => {
-                ("Stopping", theme.amber)
-            }
-            (Some(_), Stage::Hashing) => ("Mining", theme.green),
-            (Some(_), Stage::Waiting) => ("Waiting for a node", theme.amber),
-            _ => ("Checking chain", theme.amber),
-        };
-        ui.label(RichText::new(network_name(app.network)).color(theme.quiet));
-        style::signal(ui, theme, label, hue, 13.);
+        if !compact {
+            ui.label(RichText::new(network_name(app.network)).color(theme.quiet));
+            style::signal(ui, theme, label, hue, 13.);
+        }
         if let Some(job) = &app.job {
             let stopping = job.stop.load(std::sync::atomic::Ordering::Relaxed);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -85,6 +88,12 @@ fn header(app: &mut MinerApp, ui: &mut Ui, theme: Theme, snapshot: &Snapshot) {
             });
         }
     });
+    if compact {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(network_name(app.network)).color(theme.quiet));
+            style::signal(ui, theme, label, hue, 13.);
+        });
+    }
     if snapshot.displayed_stage() == Stage::Checking && app.job.is_some() {
         let detail = match snapshot.check {
             Some(ChainCheck::Headers {
@@ -176,11 +185,7 @@ fn overview(app: &mut MinerApp, ui: &mut Ui, theme: Theme, snapshot: &Snapshot) 
                     ("Blocks accepted", snapshot.accepted.to_string()),
                     ("Verified height", height),
                 ],
-                if wide {
-                    ui.available_width() / 2.
-                } else {
-                    138.
-                },
+                ui.available_width() / 2.,
             );
         };
         if wide {
@@ -485,12 +490,10 @@ fn hash_chart(ui: &mut Ui, theme: Theme, snapshot: &Snapshot) {
 }
 
 fn mining(app: &mut MinerApp, ui: &mut Ui, theme: Theme, snapshot: &Snapshot) {
-    ui.label(style::heading("Mining setup", 21., theme.ink));
     let active = app.job.is_some();
     ui.add_enabled_ui(!active, |ui| {
-        style::card(ui, theme, 16, |ui| {
-            icon_label(ui, theme, Icon::Wallet, "Block rewards");
-            let label = ui.label("Reward address");
+        style::card(ui, theme, 12, |ui| {
+            let label = ui.label(style::heading("Reward address", 16., theme.ink));
             ui.add(
                 egui::TextEdit::singleline(&mut app.reward)
                     .id(egui::Id::unique(REWARD_INPUT))
@@ -499,72 +502,95 @@ fn mining(app: &mut MinerApp, ui: &mut Ui, theme: Theme, snapshot: &Snapshot) {
                     .hint_text(format!("{} CRN address", network_name(app.network))),
             )
             .labelled_by(label.id);
-            ui.label(
-                RichText::new("The miner claims the block subsidy to this address.")
-                    .color(theme.quiet),
-            );
-        });
-        style::card(ui, theme, 16, |ui| {
-            icon_label(ui, theme, Icon::Cpu, "CPU workload");
-            let per_worker = pow::MEMORY_KIB / 1024;
-            style::control_row(ui, |ui| {
-                for (label, workers) in [
-                    ("Quiet", 1),
-                    ("Balanced", app.cpu_capacity.div_ceil(2)),
-                    ("Maximum", app.cpu_capacity),
-                ] {
-                    if style::action(ui, theme, label, None, false, vec2(0., 33.)).clicked() {
-                        app.workers = workers;
-                        app.memory_mib = u32::from(workers) * per_worker;
-                    }
-                }
-            });
-            ui.separator();
-            ui.horizontal_wrapped(|ui| {
-                let label = ui.label("CPU workers");
-                ui.add(egui::DragValue::new(&mut app.workers).range(1..=app.cpu_capacity))
-                    .labelled_by(label.id);
-                ui.label(
-                    RichText::new(format!("{} available", app.cpu_capacity)).color(theme.quiet),
-                );
-            });
-            ui.horizontal_wrapped(|ui| {
-                let label = ui.label("Memory limit");
-                ui.add(
-                    egui::DragValue::new(&mut app.memory_mib)
-                        .range(per_worker..=4096)
-                        .suffix(" MiB"),
-                )
-                .labelled_by(label.id);
-            });
-            let required = u32::from(app.workers) * per_worker;
-            if required > app.memory_mib {
-                style::signal(
-                    ui,
-                    theme,
-                    &format!("{required} MiB required by the selected workers"),
-                    theme.amber,
-                    13.,
-                );
-            } else {
-                ui.label(
-                    RichText::new(format!(
-                        "{required} MiB allocated to proof-of-work at this setting"
-                    ))
-                    .color(theme.quiet),
-                );
-            }
         });
     });
+    style::split(
+        ui,
+        app,
+        740.,
+        0.52,
+        |app, ui| {
+            ui.add_enabled_ui(!active, |ui| workload(app, ui, theme));
+        },
+        |app, ui| safeguards(app, ui, theme),
+    );
     if active {
         ui.label(
-            RichText::new("Stop the current session to change workload or payout.")
+            RichText::new("Stop mining to edit the payout, workload and safeguards.")
                 .color(theme.quiet),
         );
     } else {
         start_or_configure(app, ui, theme);
     }
-    inspection(ui, theme, snapshot);
+    let summary = snapshot.template.as_ref().map_or_else(
+        || "Inspect work".to_owned(),
+        |template| {
+            format!(
+                "Inspect work · Height {} · {} payments · {} worker reports",
+                template.header.height,
+                template.offered_transactions,
+                snapshot.workers.len()
+            )
+        },
+    );
+    egui::CollapsingHeader::new(summary)
+        .id_salt("work-inspection")
+        .show(ui, |ui| {
+            inspection(ui, theme, snapshot);
+        });
+}
+
+fn workload(app: &mut MinerApp, ui: &mut Ui, theme: Theme) {
+    style::card(ui, theme, 12, |ui| {
+        ui.horizontal(|ui| {
+            icon_label(ui, theme, Icon::Cpu, "CPU workload");
+            ui.label(
+                RichText::new(format!("{} available workers", app.cpu_capacity)).color(theme.quiet),
+            );
+        });
+        let per_worker = pow::MEMORY_KIB / 1024;
+        style::control_row(ui, |ui| {
+            let mut matched = false;
+            for (label, workers) in [
+                ("Quiet", 1),
+                ("Balanced", app.cpu_capacity.div_ceil(2)),
+                ("Maximum", app.cpu_capacity),
+            ] {
+                let memory = u32::from(workers) * per_worker;
+                let selected = !matched && app.workers == workers && app.memory_mib == memory;
+                matched |= selected;
+                if style::action(ui, theme, label, None, selected, vec2(0., 33.)).clicked() {
+                    app.workers = workers;
+                    app.memory_mib = memory;
+                }
+            }
+        });
+        ui.separator();
+        ui.horizontal_wrapped(|ui| {
+            let label = ui.label("Workers");
+            ui.add(egui::DragValue::new(&mut app.workers).range(1..=app.cpu_capacity))
+                .labelled_by(label.id);
+            let label = ui.label("Memory limit");
+            ui.add(
+                egui::DragValue::new(&mut app.memory_mib)
+                    .range(per_worker..=4096)
+                    .suffix(" MiB"),
+            )
+            .labelled_by(label.id);
+        });
+        let required = u32::from(app.workers) * per_worker;
+        let summary = format!("{} × {per_worker} MiB = {required} MiB", app.workers);
+        style::reading(ui, theme, "Required for proof of work", &summary);
+        if required > app.memory_mib {
+            style::signal(
+                ui,
+                theme,
+                "Increase the memory limit or reduce the workers.",
+                theme.amber,
+                13.,
+            );
+        }
+    });
 }
 
 fn inspection(ui: &mut Ui, theme: Theme, snapshot: &Snapshot) {
@@ -904,26 +930,38 @@ fn settings(app: &mut MinerApp, ui: &mut Ui, theme: Theme) {
             }
         }
     });
-    safeguards(app, ui, theme);
+    if style::action(
+        ui,
+        theme,
+        "Mining safeguards",
+        Some(Icon::Lock),
+        false,
+        vec2(0., 34.),
+    )
+    .clicked()
+    {
+        app.screen = Screen::Mining;
+    }
 }
 
 fn safeguards(app: &mut MinerApp, ui: &mut Ui, theme: Theme) {
-    style::card(ui, theme, 14, |ui| {
+    style::card(ui, theme, 12, |ui| {
         icon_label(ui, theme, Icon::Lock, "Automatic stop");
         ui.label(
-            RichText::new("Applies to each new session. Zero disables a limit.").color(theme.quiet),
+            RichText::new("Zero disables a limit. Save changes before starting.")
+                .color(theme.quiet),
         );
         ui.add_enabled_ui(app.job.is_none(), |ui| {
             let draft = &mut app.draft_limits;
             ui.horizontal_wrapped(|ui| {
-                let label = ui.label("Session duration");
+                let label = ui.label("Duration");
                 ui.add(
                     egui::DragValue::new(&mut draft.minutes)
                         .range(0..=10080)
                         .suffix(" min"),
                 )
                 .labelled_by(label.id);
-                let label = ui.label("Accepted blocks");
+                let label = ui.label("Blocks");
                 ui.add(egui::DragValue::new(&mut draft.blocks).range(0..=10000))
                     .labelled_by(label.id);
             });

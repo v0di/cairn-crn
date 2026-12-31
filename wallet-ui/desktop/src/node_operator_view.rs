@@ -131,46 +131,59 @@ fn blockchain(app: &mut NodeApp, ui: &mut Ui, theme: Theme) {
         .and_then(|node| node.snapshot.status.as_ref())
         .map(|status| status.status.height);
     let can_submit = app.phase() == Phase::Running && app.inspection.waiting.is_none();
-    style::card(ui, theme, 16, |ui| {
-        ui.label(style::heading("Block lookup", 19., theme.ink));
+    style::card(ui, theme, 12, |ui| {
         if app.phase() != Phase::Running {
             ui.label("Select a running local node to inspect its chain.");
         }
-        let label = ui.label("Height or block ID");
-        let field = ui
-            .add(
-                egui::TextEdit::singleline(&mut app.inspection.input)
-                    .char_limit(128)
-                    .desired_width(f32::INFINITY)
-                    .hint_text("Enter a height or 128-character block ID"),
-            )
-            .labelled_by(label.id);
-        ui.horizontal_wrapped(|ui| {
-            let enter = field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
-            let lookup = ui
-                .add_enabled_ui(can_submit, |ui| {
-                    style::action(ui, theme, "Inspect block", None, true, vec2(0., 34.))
-                })
-                .inner
-                .clicked();
-            if can_submit && (enter || lookup) {
-                match Inspection::query(&app.inspection.input) {
-                    Ok(query) => app.inspect(query),
-                    Err(error) => app.inspection.result = Some(Err(error.into())),
-                }
+        let wide = ui.available_width() >= 570.;
+        let mut submit = false;
+        let mut latest = false;
+        let mut content = |ui: &mut Ui| {
+            let label = ui.label(style::heading("Block lookup", 15., theme.ink));
+            let width = if wide {
+                (ui.available_width() - 260.).max(100.)
+            } else {
+                ui.available_width()
+            };
+            let input = ui
+                .add(
+                    egui::TextEdit::singleline(&mut app.inspection.input)
+                        .char_limit(128)
+                        .desired_width(width)
+                        .hint_text("Height or 128-character block ID"),
+                )
+                .labelled_by(label.id);
+            submit = input.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
+            ui.add_enabled_ui(can_submit, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    if style::action(ui, theme, "Inspect block", None, true, vec2(120., 34.))
+                        .clicked()
+                    {
+                        submit = true;
+                    }
+                    if height.is_some()
+                        && style::action(ui, theme, "Latest block", None, false, vec2(120., 34.))
+                            .clicked()
+                    {
+                        latest = true;
+                    }
+                });
+            });
+        };
+        if wide {
+            ui.horizontal(content);
+        } else {
+            content(ui);
+        }
+        if let Some(height) = height.filter(|_| latest) {
+            app.inspection.input = height.to_string();
+            app.inspect(BlockQuery::Height(height));
+        } else if can_submit && submit {
+            match Inspection::query(&app.inspection.input) {
+                Ok(query) => app.inspect(query),
+                Err(error) => app.inspection.result = Some(Err(error.into())),
             }
-            if let Some(height) = height
-                && ui
-                    .add_enabled_ui(can_submit, |ui| {
-                        style::action(ui, theme, "Latest block", None, false, vec2(0., 34.))
-                    })
-                    .inner
-                    .clicked()
-            {
-                app.inspection.input = height.to_string();
-                app.inspect(BlockQuery::Height(height));
-            }
-        });
+        }
         if app.inspection.waiting.is_some() {
             ui.label("Reading the selected node’s archive…");
         }
@@ -196,60 +209,98 @@ fn blockchain(app: &mut NodeApp, ui: &mut Ui, theme: Theme) {
 fn block_details(ui: &mut Ui, theme: Theme, inspection: &BlockInspection, page: &mut usize) {
     let block = &inspection.block;
     let header = &block.header;
-    style::card(ui, theme, 16, |ui| {
-        ui.label(style::heading(
-            format!("Block {}", header.height),
-            19.,
-            theme.ink,
-        ));
-        let (label, color) = if inspection.active {
-            ("Active when inspected", theme.green)
-        } else {
-            ("Outside the active chain when inspected", theme.amber)
-        };
-        style::signal(ui, theme, label, color, 13.);
-        row(
+    let transactions = block.transactions();
+    style::card(ui, theme, 12, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(style::heading(
+                format!("Block {}", header.height),
+                17.,
+                theme.ink,
+            ));
+            let (label, color) = if inspection.active {
+                ("Active at lookup", theme.green)
+            } else {
+                ("Outside the active chain at lookup", theme.amber)
+            };
+            style::signal(ui, theme, label, color, 13.);
+            ui.label(
+                RichText::new(format!("Tip at lookup · {}", inspection.tip_height))
+                    .color(theme.quiet),
+            );
+        });
+        ui.separator();
+        let timestamp = i64::try_from(header.time)
+            .ok()
+            .and_then(|value| time::OffsetDateTime::from_unix_timestamp(value).ok())
+            .map_or_else(
+                || header.time.to_string(),
+                |time| {
+                    format!(
+                        "{} · {:02}:{:02}:{:02}",
+                        time.date(),
+                        time.hour(),
+                        time.minute(),
+                        time.second()
+                    )
+                },
+            );
+        let work =
+            cairn::pow::work(&header.target).map_or_else(|_| "—".into(), |value| value.to_string());
+        style::metrics(
             ui,
             theme,
-            "Tip height at lookup",
-            &inspection.tip_height.to_string(),
+            &[
+                ("Block time · UTC", timestamp),
+                (
+                    "Encoded size",
+                    format!("{} bytes", inspection.encoded_bytes),
+                ),
+                ("Nonce", header.nonce.to_string()),
+                ("Block work", work),
+                ("Transactions", transactions.len().to_string()),
+            ],
+            165.,
         );
-        row(
-            ui,
-            theme,
-            "Block timestamp (UTC Unix seconds)",
-            &header.time.to_string(),
-        );
-        row(ui, theme, "Nonce", &header.nonce.to_string());
-        row(
-            ui,
-            theme,
-            "Encoded size",
-            &format!("{} bytes", inspection.encoded_bytes),
-        );
-        if let Ok(work) = cairn::pow::work(&header.target) {
-            row(ui, theme, "Block work", &work.to_string());
-        }
-        for (label, id) in [
-            ("Block ID", &inspection.id),
-            ("Parent ID", &header.parent),
-            ("Witness root", &header.witness_root),
-            ("Target", &header.target),
-        ] {
-            identifier(ui, theme, label, &hex::encode(id));
-        }
-        if let Some(next) = inspection.next {
-            identifier(ui, theme, "Next active block", &hex::encode(next));
-        }
+        ui.separator();
+        style::identity(ui, theme, "Block ID", &hex::encode(inspection.id));
+        egui::CollapsingHeader::new("Parent, witness root and target")
+            .id_salt(inspection.id)
+            .show(ui, |ui| {
+                for (label, id) in [
+                    ("Parent ID", &header.parent),
+                    ("Witness root", &header.witness_root),
+                    ("Target", &header.target),
+                ] {
+                    identifier(ui, theme, label, &hex::encode(id));
+                }
+                if let Some(next) = inspection.next {
+                    identifier(ui, theme, "Next active block", &hex::encode(next));
+                }
+                style::reading(ui, theme, "Unix timestamp", &header.time.to_string());
+            });
     });
     const PAGE_SIZE: usize = 16;
-    let transactions = block.transactions();
-    style::card(ui, theme, 16, |ui| {
-        ui.label(style::heading(
-            format!("Transactions ({})", transactions.len()),
-            17.,
-            theme.ink,
-        ));
+    style::card(ui, theme, 12, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(style::heading(
+                format!("Transactions ({})", transactions.len()),
+                16.,
+                theme.ink,
+            ));
+            let rewards = transactions
+                .iter()
+                .filter(|tx| tx.body().is_coinbase())
+                .count();
+            if !transactions.is_empty() {
+                ui.label(
+                    RichText::new(format!(
+                        "{rewards} rewards · {} transfers",
+                        transactions.len() - rewards
+                    ))
+                    .color(theme.quiet),
+                );
+            }
+        });
         if transactions.is_empty() {
             ui.label("This block has no transactions.");
             return;
@@ -284,9 +335,11 @@ fn block_details(ui: &mut Ui, theme: Theme, inspection: &BlockInspection, page: 
                 "Transfer"
             };
             egui::CollapsingHeader::new(format!(
-                "{} · {kind} · {} outputs",
+                "{} · {kind} · {} outputs · {}…{}",
                 index + 1,
-                body.outputs.len()
+                body.outputs.len(),
+                hex::encode(&transaction.id()[..4]),
+                hex::encode(&transaction.id()[60..])
             ))
             .id_salt((inspection.id, index))
             .show(ui, |ui| transaction_details(ui, theme, transaction));
@@ -514,61 +567,62 @@ fn card_metrics(ui: &mut Ui, theme: Theme, snapshot: &Snapshot) {
     );
     let traffic = snapshot.traffic.aggregate;
     let stale = snapshot.status_stale(std::time::Instant::now());
-    ui.horizontal_wrapped(|ui| {
+    ui.horizontal(|ui| {
         let counts = if stale {
             format!("Last known · {counts}")
         } else {
             counts
         };
-        ui.add(
+        let remaining = ui.available_width();
+        ui.add_sized(
+            vec2((remaining - 196.).max(100.), 16.),
             egui::Label::new(RichText::new(counts).size(12.).color(if stale {
                 theme.amber
             } else {
                 theme.ink
             }))
-            .extend(),
+            .truncate(),
         )
         .on_hover_text("Validated block height, distinct peers, and pending transactions");
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            for (label, glyph, rate, total) in [
-                (
-                    "Download",
-                    Icon::Download,
-                    traffic.per_second.map(|value| value.downloaded),
-                    traffic.total.downloaded,
-                ),
-                (
-                    "Upload",
-                    Icon::Upload,
-                    traffic.per_second.map(|value| value.uploaded),
-                    traffic.total.uploaded,
-                ),
-            ]
-            .into_iter()
-            .rev()
-            {
-                let value = rate.map_or_else(
-                    || "—".into(),
-                    |rate| format!("{}/s", cairn::traffic::format_bytes(rate)),
-                );
-                let description = format!(
-                    "{label} {value} · {} this session",
-                    cairn::traffic::format_bytes(total)
-                );
-                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+        for (label, glyph, rate, total) in [
+            (
+                "Download",
+                Icon::Download,
+                traffic.per_second.map(|value| value.downloaded),
+                traffic.total.downloaded,
+            ),
+            (
+                "Upload",
+                Icon::Upload,
+                traffic.per_second.map(|value| value.uploaded),
+                traffic.total.uploaded,
+            ),
+        ] {
+            let value = rate.map_or_else(
+                || "—".into(),
+                |rate| format!("{}/s", cairn::traffic::format_bytes(rate)),
+            );
+            let description = format!(
+                "{label} {value} · {} this session",
+                cairn::traffic::format_bytes(total)
+            );
+            ui.allocate_ui_with_layout(
+                vec2(91., 16.),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
                     ui.spacing_mut().item_spacing.x = 3.;
                     let (slot, _) = ui.allocate_exact_size(vec2(13., 13.), egui::Sense::hover());
                     style::icon(ui.painter(), slot.center(), 12., glyph, theme.teal);
                     let response =
-                        ui.add(egui::Label::new(style::figure(value, 12., theme.ink)).extend());
+                        ui.add(egui::Label::new(style::figure(value, 12., theme.ink)).truncate());
                     response.widget_info(|| {
                         egui::WidgetInfo::labeled(egui::Role::Label, true, &description)
                     });
-                })
-                .response
-                .on_hover_text(description);
-            }
-        });
+                },
+            )
+            .response
+            .on_hover_text(description);
+        }
     });
 }
 
@@ -646,6 +700,7 @@ fn node_cards(app: &mut NodeApp, ui: &mut Ui, theme: Theme) {
                         vec2(name_width, 32.),
                         egui::Layout::left_to_right(egui::Align::Center),
                         |ui| {
+                            ui.set_width(name_width);
                             ui.add(
                                 egui::Label::new(style::heading(name.into_owned(), 15., theme.ink))
                                     .truncate(),
@@ -767,6 +822,22 @@ fn setup(app: &mut NodeApp, ui: &mut Ui, theme: Theme) {
             |app, ui| profile_card(app, ui, theme),
             |app, ui| listener_card(app, ui, theme),
         );
+        let running = app
+            .selected_node()
+            .filter(|node| node.phase() == Phase::Running)
+            .map(|node| {
+                RichText::new(format!(
+                    "{} continues running",
+                    node.config
+                        .directory
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                ))
+                .color(theme.quiet)
+                .size(12.)
+            });
+        let wide = ui.available_width() >= 600.;
         style::control_row(ui, |ui| {
             for (label, icon, create) in [
                 ("Create or start node", Icon::Plus, true),
@@ -783,21 +854,13 @@ fn setup(app: &mut NodeApp, ui: &mut Ui, theme: Theme) {
                     ui.ctx().request_repaint();
                 }
             }
-            if let Some(node) = app.selected_node().filter(|n| n.phase() == Phase::Running) {
-                ui.label(
-                    RichText::new(format!(
-                        "{} continues running",
-                        node.config
-                            .directory
-                            .file_name()
-                            .unwrap_or_default()
-                            .to_string_lossy()
-                    ))
-                    .color(theme.quiet)
-                    .size(12.),
-                );
+            if wide && let Some(message) = &running {
+                ui.add(egui::Label::new(message.clone()).truncate());
             }
         });
+        if !wide && let Some(message) = running {
+            ui.label(message);
+        }
     });
 }
 
@@ -906,9 +969,20 @@ fn listener_card(app: &mut NodeApp, ui: &mut Ui, theme: Theme) {
         .labelled_by(label.id);
         style::control_row(ui, |ui| {
             ui.label(RichText::new("Public services").color(theme.quiet));
-            style::toggle(ui, theme, &mut app.open_peers, "Peers");
-            style::toggle(ui, theme, &mut app.services.wallet_sync, "Wallet sync");
-            style::toggle(ui, theme, &mut app.services.mining, "Mining");
+            for (label, value, width) in [
+                ("Peers", &mut app.open_peers, 72.),
+                ("Wallet sync", &mut app.services.wallet_sync, 109.),
+                ("Mining", &mut app.services.mining, 81.),
+            ] {
+                ui.allocate_ui_with_layout(
+                    vec2(width, 34.),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| {
+                        ui.set_width(width);
+                        style::toggle(ui, theme, value, label);
+                    },
+                );
+            }
         });
     });
 }

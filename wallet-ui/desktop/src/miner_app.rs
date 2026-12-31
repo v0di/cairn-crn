@@ -1169,6 +1169,32 @@ mod tests {
     }
 
     #[test]
+    fn mining_shows_the_safeguard_editor_and_exact_memory_requirement() {
+        let ctx = egui::Context::default();
+        style::fonts(&ctx);
+        let mut app = MinerApp::default();
+        app.screen = Screen::Mining;
+        app.workers = 4;
+        app.cpu_capacity = 8;
+        app.memory_mib = 256;
+        app.draft_limits.minutes = 5;
+        let output = cairn_wallet_desktop::headless_frame(&ctx, egui::RawInput::default(), |ui| {
+            view::show(&mut app, ui)
+        });
+        let labels: Vec<_> = output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) => Some(text.galley.text()),
+                _ => None,
+            })
+            .collect();
+        assert!(labels.contains(&"4 × 64 MiB = 256 MiB"));
+        assert!(labels.contains(&"Save safeguards"));
+        assert!(app.start().is_err());
+    }
+
+    #[test]
     fn all_destinations_render_at_narrow_and_wide_sizes() {
         let ctx = egui::Context::default();
         style::fonts(&ctx);

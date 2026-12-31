@@ -141,6 +141,7 @@ struct Wallet {
     balance_height: Option<u64>,
     activity: Value,
     activity_filter: Option<ActivityFilter>,
+    activity_selection: Option<usize>,
     history_paged: bool,
     history_retry: bool,
     node: Value,
@@ -238,6 +239,7 @@ impl Wallet {
             balance_height: None,
             activity: Value::Null,
             activity_filter: None,
+            activity_selection: None,
             history_paged: false,
             history_retry: false,
             node: Value::Null,
@@ -1296,6 +1298,13 @@ impl Wallet {
     }
 
     fn reset_activity(&mut self, history: Value) {
+        self.activity_selection = self.activity_selection.and_then(|index| {
+            let id = self.activity["entries"][index]["txid"].as_str()?;
+            history["entries"]
+                .as_array()?
+                .iter()
+                .position(|row| row["txid"] == id)
+        });
         self.activity = history;
         self.activity_filter = None;
         self.history_paged = false;
@@ -1326,7 +1335,13 @@ impl Wallet {
             .take_while(|row| row["confirmations"].as_u64() == Some(0))
             .count();
         if !pending.clone().eq(&entries[..count]) {
+            let selected = self
+                .activity_selection
+                .and_then(|index| entries.get(index))
+                .map(|row| row["txid"].clone());
             entries.splice(..count, pending.cloned());
+            self.activity_selection =
+                selected.and_then(|id| entries.iter().position(|row| row["txid"] == id));
             self.activity_filter = None;
         }
         self.activity["pendingSupported"] = latest["pendingSupported"].clone();
@@ -1406,7 +1421,7 @@ impl Wallet {
             return;
         }
         let normalized = query.to_ascii_lowercase();
-        let matches = self.activity["entries"]
+        let matches: Vec<usize> = self.activity["entries"]
             .as_array()
             .into_iter()
             .flatten()
@@ -1418,6 +1433,12 @@ impl Wallet {
                 .then_some(index)
             })
             .collect();
+        if self
+            .activity_selection
+            .is_some_and(|index| !matches.contains(&index))
+        {
+            self.activity_selection = None;
+        }
         self.activity_filter = Some(ActivityFilter {
             source_len,
             direction,
@@ -1426,18 +1447,94 @@ impl Wallet {
         });
     }
 
-    fn history(&mut self, ui: &mut Ui, theme: Theme, recent: bool) {
-        ui.horizontal(|ui| {
-            ui.label(heading(
-                if recent {
-                    "Recent activity"
+    fn open_transaction(&mut self, row: Value) {
+        self.forms.detail = row;
+        self.forms.detail_open = true;
+        let row = &self.forms.detail;
+        if row["coinbase"] != true && row["txid"].is_string() {
+            self.call(
+                "transaction-sender",
+                json!({"op":"transaction-sender","txid":row["txid"],"height":row["height"]}),
+            );
+        }
+    }
+
+    fn activity_summary(&mut self, ui: &mut Ui, theme: Theme) {
+        let Some(index) = self.activity_selection else {
+            return;
+        };
+        let row = &self.activity["entries"][index];
+        let kind = if row["coinbase"] == true {
+            "Mining reward"
+        } else if row["sent"] == true || str_field(row, "net").starts_with('-') {
+            "Sent CRN"
+        } else {
+            "Received CRN"
+        };
+        let amount = self.money(row, "net");
+        let count = row["confirmations"].as_u64().unwrap_or_default();
+        let height = row["height"].as_u64().filter(|v| *v > 0).map_or_else(
+            || {
+                if count == 0 {
+                    "Unconfirmed".into()
                 } else {
-                    "Activity"
-                },
-                if recent { 17. } else { 21. },
-                theme.ink,
-            ));
-            if recent {
+                    "Height unavailable".into()
+                }
+            },
+            |h| format!("Block {h}"),
+        );
+        let status = activity_status(row);
+        let status = if status == "Confirmed" {
+            format!("{count} confirmation{}", if count == 1 { "" } else { "s" })
+        } else {
+            status.to_owned()
+        };
+        let mut open = false;
+        let mut copied = false;
+        card(ui, theme, 12, |ui| {
+            let narrow = ui.available_width() < 540.;
+            ui.spacing_mut().interact_size.y = 22.;
+            ui.horizontal(|ui| {
+                if !narrow {
+                    ui.label(heading(kind, 15., theme.ink));
+                }
+                ui.label(RichText::new(&status).color(theme.quiet));
+                ui.label(RichText::new(&height).color(theme.quiet));
+                if !narrow {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.add(
+                            egui::Label::new(heading(format!("{amount} CRN"), 15., theme.ink))
+                                .truncate(),
+                        );
+                    });
+                }
+            });
+            ui.separator();
+            let mut controls = |ui: &mut Ui| {
+                copied = style::identity(ui, theme, "Transaction ID", str_field(row, "txid"));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    open =
+                        action(ui, theme, "Full details", None, false, vec2(110., 32.)).clicked();
+                });
+            };
+            if narrow {
+                controls(ui);
+            } else {
+                ui.horizontal(controls);
+            }
+        });
+        if open {
+            self.open_transaction(row.clone());
+        }
+        if copied {
+            self.feedback("Transaction ID copied");
+        }
+    }
+
+    fn history(&mut self, ui: &mut Ui, theme: Theme, recent: bool) {
+        if recent {
+            ui.horizontal(|ui| {
+                ui.label(heading("Recent activity", 17., theme.ink));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if action(ui, theme, "View all activity", None, false, vec2(104., 32.))
                         .clicked()
@@ -1445,10 +1542,10 @@ impl Wallet {
                         self.nav_to(Page::Activity);
                     }
                 });
-            }
-        });
+            });
+        }
         if !recent {
-            style::panel(ui, theme, theme.paper, 14, |ui| {
+            style::panel(ui, theme, theme.paper, 8, |ui| {
                 style::control_row(ui, |ui| {
                     for (index, label) in ["All", "Sent", "Received"].into_iter().enumerate() {
                         if action(
@@ -1468,7 +1565,7 @@ impl Wallet {
                         egui::TextEdit::singleline(&mut self.forms.search)
                             .hint_text("Search transaction ID")
                             .align(egui::Align2::CENTER_CENTER)
-                            .desired_width(ui.available_width().min(236.)),
+                            .desired_width((ui.available_width() - 18.).max(170.)),
                     );
                 });
             });
@@ -1499,6 +1596,16 @@ impl Wallet {
         };
         let mut receiving = false;
         let mut detail = None;
+        let selected_row = if recent {
+            None
+        } else {
+            self.activity_selection.and_then(|source| {
+                filtered.map_or(Some(source), |filter| {
+                    filter.matches.binary_search(&source).ok()
+                })
+            })
+        };
+        let mut summary = None;
         card(ui, theme, if recent { 9 } else { 16 }, |ui| {
             if visible_len == 0 {
                 ui.label(
@@ -1540,18 +1647,42 @@ impl Wallet {
             } else {
                 56.
             };
-            let (_, list_rect) = ui.allocate_space(vec2(width, row_height * visible_len as f32));
+            let extra = if selected_row.is_some() {
+                if width >= 565. { 108. } else { 135. }
+            } else {
+                0.
+            };
+            let (_, list_rect) =
+                ui.allocate_space(vec2(width, row_height * visible_len as f32 + extra));
+            if let Some(index) = selected_row {
+                summary = Some(Rect::from_min_size(
+                    pos2(
+                        list_rect.left(),
+                        list_rect.top() + (index + 1) as f32 * row_height,
+                    ),
+                    vec2(width, extra),
+                ));
+            }
             let clip = ui.clip_rect();
-            let first =
-                (((clip.top() - list_rect.top()) / row_height).floor() as usize).min(visible_len);
-            let end =
-                (((clip.bottom() - list_rect.top()) / row_height).ceil() as usize).min(visible_len);
+            let visible_index = |y: f32| {
+                let gap = summary.map_or(0., |rect| (y - rect.top()).clamp(0., extra));
+                (y - list_rect.top() - gap) / row_height
+            };
+            let first = (visible_index(clip.top()).floor() as usize).min(visible_len);
+            let end = (visible_index(clip.bottom()).ceil() as usize).min(visible_len);
             for index in first..end {
-                let row = &rows[filtered.map_or(index, |filter| filter.matches[index])];
+                let source_index = filtered.map_or(index, |filter| filter.matches[index]);
+                let row = &rows[source_index];
                 let bounds = Rect::from_min_size(
                     pos2(
                         list_rect.left(),
-                        list_rect.top() + index as f32 * row_height,
+                        list_rect.top()
+                            + index as f32 * row_height
+                            + if selected_row.is_some_and(|i| index > i) {
+                                extra
+                            } else {
+                                0.
+                            },
                     ),
                     vec2(width, row_height),
                 );
@@ -1582,11 +1713,16 @@ impl Wallet {
                             format!("Details for {kind}"),
                         )
                     });
-                    if hit.hovered() || hit.has_focus() {
+                    let selected = !recent && self.activity_selection == Some(source_index);
+                    if hit.hovered() || hit.has_focus() || selected {
                         ui.painter().rect_filled(
                             bounds,
                             style::CONTROL_RADIUS,
-                            theme.hover_fill(theme.paper),
+                            if selected {
+                                theme.selected
+                            } else {
+                                theme.hover_fill(theme.paper)
+                            },
                         );
                     }
                 }
@@ -1658,23 +1794,30 @@ impl Wallet {
                     });
                 }
                 if !id.is_empty() && hit.clicked() {
-                    detail = Some(row.clone());
+                    detail = Some(source_index);
                 }
             }
         });
         if receiving {
             self.page = Page::Receive;
         }
-        if let Some(row) = detail {
-            self.forms.detail = row;
-            self.forms.detail_open = true;
-            let row = &self.forms.detail;
-            if row["coinbase"] != true && row["txid"].is_string() {
-                self.call(
-                    "transaction-sender",
-                    json!({"op":"transaction-sender","txid":row["txid"],"height":row["height"]}),
-                );
+        if let Some(index) = detail {
+            if recent {
+                self.open_transaction(self.activity["entries"][index].clone());
+            } else {
+                self.activity_selection = (self.activity_selection != Some(index)).then_some(index);
+                ui.ctx().request_repaint();
             }
+        } else if let Some(rect) = summary
+            && ui.is_rect_visible(rect)
+        {
+            let mut panel = ui.new_child(
+                UiBuilder::new()
+                    .id_salt("activity-summary")
+                    .max_rect(rect.shrink2(vec2(0., 4.)))
+                    .layout(Layout::top_down(Align::Min)),
+            );
+            self.activity_summary(&mut panel, theme);
         }
         if !recent && self.activity["cursor"].is_string() && !self.showing_snapshot {
             if self.busy == Some("history") {
@@ -1979,7 +2122,7 @@ impl eframe::App for Wallet {
         theme.apply(ui);
         ui.painter().rect_filled(ui.max_rect(), 0, theme.canvas);
         let compact = ui.available_width() < 960.;
-        let compact_header = ui.available_width() < 1020.;
+        let compact_header = ui.available_width() < 900.;
         if self.auth == Some(AuthDialog::Unlock) {
             ui.disable();
         }
@@ -2346,7 +2489,7 @@ impl Wallet {
         app.activity = json!({"entries":[
             {"time":1795342080u64,"net":"185000000000","status":"pending","confirmations":0,
              "txid":"8b2eac33769a9ee50b1b6592beae47511e6c4d2686beabd4214e878728d7ab92"},
-            {"time":1795332900u64,"net":"-64725100365","confirmations":26,"fee":"1000",
+            {"time":1795332900u64,"net":"-64725100365","height":1248435,"confirmations":26,"fee":"1000",
              "txid":"74d0dc33769a9ee50b1b6592beae47511e6c4d2686beabd4214e878728d7ab91"},
             {"time":1795220100u64,"net":"1500000000000","confirmations":58,"coinbase":true,
              "txid":"71cddc33769a9ee50b1b6592beae47511e6c4d2686beabd4214e878728d7ab93"}
@@ -2396,6 +2539,7 @@ impl Wallet {
                 app.profile = json!({"hasWallet":false});
                 app.forms.add_wallet = true;
             }
+            "activity" => app.activity_selection = Some(1),
             "transaction" => {
                 app.forms.detail = app.activity["entries"][1].clone();
                 app.forms.detail["height"] = json!(1248435);
@@ -2758,6 +2902,38 @@ mod interface_tests {
     }
 
     use super::*;
+
+    #[test]
+    fn inline_activity_follows_the_transaction_across_updates_and_clears_on_lock() {
+        let ctx = egui::Context::default();
+        style::fonts(&ctx);
+        let mut app = Wallet::new(&ctx, PathBuf::new());
+        let selected = json!({"txid":"selected","net":"-125000000","height":0,"confirmations":0});
+        app.reset_activity(json!({"tip":"a","entries":[selected]}));
+        app.activity_selection = Some(0);
+        app.refresh_activity(json!({"tip":"b","entries":[{"txid":"other","net":"500"},
+            {"txid":"selected","net":"-125000000","height":12,"confirmations":1}]}));
+        assert_eq!(app.activity_selection, Some(1));
+        for width in [350., 800.] {
+            let output = crate::headless_frame(
+                &ctx,
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(width, 640.))),
+                    ..Default::default()
+                },
+                |ui| app.history(ui, Theme::new(false), false),
+            );
+            assert!(output.shapes.iter().any(|shape| matches!(&shape.shape,
+                egui::Shape::Text(text) if text.galley.text() == "Full details")));
+            assert!(!app.forms.detail_open);
+        }
+        app.refresh_activity(json!({"tip":"c","entries":[]}));
+        assert_eq!(app.activity_selection, None);
+        app.reset_activity(json!({"entries":[selected]}));
+        app.activity_selection = Some(0);
+        app.clear_private();
+        assert_eq!(app.activity_selection, None);
+    }
 
     #[test]
     fn activity_appends_cursor_pages_and_refreshes_pending_without_duplicates() {

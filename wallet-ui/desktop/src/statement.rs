@@ -108,10 +108,10 @@ impl Wallet {
             };
             let payments = |wallet: &mut Self, ui: &mut Ui| {
                 ui.with_layout(Layout::top_down(Align::Max), |ui| {
-                    ui.horizontal(|ui| {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         for (label, glyph, page) in [
-                            ("Send CRN", Icon::Send, Page::Details),
                             ("Receive CRN", Icon::Receive, Page::Receive),
+                            ("Send CRN", Icon::Send, Page::Details),
                         ] {
                             if action(
                                 ui,

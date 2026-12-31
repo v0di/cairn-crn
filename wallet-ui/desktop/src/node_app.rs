@@ -1019,6 +1019,27 @@ mod tests {
     }
 
     #[test]
+    fn block_inspection_keeps_identifiers_collapsed_until_requested() {
+        let ctx = egui::Context::default();
+        style::fonts(&ctx);
+        let mut app = fixture::example(Screen::Blockchain, egui::ThemePreference::Dark);
+        let output = cairn_wallet_desktop::headless_frame(&ctx, egui::RawInput::default(), |ui| {
+            view::show(&mut app, ui)
+        });
+        let labels: Vec<_> = output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) => Some(text.galley.text()),
+                _ => None,
+            })
+            .collect();
+        assert!(labels.contains(&"Active at lookup"));
+        assert!(labels.contains(&"Parent, witness root and target"));
+        assert!(!labels.contains(&"Witness root"));
+    }
+
+    #[test]
     fn overview_marks_stale_counts_and_separates_distinct_peers_from_sessions() {
         let ctx = egui::Context::default();
         style::fonts(&ctx);
@@ -1126,6 +1147,18 @@ mod tests {
                     .collect();
                 let rate = format!("{}/s", cairn::traffic::format_bytes(184_200));
                 assert!(labels.contains(&rate.as_str()));
+                let positions: Vec<_> = output
+                    .shapes
+                    .iter()
+                    .filter_map(|shape| match &shape.shape {
+                        egui::Shape::Text(text) if text.galley.text().ends_with("B/s") => {
+                            Some(text.galley.rect.translate(text.pos.to_vec2()))
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(positions.len(), 2);
+                assert!(positions[0].right() < positions[1].left());
                 assert!(labels.contains(&"Advertised"));
                 assert!(
                     labels

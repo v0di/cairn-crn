@@ -355,11 +355,14 @@ pub fn metrics(ui: &mut Ui, theme: Theme, readings: &[(&str, String)], minimum: 
 }
 
 pub fn reading(ui: &mut Ui, theme: Theme, label: &str, value: &str) {
-    ui.horizontal(|ui| {
-        ui.label(RichText::new(label).size(13.).color(theme.quiet));
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.add(egui::Label::new(heading(value, 13., theme.ink)).truncate())
-                .on_hover_text(value);
+    ui.scope(|ui| {
+        ui.spacing_mut().interact_size.y = 18.;
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(label).size(13.).color(theme.quiet));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.add(egui::Label::new(heading(value, 13., theme.ink)).truncate())
+                    .on_hover_text(value);
+            });
         });
     });
 }
@@ -370,25 +373,40 @@ pub fn identity(ui: &mut Ui, theme: Theme, label: &str, value: &str) -> bool {
     } else {
         value.to_owned()
     };
-    ui.horizontal(|ui| {
-        ui.label(RichText::new(label).size(13.).color(theme.quiet));
-        let (slot, button) = ui.allocate_exact_size(vec2(25., 25.), egui::Sense::click());
-        let description = format!("Copy {label}");
-        button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &description));
-        let color = if button.hovered() || button.has_focus() {
-            theme.teal
-        } else {
-            theme.quiet
-        };
-        icon(ui.painter(), slot.center(), 15., Icon::Copy, color);
-        ui.add(egui::Label::new(RichText::new(display).monospace().size(12.)).truncate())
+    ui.scope(|ui| {
+        ui.spacing_mut().interact_size.y = 24.;
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(label).size(13.).color(theme.quiet));
+            let font = FontId::monospace(12.);
+            let width = ui
+                .painter()
+                .layout_no_wrap(display.clone(), font, theme.ink)
+                .size()
+                .x;
+            let available = (ui.available_width() - 28. - ui.spacing().item_spacing.x).max(16.);
+            ui.add_sized(
+                vec2(width.min(available), 24.),
+                egui::Label::new(RichText::new(display).monospace().size(12.)).truncate(),
+            )
             .on_hover_text(value);
-        if button.on_hover_text(description).clicked() {
-            ui.ctx().copy_text(value.to_owned());
-            true
-        } else {
-            false
-        }
+            let (slot, button) = ui.allocate_exact_size(vec2(25., 25.), egui::Sense::click());
+            let description = format!("Copy {label}");
+            button
+                .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &description));
+            let color = if button.hovered() || button.has_focus() {
+                theme.teal
+            } else {
+                theme.quiet
+            };
+            icon(ui.painter(), slot.center(), 15., Icon::Copy, color);
+            if button.on_hover_text(description).clicked() {
+                ui.ctx().copy_text(value.to_owned());
+                true
+            } else {
+                false
+            }
+        })
+        .inner
     })
     .inner
 }

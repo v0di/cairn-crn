@@ -103,7 +103,9 @@ fn example(screen: Screen, appearance: egui::ThemePreference) -> MinerApp {
     app.last_session.height = Some(184);
     app.last_session.accepted = 2;
     if matches!(screen, Screen::Mining | Screen::Overview) {
-        app.last_session.stage = super::Stage::Hashing;
+        if screen == Screen::Overview {
+            app.last_session.stage = super::Stage::Hashing;
+        }
         app.last_session.peers = 2;
         let mut header = cairn::ledger::Block::genesis(app.network).header;
         header.height = 184;

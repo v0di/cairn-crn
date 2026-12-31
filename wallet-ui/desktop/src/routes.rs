@@ -193,6 +193,7 @@ impl Wallet {
 
     pub(super) fn nav_to(&mut self, page: Page) {
         if self.page != page {
+            self.activity_selection = None;
             self.error.clear();
             self.password.zeroize();
             self.reveal = false;

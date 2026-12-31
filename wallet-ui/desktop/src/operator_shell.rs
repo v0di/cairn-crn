@@ -103,6 +103,7 @@ pub fn readings(ui: &mut Ui, theme: crate::style::Theme, reading: Reading) {
         ),
     ] {
         crate::style::control_row(ui, |ui| {
+            ui.spacing_mut().interact_size.y = 18.;
             let (slot, _) = ui.allocate_exact_size(egui::vec2(16., 16.), egui::Sense::hover());
             icon(ui.painter(), slot.center(), 15., glyph, theme.teal);
             let rate = rate.map_or_else(
