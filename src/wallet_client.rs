@@ -1508,16 +1508,25 @@ impl Workspace {
             let Ok(price) = price_for(request, name) else {
                 continue;
             };
-            let (amount, fee) = match valid {
-                None => (None, payment::quoted_fee(price, 1, 2).ok()),
+            let (amount, fee, inputs) = match valid {
+                None => (None, payment::quoted_fee(price, 1, 2).ok(), None),
                 Some(amount) => match payment::quote(&coins, amount, price) {
-                    Ok((_, value, fee, _)) => (Some(value), Some(fee)),
-                    Err(_) => (None, None),
+                    Ok((count, value, fee, _)) => (Some(value), Some(fee), Some(count)),
+                    Err(_) => (None, None, None),
                 },
             };
+            let total = amount
+                .zip(fee)
+                .and_then(|(value, fee)| value.checked_add(fee));
             options.insert(
                 name,
-                json!({"amount":amount.map(|value|value.to_string()),"fee":fee.map(|fee|fee.to_string()),"example":valid.is_none()}),
+                json!({
+                    "amount": amount.map(|value| value.to_string()),
+                    "fee": fee.map(|value| value.to_string()),
+                    "total": total.map(|value| value.to_string()),
+                    "inputs": inputs,
+                    "example": valid.is_none()
+                }),
             );
         }
         Ok(json!({"options":options}))
@@ -1875,11 +1884,42 @@ fn price_for(request: &Value, name: &str) -> RunResult<Price> {
         "economy" => 1,
         "standard" => 2,
         "priority" => 4,
+        "custom" if request.get("feeRateCrn").is_some() => {
+            if request.get("feeRate").is_some() {
+                return Err("fee-rate-format".into());
+            }
+            let rate = amount(text(request, "feeRateCrn")?).map_err(|_| "fee-rate-format")?;
+            if rate > 100_000_000 {
+                return Err("fee-rate-range".into());
+            }
+            rate
+        }
         "custom" => text(request, "feeRate")?
             .parse()
             .map_err(|_| "fee-rate-format")?,
         _ => return Err("fee-priority".into()),
     }))
+}
+
+#[test]
+fn custom_crn_rates_use_exact_grains_and_reject_ambiguous_units() {
+    for (rate, expected) in [
+        ("0.00000001", 1),
+        ("0.125", 12_500_000),
+        ("1.00", 100_000_000),
+    ] {
+        assert!(
+            matches!(price_for(&json!({"feeRateCrn": rate}), "custom"), Ok(Price::Rate(v)) if v == expected)
+        );
+    }
+    for rate in ["0", "0.000000001", "1.00000001", "-1", "1e-8", ""] {
+        assert!(price_for(&json!({"feeRateCrn": rate}), "custom").is_err());
+    }
+    assert!(price_for(&json!({"feeRateCrn":"0.1","feeRate":"1"}), "custom").is_err());
+    assert!(matches!(
+        price_for(&json!({"feeRate":"10"}), "custom"),
+        Ok(Price::Rate(10))
+    ));
 }
 
 fn requested_amount(text: &str) -> RunResult<Option<u64>> {

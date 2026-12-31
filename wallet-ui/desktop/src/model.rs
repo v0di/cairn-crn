@@ -634,28 +634,7 @@ pub fn str_field<'a>(data: &'a Value, key: &str) -> &'a str {
     data[key].as_str().unwrap_or_default()
 }
 
-pub fn format_amount(value: Option<&str>) -> String {
-    let Some(raw) = value.and_then(|text| text.parse::<i128>().ok()) else {
-        return "—".into();
-    };
-    let units = raw.unsigned_abs();
-    let total = (units / 100_000_000).to_string();
-    let mut grouped = String::new();
-    for (i, ch) in total.chars().enumerate() {
-        if i != 0 && (total.len() - i).is_multiple_of(3) {
-            grouped.push(',');
-        }
-        grouped.push(ch);
-    }
-    let fraction = units % 100_000_000;
-    let prefix = if raw < 0 { "−" } else { "" };
-    if fraction == 0 {
-        return format!("{prefix}{grouped}.00");
-    }
-    let padded = format!("{fraction:08}");
-    let end = padded.trim_end_matches('0').len().max(2);
-    format!("{prefix}{grouped}.{}", &padded[..end])
-}
+pub use cairn_wallet_desktop::format_amount;
 
 pub fn date(value: Option<u64>, with_time: bool) -> Option<String> {
     let utc = time::OffsetDateTime::from_unix_timestamp(value?.try_into().ok()?).ok()?;

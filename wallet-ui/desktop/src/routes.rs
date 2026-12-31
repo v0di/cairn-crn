@@ -703,13 +703,14 @@ impl Wallet {
                         card(ui, row_theme, 6, |ui| {
                             ui.horizontal(|ui| {
                                 let action_width =
-                                    5. * (TOOLBAR_ICON_SIZE.x + ui.spacing().item_spacing.x);
+                                    3. * (TOOLBAR_ICON_SIZE.x + ui.spacing().item_spacing.x);
                                 let width = (ui.available_width() - action_width).max(0.);
                                 ui.allocate_ui_with_layout(
                                     vec2(width, TOOLBAR_ICON_SIZE.y),
                                     Layout::top_down(Align::Min),
                                     |ui| {
                                         ui.set_width(width);
+                                        ui.set_min_width(width);
                                         ui.add(
                                             egui::Label::new(heading(name, 14., t.ink)).truncate(),
                                         )
@@ -722,7 +723,7 @@ impl Wallet {
                                         );
                                         ui.add(
                                             egui::Label::new(
-                                                RichText::new(address)
+                                                RichText::new(style::short_identity(address))
                                                     .monospace()
                                                     .size(11.)
                                                     .color(t.quiet),
@@ -770,32 +771,28 @@ impl Wallet {
                                     ui.ctx().copy_text(address.into());
                                     self.feedback("Address copied");
                                 }
-                                if self
-                                    .toolbar_icon(ui, t, Icon::Pencil, "Rename wallet")
-                                    .clicked()
-                                {
-                                    self.auth = None;
-                                    self.error.clear();
-                                    self.forms.rename_wallet = Some((id.into(), name.into()));
-                                }
-                                if self
-                                    .toolbar_icon(ui, t, Icon::Backup, "Back up wallet")
-                                    .clicked()
-                                {
-                                    self.begin_wallet_dialog(row, false);
-                                }
-                                if self
-                                    .toolbar_icon_with_ink(
-                                        ui,
-                                        t,
-                                        Icon::Trash,
-                                        "Permanently delete wallet file",
-                                        t.red,
-                                    )
-                                    .clicked()
-                                {
-                                    self.begin_wallet_dialog(row, true);
-                                }
+                                let menu = self.toolbar_icon(ui, t, Icon::More, "Manage wallet");
+                                egui::Popup::menu(&menu).show(|ui| {
+                                    if ui.button("Rename wallet").clicked() {
+                                        self.auth = None;
+                                        self.error.clear();
+                                        self.forms.rename_wallet = Some((id.into(), name.into()));
+                                        ui.close();
+                                    }
+                                    if ui.button("Back up wallet").clicked() {
+                                        self.begin_wallet_dialog(row, false);
+                                        ui.close();
+                                    }
+                                    if ui
+                                        .button(
+                                            RichText::new("Permanently delete wallet").color(t.red),
+                                        )
+                                        .clicked()
+                                    {
+                                        self.begin_wallet_dialog(row, true);
+                                        ui.close();
+                                    }
+                                });
                             });
                         });
                     });
@@ -1332,6 +1329,17 @@ impl Wallet {
         }
     }
 
+    #[cfg(feature = "visual-fixtures")]
+    pub(super) fn payment_fixture(&mut self, ctx: &egui::Context) {
+        self.request_fee_preview(ctx);
+        self.forms.fee_refresh = None;
+        self.forms.fee_preview = json!({"options":{
+            "economy":{"fee":"8"},
+            "standard":{"amount":"1248099499985","fee":"15","total":"1248099500000","inputs":1},
+            "priority":{"fee":"29"}
+        }});
+    }
+
     fn request_fee_preview(&mut self, ctx: &egui::Context) {
         if !self.profile["endpoint"].is_string() {
             self.forms.fee_preview = Value::Null;
@@ -1340,7 +1348,7 @@ impl Wallet {
         }
         let draft = json!({
             "op":"fee-preview", "address":self.forms.recipient.trim(),
-            "amount":self.forms.amount.trim(), "feeRate":self.forms.fee_rate.trim(),
+            "amount":self.forms.amount.trim(), "feeRateCrn":self.forms.fee_rate.trim(),
             "endpoint":self.profile["endpoint"], "spendable":self.balance["spendable"],
         });
         let now = Instant::now();
@@ -1462,29 +1470,15 @@ impl Wallet {
             self.page = Page::Result;
             return;
         }
-        Self::limited(ui, 735., |ui| {
-            ui.label(
-                RichText::new("Send CRN · Step 1 of 3")
-                    .color(t.quiet)
-                    .size(13.),
-            );
-            style::headline(ui, t, "Payment details");
-            card(ui, t, 22, |ui| {
-                ui.label(
-                    RichText::new(format!(
-                        "{} · {}",
-                        str_field(&self.profile, "name"),
-                        network_name(&self.network)
-                    ))
-                    .color(t.quiet),
-                );
-                self.data_row(
-                    ui,
-                    t,
-                    "Available balance",
-                    &format!("{} CRN", self.money(&self.balance, "spendable")),
-                    true,
-                );
+        const PRIORITIES: [&str; 4] = ["standard", "economy", "priority", "custom"];
+        Self::limited(ui, 850., |ui| {
+            ui.horizontal(|ui| {
+                ui.label(heading("Send CRN", 21., t.ink));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.label(RichText::new("Step 1 of 3").color(t.quiet).size(13.));
+                });
+            });
+            card(ui, t, 14, |ui| {
                 let previous = self.forms.recipient.clone();
                 Self::edit(
                     ui,
@@ -1498,9 +1492,18 @@ impl Wallet {
                     self.forms.recipient_name = None;
                 }
                 self.recipients(ui, t);
-                const PRIORITIES: [&str; 4] = ["standard", "economy", "priority", "custom"];
+            });
+            style::panel(ui, t, t.balance_fill, 14, |ui| {
+                self.data_row(
+                    ui,
+                    t,
+                    "Available",
+                    &format!("{} CRN", self.money(&self.balance, "spendable")),
+                    true,
+                );
+                ui.separator();
+                self.request_fee_preview(ui.ctx());
                 if self.forms.amount == "maximum" {
-                    self.request_fee_preview(ui.ctx());
                     let option =
                         &self.forms.fee_preview["options"][PRIORITIES[self.forms.fee_priority]];
                     let value = if !self.profile["endpoint"].is_string() {
@@ -1529,8 +1532,13 @@ impl Wallet {
                         self.forms.amount = "maximum".into();
                     }
                 }
+            });
+            card(ui, t, 12, |ui| {
+                self.request_fee_preview(ui.ctx());
                 ui.label(heading("Network fee", 13., t.ink));
-                ui.horizontal_wrapped(|ui| {
+                let room = ui.available_width();
+                let split = (310.0..455.0).contains(&room);
+                style::control_row(ui, |ui| {
                     for (index, label) in [
                         (1, "Economy"),
                         (0, "Standard"),
@@ -1539,7 +1547,11 @@ impl Wallet {
                     ] {
                         let option = &self.forms.fee_preview["options"][PRIORITIES[index]];
                         let title = match option["fee"].as_str() {
+                            Some(_) if split => {
+                                format!("{label}\n{} CRN", self.money(option, "fee"))
+                            }
                             Some(_) => format!("{label} · {} CRN", self.money(option, "fee")),
+                            None if split => format!("{label}\n—"),
                             None => label.into(),
                         };
                         if action(
@@ -1548,7 +1560,11 @@ impl Wallet {
                             &title,
                             None,
                             self.forms.fee_priority == index,
-                            vec2(0., 34.),
+                            if split {
+                                vec2((room - 8.) / 2., 44.)
+                            } else {
+                                vec2(0., 34.)
+                            },
                         )
                         .clicked()
                         {
@@ -1560,8 +1576,8 @@ impl Wallet {
                     Self::edit(
                         ui,
                         t,
-                        "Fee rate (grains/kB)",
-                        "Whole grains per 1,000 bytes",
+                        "Fee rate (CRN/kB)",
+                        "0.00000001 to 1 CRN per 1,024 bytes",
                         &mut self.forms.fee_rate,
                         false,
                     );
@@ -1570,20 +1586,26 @@ impl Wallet {
                 if self.profile["endpoint"].is_string() {
                     let option =
                         &self.forms.fee_preview["options"][PRIORITIES[self.forms.fee_priority]];
-                    let message = if option["fee"].is_string() {
-                        let label = if option["example"] == true {
-                            "Example fee · one input, two outputs"
-                        } else {
-                            "Estimated network fee"
-                        };
+                    let message = if option["total"].is_string() {
                         self.data_row(
                             ui,
                             t,
-                            label,
-                            &format!("{} CRN", self.money(option, "fee")),
+                            "Estimated total debit",
+                            &format!("{} CRN", self.money(option, "total")),
                             true,
                         );
-                        "The exact fee is shown on review."
+                        if let Some(inputs) = option["inputs"].as_u64() {
+                            self.data_row(
+                                ui,
+                                t,
+                                "Inputs used",
+                                &format!("{inputs} of {}", cairn::transaction::MAX_ITEMS),
+                                false,
+                            );
+                        }
+                        "Review the final amount and fee before authorizing."
+                    } else if option["example"] == true && option["fee"].is_string() {
+                        "Example fees for one input and two outputs."
                     } else if option.is_object() {
                         "Estimate unavailable for this amount and fee rate."
                     } else if self.forms.fee_preview["error"].is_string() {
@@ -1598,46 +1620,46 @@ impl Wallet {
                         style::signal(ui, t, warning, t.amber, 13.);
                     }
                 }
-                if !self.profile["endpoint"].is_string() {
-                    style::signal(
-                        ui,
-                        t,
-                        "Connect a node to review the amount and network fee.",
-                        t.amber,
-                        13.,
-                    );
-                    if action(
-                        ui,
-                        t,
-                        "Open Network",
-                        Some(Icon::Network),
-                        false,
-                        vec2(121., 39.),
-                    )
-                    .clicked()
-                    {
-                        self.nav_to(Page::Network);
-                    }
-                } else if action(
+            });
+            if !self.profile["endpoint"].is_string() {
+                style::signal(
                     ui,
                     t,
-                    if self.busy == Some("prepare") {
-                        "Preparing…"
-                    } else {
-                        "Review payment"
-                    },
-                    None,
-                    true,
-                    vec2(157., 44.),
+                    "Connect a node to review the amount and network fee.",
+                    t.amber,
+                    13.,
+                );
+                if action(
+                    ui,
+                    t,
+                    "Open Network",
+                    Some(Icon::Network),
+                    false,
+                    vec2(121., 39.),
                 )
                 .clicked()
-                    && self.busy.is_none()
                 {
-                    self.call("prepare",json!({"op":"prepare","address":self.forms.recipient.trim(),
-                        "amount":self.forms.amount.trim(),"feePriority":PRIORITIES[self.forms.fee_priority],
-                        "feeRate":self.forms.fee_rate.trim()}));
+                    self.nav_to(Page::Network);
                 }
-            })
+            } else if action(
+                ui,
+                t,
+                if self.busy == Some("prepare") {
+                    "Preparing…"
+                } else {
+                    "Review payment"
+                },
+                None,
+                true,
+                vec2(ui.available_width(), 44.),
+            )
+            .clicked()
+                && self.busy.is_none()
+            {
+                self.call("prepare",json!({"op":"prepare","address":self.forms.recipient.trim(),
+                        "amount":self.forms.amount.trim(),"feePriority":PRIORITIES[self.forms.fee_priority],
+                        "feeRateCrn":self.forms.fee_rate.trim()}));
+            }
         });
     }
 
@@ -1774,62 +1796,93 @@ impl Wallet {
     }
 
     pub(super) fn receive(&mut self, ui: &mut Ui, t: Theme) {
-        Self::limited(ui, 692., |ui| {
-            style::headline(ui, t, "Receive CRN");
-            card(ui, t, 24, |ui| {
+        Self::limited(ui, 780., |ui| {
+            card(ui, t, 16, |ui| {
                 let address = str_field(&self.profile, "address").to_owned();
-                ui.label(
-                    RichText::new(format!(
-                        "{} · {}",
-                        str_field(&self.profile, "name"),
-                        network_name(&self.network)
-                    ))
-                    .color(t.quiet),
-                );
                 if address.is_empty() {
+                    self.receive_qr = None;
                     ui.label("Unlock the selected wallet to see its receiving address.");
                     return;
                 }
-                ui.vertical_centered(|ui| {
-                    if self.receive_qr.is_none()
-                        && let Ok(image) = qr::encode(&address)
-                    {
-                        self.receive_qr = Some(ui.ctx().load_texture(
-                            "wallet receiving address",
-                            image,
-                            egui::TextureOptions::NEAREST,
-                        ));
-                    }
-                    if let Some(texture) = &self.receive_qr {
-                        qr::show(ui, texture);
-                    }
-                });
-                ui.add(
-                    egui::Label::new(RichText::new(&address).monospace())
-                        .selectable(true)
-                        .wrap(),
+                if self
+                    .receive_qr
+                    .as_ref()
+                    .is_none_or(|(cached, _)| cached != &address)
+                {
+                    self.receive_qr = qr::encode(&address).ok().map(|image| {
+                        (
+                            address.clone(),
+                            ui.ctx().load_texture(
+                                "wallet receiving address",
+                                image,
+                                egui::TextureOptions::NEAREST,
+                            ),
+                        )
+                    });
+                }
+                style::split(
+                    ui,
+                    self,
+                    625.,
+                    0.39,
+                    |wallet, ui| {
+                        ui.vertical_centered(|ui| {
+                            if let Some((_, texture)) = &wallet.receive_qr {
+                                qr::show(ui, texture);
+                            } else {
+                                style::signal(
+                                    ui,
+                                    t,
+                                    "Could not generate the QR code.",
+                                    t.amber,
+                                    13.,
+                                );
+                            }
+                        });
+                    },
+                    |wallet, ui| {
+                        style::reading(
+                            ui,
+                            t,
+                            network_name(&wallet.network),
+                            str_field(&wallet.profile, "name"),
+                        );
+                        ui.separator();
+                        ui.label(heading("Receiving address", 14., t.quiet));
+                        ui.add(
+                            egui::Label::new(RichText::new(&address).monospace())
+                                .wrap()
+                                .selectable(true),
+                        );
+                        style::control_row(ui, |ui| {
+                            if action(
+                                ui,
+                                t,
+                                "Copy address",
+                                Some(Icon::Copy),
+                                true,
+                                vec2(154., 40.),
+                            )
+                            .clicked()
+                            {
+                                ui.ctx().copy_text(address.clone());
+                                wallet.feedback("Receiving address copied");
+                            }
+                            if action(ui, t, "Save address", None, false, vec2(132., 40.)).clicked()
+                                && let Some(file) = rfd::FileDialog::new()
+                                    .set_file_name("cairn-address.txt")
+                                    .save_file()
+                            {
+                                if model::write_new(Path::new(&file), address.as_bytes()).is_ok() {
+                                    wallet.feedback("Receiving address saved");
+                                } else {
+                                    wallet.fail("address-file");
+                                }
+                            }
+                        });
+                    },
                 );
-                ui.horizontal_wrapped(|ui| {
-                    if self
-                        .toolbar_icon(ui, t, Icon::Copy, "Copy receiving address")
-                        .clicked()
-                    {
-                        ui.ctx().copy_text(address.clone());
-                        self.feedback("Receiving address copied");
-                    }
-                    if action(ui, t, "Save address", None, false, vec2(112., 42.)).clicked()
-                        && let Some(file) = rfd::FileDialog::new()
-                            .set_file_name("cairn-address.txt")
-                            .save_file()
-                    {
-                        if model::write_new(Path::new(&file), address.as_bytes()).is_ok() {
-                            self.feedback("Receiving address saved");
-                        } else {
-                            self.fail("address-file");
-                        }
-                    }
-                });
-            })
+            });
         });
     }
 
@@ -1847,18 +1900,66 @@ impl Wallet {
 
     fn wallet_directory_settings(&mut self, ui: &mut Ui, t: Theme) {
         use crate::model::WalletDirectoryAction::{Read, Reset, Set};
-        card(ui, t, 16, |ui| {
-            ui.label(heading("Wallet directory", 18., t.ink));
+        card(ui, t, 12, |ui| {
             let target = self
                 .directory_network
                 .as_deref()
                 .unwrap_or(&self.network)
                 .to_owned();
+            let profile = if target == self.network {
+                &self.profile
+            } else {
+                &self.directory_profile
+            };
+            let path = str_field(profile, "walletDirectory").to_owned();
+            let loaded = profile["network"] == target && !path.is_empty();
+            let issue = profile["walletDirectoryIssue"].as_str().map(str::to_owned);
             let mut selected = target.clone();
-            ui.add_enabled_ui(self.busy.is_none() && !self.profile.is_null(), |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label("Directory network");
+            style::control_row(ui, |ui| {
+                ui.add_enabled_ui(self.busy.is_none() && !self.profile.is_null(), |ui| {
+                    ui.label(heading("Wallet directory", 15., t.ink));
                     network_picker(ui, "directory-wallet-network", &mut selected);
+                });
+
+                if selected != target {
+                    return;
+                }
+                ui.add_enabled_ui(self.busy.is_none() && !self.profile.is_null(), |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        if !loaded {
+                            if action(ui, t, "Load directory", None, false, vec2(0., 34.)).clicked()
+                            {
+                                self.send(
+                                    "wallet-directory-read",
+                                    Command::WalletDirectory(target.clone(), Read),
+                                );
+                            }
+                            return;
+                        }
+                        if action(
+                            ui,
+                            t,
+                            "Choose folder",
+                            Some(Icon::Folder),
+                            false,
+                            vec2(0., 34.),
+                        )
+                        .clicked()
+                            && let Some(directory) =
+                                rfd::FileDialog::new().set_directory(&path).pick_folder()
+                        {
+                            self.send(
+                                "wallet-directory",
+                                Command::WalletDirectory(target.clone(), Set(directory)),
+                            );
+                        }
+                        if action(ui, t, "Use default", None, false, vec2(0., 34.)).clicked() {
+                            self.send(
+                                "wallet-directory",
+                                Command::WalletDirectory(target.clone(), Reset),
+                            );
+                        }
+                    });
                 });
             });
             if selected != target {
@@ -1872,17 +1973,10 @@ impl Wallet {
                 return;
             }
 
-            let profile = if target == self.network {
-                &self.profile
-            } else {
-                &self.directory_profile
-            };
-            let path = str_field(profile, "walletDirectory").to_owned();
-            let loaded = profile["network"] == target && !path.is_empty();
             if loaded {
                 ui.add(egui::Label::new(&path).wrap().selectable(true));
-                if let Some(issue) = profile["walletDirectoryIssue"].as_str() {
-                    style::signal(ui, t, public_error(issue), t.amber, 13.);
+                if let Some(issue) = issue {
+                    style::signal(ui, t, public_error(&issue), t.amber, 13.);
                 }
             } else {
                 let label = if self.busy == Some("wallet-directory-read") {
@@ -1892,52 +1986,57 @@ impl Wallet {
                 };
                 ui.label(RichText::new(label).color(t.quiet));
             }
-            ui.add_enabled_ui(self.busy.is_none() && !self.profile.is_null(), |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    if !loaded {
-                        if action(ui, t, "Load directory", None, false, vec2(0., 34.)).clicked() {
-                            self.send(
-                                "wallet-directory-read",
-                                Command::WalletDirectory(target, Read),
-                            );
-                        }
-                        return;
-                    }
-                    if action(
-                        ui,
-                        t,
-                        "Choose folder",
-                        Some(Icon::Folder),
-                        false,
-                        vec2(0., 34.),
-                    )
-                    .clicked()
-                        && let Some(directory) =
-                            rfd::FileDialog::new().set_directory(&path).pick_folder()
-                    {
-                        self.send(
-                            "wallet-directory",
-                            Command::WalletDirectory(target.clone(), Set(directory)),
-                        );
-                    }
-                    if action(ui, t, "Use default", None, false, vec2(0., 34.)).clicked() {
-                        self.send("wallet-directory", Command::WalletDirectory(target, Reset));
-                    }
-                });
-            });
         });
     }
 
     pub(super) fn settings(&mut self, ui: &mut Ui, t: Theme) {
         Self::limited(ui, 710., |ui| {
-            style::headline(ui, t, "Preferences");
+            let current = match self.appearance.as_str() {
+                "light" => egui::ThemePreference::Light,
+                "dark" => egui::ThemePreference::Dark,
+                _ => egui::ThemePreference::System,
+            };
+            if let Some(mode) = style::appearance(ui, t, current) {
+                let value = match mode {
+                    egui::ThemePreference::Light => "light",
+                    egui::ThemePreference::Dark => "dark",
+                    egui::ThemePreference::System => "system",
+                };
+                if crate::preferences::save_appearance(&self.root, value).is_ok() {
+                    self.appearance = value.into();
+                    self.feedback("Appearance saved");
+                } else {
+                    self.fail("appearance-save");
+                }
+            }
             self.wallet_directory_settings(ui, t);
-            card(ui, t, 20, |ui| {
-                ui.label(heading("Synchronization", 18., t.ink));
+            card(ui, t, 12, |ui| {
                 let mut all = self.profile["syncAllWallets"].as_bool().unwrap_or(true);
                 let previous = all;
-                ui.add_enabled_ui(self.busy.is_none() && !self.profile.is_null(), |ui| {
-                    style::toggle(ui, t, &mut all, "Sync all saved wallets");
+                let sync = &self.node["walletSync"];
+                let wide = ui.available_width() >= 500.;
+                style::control_row(ui, |ui| {
+                    ui.add_enabled_ui(self.busy.is_none() && !self.profile.is_null(), |ui| {
+                        if wide {
+                            ui.allocate_ui(vec2(ui.available_width() - 225., 34.), |ui| {
+                                style::toggle(ui, t, &mut all, "Sync all saved wallets");
+                            });
+                        } else {
+                            style::toggle(ui, t, &mut all, "Sync all saved wallets");
+                        }
+                    });
+                    if all
+                        && let Some(total) = sync["backgroundTotal"].as_u64()
+                        && total > 0
+                    {
+                        ui.label(
+                            RichText::new(format!(
+                                "Other wallets synced: {} of {total}",
+                                sync["backgroundSynced"]
+                            ))
+                            .color(t.quiet),
+                        );
+                    }
                 });
                 if all != previous {
                     self.send(
@@ -1948,42 +2047,12 @@ impl Wallet {
                         ),
                     );
                 }
-                ui.label(RichText::new("Scan wallets on this network while Cairn is open. Use a Public or Trusted connection.").color(t.quiet));
-                let sync = &self.node["walletSync"];
-                if all
-                    && let Some(total) = sync["backgroundTotal"].as_u64()
-                    && total > 0
-                {
-                    ui.label(format!(
-                        "Other wallets synced: {} of {total}",
-                        sync["backgroundSynced"]
-                    ));
-                }
+                ui.label(RichText::new("Scans this network while Cairn is open with a Public or Trusted connection.").color(t.quiet));
             });
-            card(ui, t, 20, |ui| {
-                ui.label(heading("Appearance", 18., t.ink));
-                style::control_row(ui, |ui| {
-                    for (label, value) in
-                        [("System", "system"), ("Light", "light"), ("Dark", "dark")]
-                    {
-                        if action(ui, t, label, None, self.appearance == value, vec2(88., 39.))
-                            .clicked()
-                        {
-                            if crate::preferences::save_appearance(&self.root, value).is_ok() {
-                                self.appearance = value.into();
-                                self.feedback("Appearance saved");
-                            } else {
-                                self.fail("appearance-save");
-                            }
-                        }
-                    }
-                });
-            });
-            card(ui, t, 20, |ui| {
-                ui.label(heading("Privacy and security", 18., t.ink));
+            card(ui, t, 12, |ui| {
                 style::toggle(ui, t, &mut self.hidden, "Hide balances and amounts");
-                ui.label(heading("Lock after inactivity", 14., t.ink));
                 style::control_row(ui, |ui| {
+                    ui.label(heading("Lock after inactivity", 13., t.ink));
                     for minutes in [1, 5, 10, 15, 30, 60] {
                         if action(
                             ui,
@@ -1991,7 +2060,7 @@ impl Wallet {
                             &format!("{minutes} min"),
                             None,
                             self.idle_minutes == minutes,
-                            vec2(75., 36.),
+                            vec2(70., 34.),
                         )
                         .clicked()
                         {
@@ -2008,10 +2077,11 @@ impl Wallet {
                     }
                 });
             });
-            card(ui, t, 20, |ui| {
-                ui.label(heading("About CAIRN", 18., t.ink));
-                ui.label(format!("Wallet {}", env!("CARGO_PKG_VERSION")));
-            });
+            ui.label(
+                RichText::new(format!("Cairn Wallet {}", env!("CARGO_PKG_VERSION")))
+                    .color(t.quiet)
+                    .size(12.),
+            );
         });
     }
 }
@@ -2019,6 +2089,69 @@ impl Wallet {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn receiving_qr_tracks_the_visible_address_and_clears_on_removal() {
+        let ctx = egui::Context::default();
+        style::fonts(&ctx);
+        let mut app = Wallet::new(&ctx, PathBuf::new());
+        for address in ["test-address-one", "test-address-two", ""] {
+            app.profile["address"] = json!(address);
+            cairn_wallet_desktop::headless_frame(&ctx, egui::RawInput::default(), |ui| {
+                app.receive(ui, Theme::new(false));
+            });
+            assert_eq!(
+                app.receive_qr.as_ref().map(|(value, _)| value.as_str()),
+                (!address.is_empty()).then_some(address)
+            );
+        }
+    }
+
+    #[test]
+    fn payment_screens_show_live_totals_but_hide_amounts_in_privacy_mode() {
+        let ctx = egui::Context::default();
+        style::fonts(&ctx);
+        let mut app = Wallet::new(&ctx, PathBuf::new());
+        app.profile = json!({"endpoint":"127.0.0.1:49371","name":"Harbor"});
+        app.forms.amount = "maximum".into();
+        app.forms.recipient = "test recipient".into();
+        app.balance = json!({"spendable":"1248099500000"});
+        app.request_fee_preview(&ctx);
+        app.forms.fee_in_flight = Some(app.forms.fee_draft.clone());
+        let quote = json!({"amount":"1248099499985","fee":"15","total":"1248099500000","inputs":1});
+        app.apply_fee_preview(Ok(json!({"options":{"standard":quote}})));
+        app.reviewed = quote;
+        app.reviewed["maximum"] = json!(true);
+        app.reviewed["address"] = json!(app.forms.recipient);
+        for hidden in [false, true] {
+            app.hidden = hidden;
+            for review in [false, true] {
+                let output =
+                    cairn_wallet_desktop::headless_frame(&ctx, egui::RawInput::default(), |ui| {
+                        let t = Theme::new(false);
+                        if review {
+                            app.review(ui, t);
+                        } else {
+                            app.send_details(ui, t);
+                        }
+                    });
+                let text = output
+                    .shapes
+                    .iter()
+                    .filter_map(|shape| match &shape.shape {
+                        egui::Shape::Text(text) => Some(text.galley.text()),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                assert!(text.contains("1 of 128"));
+                assert_eq!(text.contains("12,480.99499985"), !hidden);
+                assert_eq!(text.contains("0.00000015"), !hidden);
+                assert_eq!(text.contains("12,480.995"), !hidden);
+                assert!(!text.contains("grains"));
+            }
+        }
+    }
 
     #[test]
     fn maximum_quote_is_invalidated_on_balance_change_and_ignores_old_replies() {

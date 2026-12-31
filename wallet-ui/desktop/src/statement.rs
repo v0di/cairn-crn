@@ -256,25 +256,26 @@ impl Wallet {
     }
 
     pub(super) fn review(&mut self, ui: &mut Ui, theme: Theme) {
-        ui.label(
-            RichText::new("Send CRN · Step 2 of 3")
-                .color(theme.quiet)
-                .size(13.),
-        );
-        style::headline(ui, theme, "Review payment");
+        ui.horizontal(|ui| {
+            ui.label(heading("Review payment", 21., theme.ink));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.label(RichText::new("Step 2 of 3").color(theme.quiet).size(13.));
+            });
+        });
         style::split(
             ui,
             self,
-            730.,
-            0.56,
+            700.,
+            0.50,
             |wallet, left| {
-                style::panel(left, theme, theme.paper, 22, |ui| {
-                    ui.label(heading("Sender and recipient", 19., theme.ink));
-                    ui.add_space(7.);
-                    ui.label(heading("From wallet", 13., theme.quiet));
-                    ui.label(str_field(&wallet.profile, "name"));
-                    ui.label(RichText::new(network_name(&wallet.network)).color(theme.quiet));
-                    ui.add(egui::Separator::default().spacing(17.));
+                style::panel(left, theme, theme.paper, 14, |ui| {
+                    style::reading(
+                        ui,
+                        theme,
+                        network_name(&wallet.network),
+                        str_field(&wallet.profile, "name"),
+                    );
+                    ui.separator();
                     ui.horizontal(|ui| {
                         ui.label(heading("Recipient address", 13., theme.quiet));
                         if wallet
@@ -296,17 +297,16 @@ impl Wallet {
                 });
             },
             |wallet, right| {
-                style::panel(right, theme, theme.balance_fill, 22, |ui| {
+                style::panel(right, theme, theme.balance_fill, 14, |ui| {
                     ui.label(heading("Total debit", 14., theme.balance_quiet));
                     style::amount(
                         ui,
                         wallet.money(&wallet.reviewed, "total"),
-                        38.,
+                        28.,
                         theme.balance_ink,
                         theme.balance_quiet,
                     );
-                });
-                style::panel(right, theme, theme.paper, 18, |ui| {
+                    ui.separator();
                     wallet.data_row(
                         ui,
                         theme,
@@ -325,13 +325,22 @@ impl Wallet {
                         &format!("{} CRN", wallet.money(&wallet.reviewed, "fee")),
                         true,
                     );
+                    if let Some(inputs) = wallet.reviewed["inputs"].as_u64() {
+                        wallet.data_row(
+                            ui,
+                            theme,
+                            "Inputs used",
+                            &format!("{inputs} of {}", cairn::transaction::MAX_ITEMS),
+                            false,
+                        );
+                    }
                     let selection = &wallet.reviewed["feeSelection"];
                     if let Some(rate) = wallet.reviewed["feeRate"].as_str() {
                         wallet.data_row(
                             ui,
                             theme,
                             "Effective fee rate",
-                            &format!("{rate} grains/kB"),
+                            &format!("{} CRN/kB", format_amount(Some(rate))),
                             true,
                         );
                     }
@@ -358,21 +367,28 @@ impl Wallet {
                             style::signal(ui, theme, warning, theme.amber, 13.);
                         }
                     }
-                    ui.add_space(8.);
-                    if action(
-                        ui,
-                        theme,
-                        "Continue to authorization",
-                        None,
-                        true,
-                        vec2(ui.available_width(), 44.),
-                    )
-                    .clicked()
-                    {
-                        wallet.page = Page::Authorize;
-                    }
                 });
             },
         );
+        let width = ui.available_width();
+        style::control_row(ui, |ui| {
+            if action(ui, theme, "Edit", None, false, vec2(80., 40.)).clicked() {
+                self.reviewed = Value::Null;
+                self.call("cancel", json!({"op":"cancel"}));
+                self.nav_to(Page::Details);
+            }
+            if action(
+                ui,
+                theme,
+                "Continue to authorization",
+                None,
+                true,
+                vec2((width - 88.).max(218.), 40.),
+            )
+            .clicked()
+            {
+                self.page = Page::Authorize;
+            }
+        });
     }
 }

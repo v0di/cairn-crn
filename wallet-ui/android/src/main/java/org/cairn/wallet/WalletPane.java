@@ -819,19 +819,13 @@ final class WalletPane {
 
 
     private void review(){
-        ui.add(content,ui.label("Send CRN · Step 2 of 3",13,ui.p.quiet(),true),0);
-        ui.add(content,ui.sectionTitle("Review payment",22),4);
-        var hero=ui.card(18);
-        hero.setBackground(ui.surface(ui.p.balanceFill(),Ink.CARD_RADIUS,0));
-        ui.add(hero,ui.label("Total debit",14,ui.p.balanceQuiet(),true),0);
-        ui.add(hero,amountRow(display(a.total),34,ui.p.balanceInk(),ui.p.balanceQuiet()),8);
-        ui.add(content,hero,12);
-
-        var details=ui.card(16);
-        ui.add(details,ui.sectionTitle("Sender and recipient",17),0);
-        pair(details,"From wallet",a.name,false);
-        pair(details,"Network",a.network,false);
-        ui.rule(details,12);
+        var header=ui.row();
+        ui.expand(header,ui.sectionTitle("Review payment",21));
+        header.addView(ui.label("Step 2 of 3",13,ui.p.quiet(),false));
+        ui.add(content,header,2);
+        var details=ui.card(12);
+        pair(details,a.network,a.name,false);
+        ui.rule(details,8);
         ui.add(details,ui.label("Recipient address",13,ui.p.quiet(),true),0);
         var addressRow=ui.row();
         ui.expand(addressRow,ui.identifier(a.recipient));
@@ -839,16 +833,21 @@ final class WalletPane {
         ui.add(details,addressRow,8);
         ui.add(content,details,Ink.SECTION_GAP);
 
-        var totals=ui.card(16);
+        var totals=ui.card(12);
+        totals.setBackground(ui.surface(ui.p.balanceFill(),Ink.CARD_RADIUS,0));
+        ui.add(totals,ui.label("Total debit",14,ui.p.balanceQuiet(),true),0);
+        ui.add(totals,amountRow(display(a.total),28,ui.p.balanceInk(),ui.p.balanceQuiet()),6);
+        ui.rule(totals,8);
         var feeReview=input.feeReview();
         pair(totals,feeReview!=null&&feeReview.optBoolean("maximum")?"Maximum":"You send",display(a.amount)+" CRN",true);
         pair(totals,"Network fee",display(a.fee)+" CRN",true);
         if(feeReview!=null){
+            if(!feeReview.isNull("inputs"))pair(totals,"Inputs used",feeReview.optInt("inputs")+" of 128",false);
             var selection=feeReview.optJSONObject("feeSelection");
             if(selection!=null){
                 String priority=selection.optString("priority");
                 if(!priority.isEmpty())pair(totals,"Fee option",Character.toUpperCase(priority.charAt(0))+priority.substring(1),false);
-                pair(totals,"Effective fee rate",feeReview.optString("feeRate")+" grains/kB",false);
+                if(!feeReview.isNull("feeRate"))pair(totals,"Effective fee rate",display(feeReview.optString("feeRate"))+" CRN/kB",false);
                 int blocks=selection.optInt("targetBlocks",0);
                 String target=blocks==0?"Unavailable":blocks+(blocks==1?" block":" blocks")+
                     (selection.optBoolean("provisional")?" · provisional":" · about "+((selection.optLong("targetSeconds")+59)/60)+" min");
@@ -859,7 +858,10 @@ final class WalletPane {
         }
         ui.add(content,totals,Ink.SECTION_GAP);
         if(!a.issue.isEmpty())ui.add(content,ui.signal(a.issue,ui.p.red(),13),9);
-        ui.add(content,ui.button("Continue to authorization",null,true,()->input.action("AUTHORIZE")),Ink.SECTION_GAP);
+        var actions=ui.row();
+        ui.adjacent(actions,ui.button("Edit",null,false,()->input.action("SEND")),false);
+        ui.adjacent(actions,ui.button("Continue to authorization",null,true,()->input.action("AUTHORIZE")),true);
+        ui.add(content,actions,Ink.SECTION_GAP);
     }
 
     private LinearLayout amountRow(String amount,int size,int foreground,int unitColor){

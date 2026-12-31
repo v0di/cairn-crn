@@ -64,6 +64,9 @@ public final class WalletLogicTest {
     @Test public void balanceUsesExactGrainsAndDistinguishesMissingFromZero() {
         assertEquals("—",WalletPane.money(""));
         assertEquals("0.00",WalletPane.money("0"));
+        assertEquals("0.00000015",WalletPane.money("15"));
+        assertEquals("12,480.99499985",WalletPane.money("1248099499985"));
+        assertEquals("12,480.995",WalletPane.money("1248099500000"));
         assertEquals("−0.00000001",WalletPane.money("-1"));
         assertEquals("425,073.18649275",WalletPane.money("42507318649275"));
         assertEquals("37,000,000.00",WalletPane.money("3700000000000000"));

@@ -117,7 +117,7 @@ struct Wallet {
     phone_qr: Option<egui::TextureHandle>,
     remote_form: Option<dialogs::RemoteNodeForm>,
     local_node_picker: bool,
-    receive_qr: Option<egui::TextureHandle>,
+    receive_qr: Option<(String, egui::TextureHandle)>,
     node_options: Option<NodeOptions>,
     mining_form: MiningForm,
     closing_for_mining: bool,
@@ -795,7 +795,8 @@ impl Wallet {
     fn header(&mut self, ui: &mut Ui, theme: Theme, compact: bool) {
         ui.horizontal(|ui| {
             let previous = self.page.payment_back();
-            if let Some(previous) = previous
+            if self.page == Page::Authorize
+                && let Some(previous) = previous
                 && ui
                     .add_enabled_ui(self.busy.is_none(), |ui| {
                         action(ui, theme, "Back", None, false, vec2(0., 32.))
@@ -807,6 +808,7 @@ impl Wallet {
                 self.nav_to(previous);
             }
             let title = match self.page {
+                Page::Receive if compact => "Receive",
                 Page::Details | Page::Review | Page::Authorize | Page::Result => "Payments",
                 page => page.name(),
             };
@@ -2249,7 +2251,7 @@ fn public_error(code: &str) -> &str {
         "payment-in-progress" => "Another payment is being processed. Try again shortly.",
         "mining-reward-address" => "Enter a valid reward address for the selected network.",
         "fee-rate-range" | "fee-rate-format" => {
-            "Enter a whole fee rate from 0 to 100,000,000 grains per kB."
+            "Enter 0.00000001 to 1 CRN per kB with up to eight decimal places."
         }
         "fee-rate-below-policy" => "This fee is below the connected node’s relay minimum.",
         "fee-quote-invalid" => "The connected node returned an invalid fee estimate.",
@@ -2494,7 +2496,16 @@ impl Wallet {
             {"time":1795220100u64,"net":"1500000000000","confirmations":58,"coinbase":true,
              "txid":"71cddc33769a9ee50b1b6592beae47511e6c4d2686beabd4214e878728d7ab93"}
         ]});
-        app.reviewed = json!({"amount":"64725100365","fee":"1000","total":"64725101365","address":crypto::address(network,&[94;64])});
+        app.profile["endpoint"] = json!("127.0.0.1:49371");
+        app.profile["network"] = json!("testnet");
+        app.profile["walletDirectory"] = json!("Wallets / Testnet");
+        app.profile["wallets"][0]["address"] = json!(address);
+        app.profile["wallets"][1]["address"] = json!(crypto::address(network, &[43; 64]));
+        app.forms.recipient = crypto::address(network, &[94; 64]);
+        app.forms.amount = "maximum".into();
+        app.balance["spendable"] = json!("1248099500000");
+        app.payment_fixture(ctx);
+        app.reviewed = json!({"amount":"1248099499985","maximum":true,"fee":"15","total":"1248099500000","inputs":1,"address":app.forms.recipient});
         app.page = match view {
             "review" => Page::Review,
             "send" => Page::Details,

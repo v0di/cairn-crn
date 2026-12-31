@@ -368,11 +368,7 @@ pub fn reading(ui: &mut Ui, theme: Theme, label: &str, value: &str) {
 }
 
 pub fn identity(ui: &mut Ui, theme: Theme, label: &str, value: &str) -> bool {
-    let display = if value.len() > 28 && value.is_ascii() {
-        format!("{}…{}", &value[..12], &value[value.len() - 12..])
-    } else {
-        value.to_owned()
-    };
+    let display = short_identity(value);
     ui.scope(|ui| {
         ui.spacing_mut().interact_size.y = 24.;
         ui.horizontal(|ui| {
@@ -409,6 +405,14 @@ pub fn identity(ui: &mut Ui, theme: Theme, label: &str, value: &str) -> bool {
         .inner
     })
     .inner
+}
+
+pub fn short_identity(value: &str) -> String {
+    if value.len() > 28 && value.is_ascii() {
+        format!("{}…{}", &value[..12], &value[value.len() - 12..])
+    } else {
+        value.to_owned()
+    }
 }
 
 #[cfg(test)]
@@ -497,6 +501,7 @@ pub enum Icon {
     Lock,
     LockOpen,
     Backup,
+    More,
     Trash,
     Copy,
     Pencil,
@@ -530,6 +535,7 @@ impl Icon {
             Self::Backup => '\u{e010}',   // tray-arrow-down
             Self::Trash => '\u{e4a6}',
             Self::Copy => '\u{e1ca}',
+            Self::More => '\u{e204}', // dots-three
             Self::Pencil => '\u{e3b4}',
 
             Self::Plus => '\u{e3d4}',
@@ -709,6 +715,47 @@ pub fn dialog<T>(
         })
 }
 
+pub fn appearance(
+    ui: &mut Ui,
+    theme: Theme,
+    current: egui::ThemePreference,
+) -> Option<egui::ThemePreference> {
+    use egui::ThemePreference::{Dark, Light, System};
+    let mut selected = None;
+    card(ui, theme, 12, |ui| {
+        let wide = ui.available_width() >= 500.;
+        let mut choices = |ui: &mut Ui| {
+            for (label, preference) in [("System", System), ("Light", Light), ("Dark", Dark)] {
+                if action(
+                    ui,
+                    theme,
+                    label,
+                    None,
+                    current == preference,
+                    vec2(94., 34.),
+                )
+                .clicked()
+                {
+                    selected = Some(preference);
+                }
+            }
+        };
+        if wide {
+            ui.horizontal(|ui| {
+                ui.label(heading("Appearance", 15., theme.ink));
+                ui.add_space(
+                    (ui.available_width() - 282. - 2. * ui.spacing().item_spacing.x).max(0.),
+                );
+                choices(ui);
+            });
+        } else {
+            ui.label(heading("Appearance", 15., theme.ink));
+            control_row(ui, choices);
+        }
+    });
+    selected
+}
+
 pub fn slider<T: egui::emath::Numeric>(
     ui: &mut Ui,
     theme: Theme,
@@ -844,6 +891,7 @@ mod icon_tests {
             Icon::Lock,
             Icon::LockOpen,
             Icon::Backup,
+            Icon::More,
             Icon::Trash,
             Icon::Copy,
             Icon::Plus,

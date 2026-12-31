@@ -70,6 +70,7 @@ struct MinerApp {
     last_warning: Option<&'static str>,
     job: Option<Job>,
     last_session: Snapshot,
+    expanded_block: Option<Digest>,
     close_when_stopped: bool,
     error: String,
 }
@@ -101,6 +102,7 @@ impl Default for MinerApp {
             last_warning: None,
             job: None,
             last_session: Snapshot::default(),
+            expanded_block: None,
             close_when_stopped: false,
             error: String::new(),
         }
@@ -425,6 +427,7 @@ impl MinerApp {
         self.reward.clear();
         self.tests.clear();
         self.last_session = Snapshot::default();
+        self.expanded_block = None;
         self.node_input.clear();
         self.node_trust = None;
         self.node_connect = None;
@@ -667,6 +670,7 @@ impl MinerApp {
                 .map_err(|error| error.to_string())
             })?;
         self.last_session = Snapshot::default();
+        self.expanded_block = None;
         self.job = Some(Job {
             stop,
             snapshot,

@@ -92,6 +92,7 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
     private String feePreviewKey="";
     private boolean feePreviewBusy;
     private android.widget.TextView feeCaption,maximumCaption;
+    private LinearLayout feeButton;
     private static final List<String> FEE_OPTIONS=List.of("economy","standard","priority","custom");
     private final ArrayList<LinearLayout> feeButtons=new ArrayList<>();
     private WalletDialog feePicker;
@@ -555,7 +556,7 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
         view=new JSONObject();review=new JSONObject();outcome=new JSONObject();selected=new JSONObject();
         clearNodeForm();scanned="";recipient="";amount="";query="";
         feePriority="standard";feeRate="";sendMaximum=false;
-        feePreview=new JSONObject();feePreviewKey="";feeCaption=null;maximumCaption=null;
+        feePreview=new JSONObject();feePreviewKey="";feeCaption=null;maximumCaption=null;feeButton=null;
         cycle.removeCallbacks(feePreviewJob);
         imagePick=null;recipientAfterUnlock="";localNetworkRetry=null;localNetworkResume=null;
         activityScroll=new WalletPane.ActivityPosition(0,0);
@@ -1273,8 +1274,13 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
 
     private JSONObject feeDraft(){
         return command("fee-preview","address",recipient.trim(),"amount",sendMaximum?"maximum":amount.trim(),
-            "feeRate",feeRate.trim(),"endpoint",profile.optString("endpoint"),
+            "feeRateCrn",feeRate.trim(),"endpoint",profile.optString("endpoint"),
             "spendable",number(view.optJSONObject("balance"),"spendable"));
+    }
+
+    void bindFeeButton(LinearLayout button){
+        feeButton=button;
+        showFeeCaption();
     }
 
     void bindMaximum(android.widget.TextView label){
@@ -1288,11 +1294,11 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
     }
 
     void editFeeDraft(){
-        if(screen!=SEND||isLocked()||profile.isNull("endpoint"))return;
+        if(screen!=SEND||isLocked())return;
         if(!feeDraft().toString().equals(feePreviewKey)){
             feePreview=new JSONObject();feePreviewKey="";
             cycle.removeCallbacks(feePreviewJob);
-            cycle.postDelayed(feePreviewJob,320);
+            if(!profile.isNull("endpoint"))cycle.postDelayed(feePreviewJob,320);
         }
         showFeeCaption();
     }
@@ -1339,10 +1345,19 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
             else value=hidden?"•••••":WalletPane.money(option.optString("amount"))+" CRN";
             maximumCaption.setText(getString(R.string.payment_maximum_value,value));
         }
+        if(feeButton!=null){
+            String title=feeTitle(feePriority);
+            ((android.widget.TextView)feeButton.getChildAt(0)).setText(title);
+            feeButton.setContentDescription("Network fee · "+title);
+        }
         if(feeCaption==null)return;
         String label;
         if(option!=null&&!option.isNull("fee")){
-            label=(option.optBoolean("example")?"Example fee (one input, two outputs) · ":"Estimated network fee · ")+feeAmount(option);
+            if(option.optBoolean("example"))label="Example fee for one input and two outputs.";
+            else if(!option.isNull("total")){
+                label="Estimated total debit · "+(hidden?"•••••":WalletPane.money(option.optString("total"))+" CRN");
+                if(!option.isNull("inputs"))label+=" · "+option.optInt("inputs")+" of 128 inputs";
+            }else label="Estimated network fee";
         }else if(option!=null){
             label="Estimate unavailable for this amount and fee rate.";
         }else if(feePreview.optBoolean("error")){
@@ -1395,7 +1410,7 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
             if(funding!=null){problem=funding.isNull("singlePayment")?"The available outputs cannot cover the amount and fee.":"One transaction cannot use that many outputs. Try a smaller amount.";}
             else{review=next;screen=REVIEW;}
         },"prepare","address",recipient.trim(),"amount",sendMaximum?"maximum":amount.trim(),
-            "feePriority",feePriority,"feeRate",feeRate.trim());
+            "feePriority",feePriority,"feeRateCrn",feeRate.trim());
     }
     void submitPayment(EditText password){
         if(busy||review.isNull("approval"))return;
@@ -1711,7 +1726,7 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
             case "payment-limit"->"This wallet has 128 unresolved payments. Check Activity before sending again.";
             case "payment-storage"->"The saved payments could not be checked. Review the wallet storage.";
             case "payment-in-progress"->"Another payment is being processed. Try again shortly.";
-            case "fee-rate-format","fee-rate-range"->"Enter a whole fee rate from 0 to 100,000,000 grains per kB.";
+            case "fee-rate-format","fee-rate-range"->"Enter 0.00000001 to 1 CRN per kB with up to eight decimal places.";
             case "fee-rate-below-policy"->"This fee is below the connected node’s relay minimum.";
             case "qr-empty","qr-image","qr-payload","qr-size"->"Choose a readable QR image under 2,048 pixels on both sides.";
             default->"Cairn couldn’t finish this action. Check the wallet and network, then retry.";
@@ -1848,7 +1863,7 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
             balanceFreshness(),balanceCached(),
             entries,review.optString("amount"),review.optString("fee"),review.optString("total"),review.optString("address"),problem);
         if(ink==null||ink.dark!=dark)ink=new Ink(this,dark);
-        feeCaption=null;maximumCaption=null;
+        feeCaption=null;maximumCaption=null;feeButton=null;
         var page=screen==LOCKED?unlockBackground:screen;
         var historyPosition=pane!=null&&page==ACTIVITY&&renderedPage==ACTIVITY?pane.activityPosition():null;
         int scrollPosition=pane!=null&&page==renderedPage&&network.equals(renderedNetwork)
@@ -1904,7 +1919,7 @@ public final class WalletActivity extends AppCompatActivity implements WalletPan
     private void walletPicker(){
         if(busy)return;
         var prompt=new WalletDialog(this,ink,"Choose wallet","");
-        controls.walletRows(ink,prompt.content,true);
+        controls.walletRows(ink,prompt.content);
         prompt.action("Create wallet",false,()->{closeDialog();setup("create-wallet");});
         prompt.action("Restore wallet",false,()->{closeDialog();setup("restore-wallet");});
         prompt.action("Close",false,this::closeDialog);

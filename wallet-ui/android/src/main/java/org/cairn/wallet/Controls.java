@@ -149,14 +149,26 @@ final class Controls {
 
     private void wallets(Ink ui,WalletPane pane,LinearLayout body){
         if(showStorageStatus(ui,body))return;
-        ui.add(body,ui.sectionTitle("Wallets",22),0);
-        walletRows(ui,body,false);
-        var actions=box(ui,body,"Add wallet");
-        button(ui,actions,"Create wallet",WALLET,true,()->owner.setup("create-wallet"));
-        button(ui,actions,"Restore wallet",RECEIVE,false,()->owner.setup("restore-wallet"));
+        var heading=ui.row();
+        ui.expand(heading,ui.sectionTitle("Wallets",21));
+        heading.addView(ui.label(owner.networkTitle(),13,ui.p.quiet(),true));
+        ui.add(body,heading,0);
+        walletRows(ui,body);
+        var config=owner.getResources().getConfiguration();
+        var create=ui.button("Create wallet",WALLET,true,()->owner.setup("create-wallet"));
+        var restore=ui.button("Restore wallet",BACKUP,false,()->owner.setup("restore-wallet"));
+        if(config.screenWidthDp>=360&&config.fontScale<=1.2f){
+            var actions=ui.row();
+            ui.adjacent(actions,create,true);
+            ui.adjacent(actions,restore,true);
+            ui.add(body,actions,Ink.SECTION_GAP);
+        }else{
+            ui.add(body,create,Ink.SECTION_GAP);
+            ui.add(body,restore,Ink.INLINE_GAP);
+        }
     }
 
-    void walletRows(Ink ui,LinearLayout body,boolean inDialog){
+    void walletRows(Ink ui,LinearLayout body){
         String issue=owner.profile.optString("walletDirectoryIssue","");
         if(!issue.isEmpty()&&!issue.equals("null"))
             ui.add(body,ui.signal(WalletActivity.message(issue),ui.p.amber(),13),6);
@@ -165,7 +177,6 @@ final class Controls {
             ui.add(body,ui.label("No wallets found. Add a .wallet file to the wallet directory, or create or restore one.",13,ui.p.quiet(),false),6);
             return;
         }
-        boolean compact=inDialog||owner.getResources().getConfiguration().screenWidthDp<390;
         for(int pass=0;pass<2;pass++){
             boolean current=pass==0;
             for(int i=0;i<list.length();i++){
@@ -200,8 +211,7 @@ final class Controls {
                 copy.setEnabled(!address.isEmpty());
                 if(address.isEmpty())copy.setAlpha(.45f);
                 controls.addView(copy);
-                if(compact){
-                    controls.addView(ui.iconButton(MORE,"Manage "+name,()->{
+                controls.addView(ui.iconButton(MORE,"Manage "+name,()->{
                         owner.dismissWalletPicker();
                         owner.choice(name,List.of("Rename wallet","Back up wallet","Delete wallet"),index->{
                             switch(index){
@@ -210,12 +220,7 @@ final class Controls {
                                 case 2->owner.removeWallet(row);
                             }
                         });
-                    }));
-                }else{
-                controls.addView(ui.iconButton(PENCIL,"Rename "+name,()->owner.rename(row,true)));
-                controls.addView(ui.iconButton(BACKUP,"Back up "+name,()->owner.backup(row)));
-                controls.addView(ui.iconButton(TRASH,"Permanently delete "+name,ui.p.red(),()->owner.removeWallet(row)));
-                }
+                }));
                 ui.add(panel,line,0);
                 ui.add(body,panel,5);
             }
@@ -348,19 +353,27 @@ final class Controls {
     }
 
     private void send(Ink ui,WalletPane pane,LinearLayout body){
-        ui.add(body,ui.sectionTitle("Step 1 of 3",13),2);
-        var details=box(ui,body,"Payment details");
-        description(ui,details,owner.profile.optString("name")+" · "+owner.networkTitle());
-        String balance=owner.funds();
-        pane.pair(details,"Available balance",owner.hidden?"•••••":WalletPane.money(balance),true);
-        field(ui,details,"Recipient address",owner.recipient,InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_MULTI_LINE,value->{owner.recipient=value;owner.editFeeDraft();});
+        var header=ui.row();
+        ui.expand(header,ui.sectionTitle("Send CRN",21));
+        header.addView(ui.label("Step 1 of 3",13,ui.p.quiet(),false));
+        ui.add(body,header,2);
+        var details=ui.card(12);
+        ui.add(body,details,Ink.SECTION_GAP);
+        var recipient=field(ui,details,"Recipient address",owner.recipient,InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_MULTI_LINE,value->{owner.recipient=value;owner.editFeeDraft();});
+        recipient.setHint("Paste a "+owner.networkTitle()+" address");
+        recipient.setMinLines(2);
         var tools=ui.row();
         ui.adjacent(tools,ui.button("Scan address",SCAN,false,owner::startScan),true);
         ui.adjacent(tools,ui.button("Recipients",null,false,owner::recipients),true);
         ui.add(details,tools,6);
+        details=ui.card(12);
+        details.setBackground(ui.surface(ui.p.balanceFill(),Ink.CARD_RADIUS,0));
+        ui.add(body,details,Ink.SECTION_GAP);
+        pane.pair(details,"Available",owner.hidden?"•••••":WalletPane.money(owner.funds())+" CRN",true);
+        ui.rule(details,8);
         if(!owner.sendMaximum)field(ui,details,"Amount in CRN",owner.amount,InputType.TYPE_CLASS_NUMBER|InputType.TYPE_NUMBER_FLAG_DECIMAL,value->{owner.amount=value;owner.editFeeDraft();});
         else {
-            var maximum=ui.figures("",15,ui.p.text(),true);
+            var maximum=ui.figures("",17,ui.p.balanceInk(),true);
             ui.add(details,maximum,6);
             owner.bindMaximum(maximum);
         }
@@ -368,17 +381,22 @@ final class Controls {
             owner.sendMaximum=!owner.sendMaximum;owner.render();
         });
         String priority=owner.feePriority;
-        button(ui,details,"Network fee · "+Character.toUpperCase(priority.charAt(0))+priority.substring(1),null,false,owner::chooseFee);
-        if(priority.equals("custom"))field(ui,details,"Fee rate (grains/kB)",owner.feeRate,InputType.TYPE_CLASS_NUMBER,value->{owner.feeRate=value;owner.editFeeDraft();});
+        var fee=ui.button("Network fee",null,false,owner::chooseFee);
+        ui.add(body,fee,Ink.SECTION_GAP);
+        owner.bindFeeButton(fee);
+        if(priority.equals("custom")){
+            var rate=field(ui,body,"Fee rate (CRN/kB)",owner.feeRate,InputType.TYPE_CLASS_NUMBER|InputType.TYPE_NUMBER_FLAG_DECIMAL,value->{owner.feeRate=value;owner.editFeeDraft();});
+            rate.setHint("0.00000001 to 1 CRN per 1,024 bytes");
+        }
         if(!owner.profile.isNull("endpoint")){
             var quote=ui.label("",13,ui.p.quiet(),false);
             quote.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-            ui.add(details,quote,8);owner.bindFeeCaption(quote);
+            ui.add(body,quote,6);owner.bindFeeCaption(quote);
         }
         if(owner.profile.isNull("endpoint")){
-            description(ui,details,"Connect a node to review the network fee and submit a payment.");
-            button(ui,details,"Open Network",NETWORK,false,()->owner.navigate(WalletPane.Screen.NETWORK));
-        }else button(ui,details,owner.busy?"Preparing…":"Review payment",null,true,owner::prepare);
+            description(ui,body,"Connect a node to review the network fee and submit a payment.");
+            button(ui,body,"Open Network",NETWORK,false,()->owner.navigate(WalletPane.Screen.NETWORK));
+        }else button(ui,body,owner.busy?"Preparing…":"Review payment",null,true,owner::prepare);
     }
 
     private void authorize(Ink ui,WalletPane pane,LinearLayout body){
@@ -431,8 +449,13 @@ final class Controls {
     }
 
     private void receive(Ink ui,LinearLayout body){
-        var panel=box(ui,body,"Receiving address");
-        description(ui,panel,owner.profile.optString("name")+" · "+owner.networkTitle());
+        ui.add(body,ui.sectionTitle("Receive CRN",21),2);
+        var panel=ui.card(12);
+        ui.add(body,panel,Ink.SECTION_GAP);
+        var identity=ui.row();
+        ui.expand(identity,ui.label(owner.profile.optString("name"),15,ui.p.text(),true));
+        identity.addView(ui.label(owner.networkTitle(),13,ui.p.quiet(),true));
+        ui.add(panel,identity,0);
         String address=owner.profile.optString("address");
         if(address.isEmpty()){description(ui,panel,"Unlock your wallet to view its receiving address.");return;}
         try{
@@ -447,11 +470,12 @@ final class Controls {
             qr.setContentDescription("Receiving address QR code");qr.setScaleType(ImageView.ScaleType.FIT_CENTER);
             var size=new LinearLayout.LayoutParams(-1,ui.dp(246));size.topMargin=ui.dp(14);qr.setLayoutParams(size);panel.addView(qr);
         }catch(com.google.zxing.WriterException error){description(ui,panel,"QR code could not be generated.");}
-        var addressRow=ui.row();
-        ui.expand(addressRow,ui.identifier(address));
-        addressRow.addView(ui.iconButton(COPY,"Copy receiving address",()->owner.copy(address,"Address copied")));
-        ui.add(panel,addressRow,11);
-        button(ui,panel,"Share address",null,false,()->owner.share(address));
+        description(ui,panel,"Receiving address");
+        ui.add(panel,ui.identifier(address),5);
+        var actions=ui.row();
+        ui.adjacent(actions,ui.button("Copy address",COPY,true,()->owner.copy(address,"Address copied")),true);
+        ui.adjacent(actions,ui.button("Share address",null,false,()->owner.share(address)),true);
+        ui.add(panel,actions,Ink.SECTION_GAP);
     }
 
     void clearReceivingCode(){
@@ -480,8 +504,9 @@ final class Controls {
     }
 
     private void settings(Ink ui,LinearLayout body){
-        ui.add(body,ui.sectionTitle("Settings",22),0);
-        var appearance=box(ui,body,"Appearance");
+        var appearance=ui.card(12);
+        ui.add(body,appearance,Ink.SECTION_GAP);
+        ui.add(appearance,ui.sectionTitle("Appearance",15),0);
         var config=owner.getResources().getConfiguration();
         boolean inline=config.screenWidthDp>=360&&config.fontScale<=1.2f;
         var choices=inline?ui.row():appearance;
@@ -492,14 +517,19 @@ final class Controls {
             else ui.add(appearance,control,Ink.INLINE_GAP);
         }
         if(inline)ui.add(appearance,choices,Ink.INLINE_GAP);
-        var directory=box(ui,body,"Wallet directory");
-        button(ui,directory,"Directory network: "+WalletActivity.networkTitle(owner.directoryTarget()),null,false,owner::chooseDirectoryNetwork);
+        var directory=ui.card(12);
+        ui.add(body,directory,Ink.SECTION_GAP);
+        var scope=ui.row();
+        ui.expand(scope,ui.sectionTitle("Wallet directory",15));
+        scope.addView(ui.button(WalletActivity.networkTitle(owner.directoryTarget()),null,false,owner::chooseDirectoryNetwork));
+        ui.add(directory,scope,0);
         var folder=owner.directoryInfo();
         description(ui,directory,folder.optString("walletDirectory",owner.busy?"Loading wallet directory…":"Wallet directory unavailable"));
         String issue=folder.optString("walletDirectoryIssue","");
         if(!issue.isEmpty()&&!issue.equals("null")) ui.add(directory,ui.signal(WalletActivity.message(issue),ui.p.amber(),13),6);
         button(ui,directory,"Change directory",null,false,owner::chooseWalletDirectory);
-        var sync=box(ui,body,"Synchronization");
+        var sync=ui.card(12);
+        ui.add(body,sync,Ink.SECTION_GAP);
         var all=new androidx.appcompat.widget.SwitchCompat(owner);
         all.setText(R.string.sync_all_wallets);
         all.setTextColor(ui.p.text());
@@ -509,8 +539,8 @@ final class Controls {
         all.setChecked(owner.profile.optBoolean("syncAllWallets",true));
         all.setEnabled(!owner.busy&&!owner.profile.optString("network").isEmpty());
         all.setOnCheckedChangeListener((control,enabled)->owner.setSyncAllWallets(enabled));
-        ui.add(sync,all,8);
-        description(ui,sync,"Scan known wallets on the current network with a Public or Trusted connection.");
+        ui.add(sync,all,0);
+        description(ui,sync,"Scans this network with a Public or Trusted connection.");
         var background=new androidx.appcompat.widget.SwitchCompat(owner);
         background.setText(R.string.background_sync);
         background.setTextColor(ui.p.text());
@@ -523,7 +553,7 @@ final class Controls {
             owner.render();
         });
         ui.add(sync,background,8);
-        description(ui,sync,"Android schedules periodic scans for Public and Trusted connections. Authorized nodes require an unlocked wallet.");
+        description(ui,sync,"Android schedules periodic scans. Authorized nodes require an unlocked wallet.");
         if(WalletSyncJob.enabled(owner)&&WalletSyncJob.supported(owner.profile)){
             boolean active=WalletSyncService.running();
             button(ui,sync,active?"Stop continuous sync":"Sync continuously",null,false,owner::toggleContinuousSync);
@@ -539,11 +569,11 @@ final class Controls {
         alerts.setOnCheckedChangeListener((control,enabled)->owner.setTransactionNotifications(enabled));
         ui.add(sync,alerts,8);
         description(ui,sync,"Get a private alert for new confirmed payments. Delivery depends on the next scan.");
-        var privacy=box(ui,body,"Privacy and security");
+        var privacy=ui.card(12);
+        ui.add(body,privacy,Ink.SECTION_GAP);
         button(ui,privacy,owner.hidden?"Show balances":"Hide balances",EYE,false,()->owner.action("visibility"));
         description(ui,privacy,"The wallet locks when the app goes to the background.");
-        var about=box(ui,body,"About CAIRN");
-        description(ui,about,"Wallet "+BuildConfig.VERSION_NAME);
+        ui.add(body,ui.label("Cairn Wallet "+BuildConfig.VERSION_NAME,12,ui.p.quiet(),false),Ink.SECTION_GAP);
     }
 
     private void activity(Ink ui,LinearLayout body){

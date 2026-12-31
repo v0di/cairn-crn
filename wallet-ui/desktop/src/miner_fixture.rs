@@ -90,6 +90,16 @@ fn example(screen: Screen, appearance: egui::ThemePreference) -> MinerApp {
         id: [0x5a; 64],
     });
     app.screen = screen;
+    if screen == Screen::Activity {
+        app.expanded_block = Some([0xaf; 64]);
+    }
+    if screen == Screen::Connections {
+        app.endpoints.push(Peer {
+            network: app.network,
+            endpoint: "[::1]:49372".parse().expect("fixture endpoint"),
+            id: [0x71; 64],
+        });
+    }
     app.appearance = appearance;
     app.cpu_capacity = 8;
     app.workers = 4;

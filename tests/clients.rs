@@ -1812,9 +1812,30 @@ fn public_wallet_verifies_and_reserves_payments_without_an_authorized_identity()
         assert_eq!(quote["example"], false);
         assert_eq!(quote["amount"], review["amount"]);
         assert_eq!(quote["fee"], review["fee"]);
+        assert_eq!(quote["total"], review["total"]);
+        assert_eq!(quote["inputs"], review["inputs"]);
         let grains = |field: &str| review[field].as_str().unwrap().parse::<u64>().unwrap();
         assert_eq!(grains("amount") + grains("fee"), spendable - 10_000_000_000);
     }
+    let crn = wallet
+        .execute(
+            json!({"op":"fee-preview","address":"","amount":"maximum","feeRateCrn":"0.00000010"}),
+            &[],
+        )
+        .unwrap();
+    assert_eq!(crn["options"]["custom"], preview["options"]["custom"]);
+    let quoted = wallet.execute(
+        json!({"op":"prepare","address":destination,"amount":"maximum","feePriority":"custom","feeRateCrn":"0.00000010"}),
+        &[],
+    ).unwrap();
+    assert_eq!(quoted["total"], crn["options"]["custom"]["total"]);
+    assert_eq!(quoted["fee"], crn["options"]["custom"]["fee"]);
+    let example = wallet
+        .execute(json!({"op":"fee-preview","address":"","amount":""}), &[])
+        .unwrap();
+    assert_eq!(example["options"]["standard"]["example"], true);
+    assert!(example["options"]["standard"]["total"].is_null());
+    assert!(example["options"]["standard"]["inputs"].is_null());
     assert!(
         wallet
             .execute(

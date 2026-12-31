@@ -1255,46 +1255,45 @@ fn network(app: &mut NodeApp, ui: &mut Ui, theme: Theme) {
 }
 
 fn settings(app: &mut NodeApp, ui: &mut Ui, theme: Theme) {
-    style::card(ui, theme, 16, |ui| {
-        icon_label(ui, theme, Icon::Settings, "Appearance");
-        style::control_row(ui, |ui| {
-            for (label, preference) in [
-                ("System", egui::ThemePreference::System),
-                ("Light", egui::ThemePreference::Light),
-                ("Dark", egui::ThemePreference::Dark),
-            ] {
-                if style::action(
-                    ui,
-                    theme,
-                    label,
-                    None,
-                    app.appearance == preference,
-                    vec2(0., 34.),
-                )
-                .clicked()
-                {
-                    app.appearance = preference;
-                    ui.ctx().set_theme(preference);
-                }
+    if let Some(preference) = style::appearance(ui, theme, app.appearance) {
+        app.appearance = preference;
+        ui.ctx().set_theme(preference);
+    }
+    style::card(ui, theme, 12, |ui| {
+        let wide = ui.available_width() >= 510.;
+        let info = |ui: &mut Ui| {
+            ui.label(style::heading("Cairn Node", 15., theme.ink));
+            ui.label(
+                RichText::new(format!(
+                    "Version {} · {} saved profiles",
+                    env!("CARGO_PKG_VERSION"),
+                    app.nodes.0.len()
+                ))
+                .color(theme.quiet),
+            );
+        };
+        let mut button = |ui: &mut Ui| {
+            if style::action(
+                ui,
+                theme,
+                "Manage permissions",
+                Some(Icon::Network),
+                false,
+                vec2(200., 34.),
+            )
+            .clicked()
+            {
+                app.screen = Screen::Network;
             }
-        });
-    });
-    ui.add_space(8.);
-    style::card(ui, theme, 16, |ui| {
-        icon_label(ui, theme, Icon::Dashboard, "Cairn Node");
-        row(ui, theme, "Version", env!("CARGO_PKG_VERSION"));
-        row(ui, theme, "Saved profiles", &app.nodes.0.len().to_string());
-        if style::action(
-            ui,
-            theme,
-            "Manage node permissions",
-            Some(Icon::Network),
-            false,
-            vec2(0., 34.),
-        )
-        .clicked()
-        {
-            app.screen = Screen::Network;
+        };
+        if wide {
+            ui.horizontal(|ui| {
+                ui.vertical(info);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), button);
+            });
+        } else {
+            info(ui);
+            button(ui);
         }
     });
 }

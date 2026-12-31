@@ -33,7 +33,7 @@ private enum WorkspaceError: LocalizedError {
         case "phone-protocol": return "This address does not serve the current Cairn wallet protocol."
         case "name-length-or-character": return "Enter a name from 1 to 48 characters."
         case "payment-review-expired", "payment-review-changed": return "Review the payment again before authorizing."
-        case "fee-rate-format", "fee-rate-range": return "Enter a whole fee rate from 0 to 100,000,000 grains per kB."
+        case "fee-rate-format", "fee-rate-range": return "Enter 0.00000001 to 1 CRN per kB with up to eight decimal places."
         case "fee-rate-below-policy": return "This fee is below the connected node’s relay minimum."
         case "payment-limit": return "This wallet has 128 unresolved payments. Check Activity before sending again."
         case "payment-in-progress": return "Another payment is being processed. Try again shortly."
@@ -230,7 +230,7 @@ private final class WalletWorkspace: ObservableObject {
     func previewFees(address: String, amount: String, rate: String) async -> [String: Any]? {
         guard opened, !loading, endpoint != nil, let access else { return nil }
         let stamp = revision
-        let result = try? await send(access, op: "fee-preview", fields: ["address": address, "amount": amount, "feeRate": rate], secret: Data())
+        let result = try? await send(access, op: "fee-preview", fields: ["address": address, "amount": amount, "feeRateCrn": rate], secret: Data())
         guard revision == stamp, !Task.isCancelled else { return nil }
         return result?["options"] as? [String: Any]
     }
@@ -1266,14 +1266,23 @@ private struct WorkspaceScreen: View {
                 action("New payment") { clearDraft() }
             } else if let review {
                 Text("Review and authorize").font(.title2.bold())
+                HStack { Text(model.wallet["name"] as? String ?? "Wallet"); Spacer(); Text(network.capitalized) }
+                identifier("Recipient", review["address"] as? String ?? "")
+                Divider()
+                Text("Total debit").foregroundStyle(colors.quiet)
+                number(review, "total", large: true)
+                Divider()
                 HStack { Text(review["maximum"] as? Bool == true ? "Maximum" : "Amount"); Spacer(); number(review, "amount") }
                 HStack { Text("Network fee"); Spacer(); number(review, "fee") }
+                if let inputs = review["inputs"] as? Int {
+                    HStack { Text("Inputs used"); Spacer(); Text("\(inputs) of 128") }
+                }
                 if let selection = review["feeSelection"] as? [String: Any] {
                     if let priority = selection["priority"] as? String {
                         HStack { Text("Fee option"); Spacer(); Text(priority.capitalized) }
                     }
-                    if let rate = review["feeRate"] as? String {
-                        HStack { Text("Effective fee rate"); Spacer(); Text("\(rate) grains/kB") }
+                    if let rate = review["feeRate"] as? String, let value = feeText(["fee": rate]) {
+                        HStack { Text("Effective fee rate"); Spacer(); Text(value + "/kB") }
                     }
                     if let blocks = selection["targetBlocks"] as? Int {
                         let provisional = selection["provisional"] as? Bool ?? true
@@ -1290,8 +1299,7 @@ private struct WorkspaceScreen: View {
                         Text(warning).foregroundStyle(colors.warning)
                     }
                 }
-                HStack { Text("Total debit"); Spacer(); number(review, "total") }
-                identifier("Recipient", review["address"] as? String ?? "")
+
                 CredentialField(password: $password, colors: colors) { authorizeSend(review) }
                 action("Authorize and send", primary: true) { authorizeSend(review) }
                 action("Edit payment") { Task { _ = await model.call("cancel"); self.review = nil; password = "" } }
@@ -1365,10 +1373,14 @@ private struct WorkspaceScreen: View {
                     if !Task.isCancelled { feeOptions = options ?? [:] }
                 }
                 if feePriority == "custom" {
-                    field("Fee rate (grains/kB)", text: $feeRate, decimal: false)
+                    field("Fee rate (CRN/kB)", text: $feeRate, decimal: true)
                 }
                 if model.endpoint != nil {
-                    Text(feeSummary).font(.footnote).foregroundStyle(colors.quiet)
+                    if let option = feeOptions?[feePriority] as? [String: Any], option["total"] is String {
+                        HStack { Text("Estimated total debit"); Spacer(); number(option, "total") }
+                    } else {
+                        Text(feeSummary).font(.footnote).foregroundStyle(colors.quiet)
+                    }
                 }
                 if model.endpoint == nil {
                     Text("Connect a node before reviewing a payment.").foregroundStyle(colors.warning)
@@ -1379,7 +1391,7 @@ private struct WorkspaceScreen: View {
                             if let prepared = await model.call("prepare", fields:["address":recipient.trimmingCharacters(in:.whitespacesAndNewlines),
                                                                   "amount":amount.trimmingCharacters(in:.whitespacesAndNewlines),
                                                                   "feePriority":feePriority,
-                                                                  "feeRate":feeRate.trimmingCharacters(in:.whitespacesAndNewlines)]) {
+                                                                  "feeRateCrn":feeRate.trimmingCharacters(in:.whitespacesAndNewlines)]) {
                                 if let funds = prepared["funding"] as? [String:Any] {
                                     model.error = funds["singlePayment"] is String
                                         ? "This payment needs more inputs than one transaction permits."
