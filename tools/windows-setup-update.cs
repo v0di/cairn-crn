@@ -17,6 +17,7 @@ internal static class CairnSetupUpdate
 
     private sealed class Update
     {
+        internal string Edition;
         internal Uri Url;
         internal long Size;
         internal string Sha256;
@@ -84,7 +85,10 @@ internal static class CairnSetupUpdate
                         child.WaitForExit();
                         return 30;
                     }
-                    return child.ExitCode == 0 ? 10 : 30;
+                    if (child.ExitCode != 0)
+                        return 30;
+                    Console.WriteLine(update.Edition);
+                    return 10;
                 }
             }
         }
@@ -138,21 +142,23 @@ internal static class CairnSetupUpdate
         if (Version.Parse(edition) <= current)
             return null;
 
-        string name = "Cairn-" + edition + "-windows-x64-unsigned-setup.exe";
-        string url = Releases + tag + "/" + name;
+        const string name = "Cairn-Windows-Setup.exe";
+        string legacyName = "Cairn-" + edition + "-windows-x64-unsigned-setup.exe";
         Update update = null;
         foreach (object item in (object[])release["assets"])
         {
             var asset = (Dictionary<string, object>)item;
-            if ((string)asset["name"] != name)
+            string attachment = (string)asset["name"];
+            if (attachment != name && attachment != legacyName)
                 continue;
+            string url = Releases + tag + "/" + attachment;
             object size = asset["size"];
             Match digest = Digest.Match(asset["digest"] as string ?? "");
             if (!(size is int) || (int)size < 1 || (int)size > 128L * 1024 * 1024 ||
                 !digest.Success || (string)asset["state"] != "uploaded" ||
                 (string)asset["browser_download_url"] != url || update != null)
                 throw new InvalidDataException("Unverified Windows release attachment");
-            update = new Update { Url = new Uri(url), Size = (int)size, Sha256 = digest.Groups[1].Value };
+            update = new Update { Edition = edition, Url = new Uri(url), Size = (int)size, Sha256 = digest.Groups[1].Value };
         }
         if (update == null)
             throw new InvalidDataException("Windows release attachment missing");

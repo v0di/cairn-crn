@@ -1,6 +1,8 @@
 # Cairn release status
 
-The 0.10.0 development branch uses fresh identities and genesis blocks for all networks. Use a new node directory, create a new wallet and reconfigure the miner. Old chain balances and encrypted wallet files belong to the prior networks. The application stores its new profiles separately. See [validation](VALIDATION_REPORT.md) and [protocol](PROTOCOL.md).
+Cairn 0.10.1 updates Windows Setup, shows installed and setup versions, refreshes shortcuts and adds an uninstall option. Use the new `Cairn-Windows-Setup.exe` once to transition from an older installer. The Windows applications show the version in Settings and in their executable properties. Existing 0.10.0 profiles use the same chains and wallet format.
+
+Cairn 0.10.0 introduced fresh identities and genesis blocks for all networks. Use a new node directory, create a new wallet and reconfigure the miner. Old chain balances and encrypted wallet files belong to the prior networks. The application stores its new profiles separately. See [validation](VALIDATION_REPORT.md) and [protocol](PROTOCOL.md).
 
 The current validation workflow runs a bounded network endurance check against the active protocol, adds Linux storage fault checks, and exercises the privacy scanner on Windows. See [verification entry points](BUILD.md#peer-stability-and-storage-faults) for local commands and the workload that replaces the retired peer-stability script.
 

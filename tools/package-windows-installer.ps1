@@ -30,6 +30,9 @@ foreach ($name in $products) {
     if ($exe.PSIsContainer -or ($exe.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
         throw "Expected a regular executable file: $name"
     }
+    if ($name -like '*-desktop.exe' -and $exe.VersionInfo.ProductVersion -cne $edition.version) {
+        throw "Unexpected desktop product version for $name"
+    }
     $reader = [IO.BinaryReader]::new($exe.OpenRead())
     try {
         if ($reader.BaseStream.Length -lt 70 -or $reader.ReadUInt16() -ne 0x5a4d) {
@@ -65,7 +68,7 @@ if ($InstallerFixture) {
     $fixtureCompilerOptions += '/define:INSTALL_FIXTURE'
     $fixtureSetupOptions += '/DCAIRN_INSTALL_FIXTURE'
 }
-& $managedCompiler /nologo /target:exe /platform:x64 /optimize+ /warnaserror+ @fixtureCompilerOptions "/out:$fileInstaller" (Join-Path $PSScriptRoot 'windows-install-files.cs')
+& $managedCompiler /nologo /target:exe /platform:x64 /optimize+ /warnaserror+ /reference:Microsoft.CSharp.dll @fixtureCompilerOptions "/out:$fileInstaller" (Join-Path $PSScriptRoot 'windows-install-files.cs')
 if ($LASTEXITCODE -or !(Test-Path -LiteralPath $fileInstaller -PathType Leaf)) { throw 'Setup file installer compilation failed' }
 $manifestPath = Join-Path $payload 'SHA256SUMS'
 Get-ChildItem -LiteralPath $payload -File | Sort-Object Name | ForEach-Object {
@@ -74,10 +77,13 @@ Get-ChildItem -LiteralPath $payload -File | Sort-Object Name | ForEach-Object {
 & (Join-Path $PSScriptRoot 'privacy.ps1') -Path $payload | Out-Host
 
 $build = (Get-FileHash -LiteralPath $manifestPath).Hash.Substring(0,16).ToLowerInvariant()
-$name = if ($InstallerFixture) { 'Cairn-Windows-Setup-TEST-ONLY.exe' } else { "Cairn-$($edition.version)-windows-x64-unsigned-setup.exe" }
+$name = if ($InstallerFixture) { 'Cairn-Windows-Setup-TEST-ONLY.exe' } else { 'Cairn-Windows-Setup.exe' }
 $installer = Join-Path $output $name
 & $compiler /V2 /WX /NOCONFIG /INPUTCHARSET UTF8 @fixtureSetupOptions "/DCAIRN_VERSION=$($edition.version)" "/DCAIRN_BUILD=$build" "/DCAIRN_PAYLOAD=$payload" "/DCAIRN_OUTPUT=$installer" (Join-Path $PSScriptRoot 'windows-installer.nsi')
 if ($LASTEXITCODE -or !(Test-Path -LiteralPath $installer -PathType Leaf)) { throw 'NSIS installer compilation failed' }
+if ((Get-Item -LiteralPath $installer).VersionInfo.ProductVersion -cne $edition.version) {
+    throw 'Installer version metadata does not match the release'
+}
 $digest = (Get-FileHash -LiteralPath $installer).Hash.ToLowerInvariant()
 Copy-Item -LiteralPath $manifestPath -Destination (Join-Path $output 'PAYLOAD-SHA256SUMS')
 "$digest  $name" | Set-Content -LiteralPath (Join-Path $output 'SHA256SUMS') -Encoding ascii

@@ -45,11 +45,14 @@ pwsh ./tools/verify-networks.ps1 -Exe ./target/release/cairn.exe -NetworkTest $N
 
 The check verifies all three genesis archives and their expected work, rejects foreign networks without changing the archive, then exercises real loopback node processes through the integration suite.
 
-## Windows installer candidate
+## Windows installer
 
 Build the seven Windows x64 executables from one source revision. Place the
 core CLI commands and three desktop programs in one verified binary directory.
 Use the NSIS 3.13 command-line compiler and the Windows .NET Framework compiler.
+Desktop builds use the Windows SDK resource compiler on MSVC (set `RC` to
+override its location) or GNU windres. Check each app's version in Settings
+or in Windows Properties under Details.
 The builder tests the update helper, verifies executable architecture, scans the
 payload for private data and machine paths, and records both payload and installer
 checksums. [NSIS MakeNSIS documentation](https://nsis.sourceforge.io/Docs/Chapter3.html)
@@ -58,6 +61,11 @@ checksums. [NSIS MakeNSIS documentation](https://nsis.sourceforge.io/Docs/Chapte
 $Revision = git rev-parse HEAD
 pwsh ./tools/package-windows-installer.ps1 -MakeNsis $MakeNsis -BinDirectory $WindowsBinaries -SourceRevision $Revision -Destination ./dist/windows-setup
 ```
+
+Download `Cairn-Windows-Setup.exe` from the latest stable release. The filename
+stays the same across releases. Setup shows its version and, for an installed
+copy, the existing version and directory. If you use Setup from 0.10.0 or
+earlier, download the new installer once to switch to the new filename.
 
 Setup offers separate Wallet, Node, Miner, and command-line tool choices. Start menu
 and desktop shortcuts are independent options for the chosen desktop apps. Fresh
@@ -74,8 +82,11 @@ copy explicitly. Setup refuses downgrades and occupied folders it cannot identif
 An older portable or unregistered copy has no version registration for a safe
 upgrade. Install it to a new folder or use Windows Setup for future updates.
 
-An update changes Setup-managed application files and keeps its Windows
-registration and shortcut locations. Wallets, node databases, settings and
+An update keeps the Windows registration and refreshes the selected shortcuts
+with the new version, for example `Cairn Wallet 0.10.1`. Installed program
+filenames stay stable. To remove a recognized installation, choose **Uninstall
+Cairn** on the first page and confirm the version and directory. Setup removes
+its programs and shortcuts. Wallets, node databases, settings and
 unrelated files are outside the replacement set. If an upgrade is interrupted,
 rerun Setup for that installation to recover the file transaction.
 

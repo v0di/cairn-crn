@@ -6,7 +6,14 @@ Unicode true
 !include "x64.nsh"
 !include "WordFunc.nsh"
 
-Name "Cairn ${CAIRN_VERSION}"
+Name "Cairn"
+Caption "Cairn Setup"
+VIProductVersion "${CAIRN_VERSION}.0"
+VIAddVersionKey "ProductName" "Cairn Setup"
+VIAddVersionKey "LegalCopyright" "Copyright (c) 2026 Cairn contributors"
+VIAddVersionKey "FileDescription" "Cairn Windows Setup"
+VIAddVersionKey "FileVersion" "${CAIRN_VERSION}"
+VIAddVersionKey "ProductVersion" "${CAIRN_VERSION}"
 OutFile "${CAIRN_OUTPUT}"
 !ifdef CAIRN_INSTALL_FIXTURE
     !define CAIRN_DEFAULT "$TEMP\Cairn Setup Fixture\Current"
@@ -28,21 +35,16 @@ UninstPage instfiles
 
 !ifdef CAIRN_INSTALL_FIXTURE
     !define CAIRN_UNINSTALL_ROOT "Software\CairnInstallerFixture\Uninstall"
-    !define CAIRN_MENU_BASE "$SMPROGRAMS\Cairn Setup Fixture"
-    !define CAIRN_DESKTOP_BASE "$DESKTOP\Cairn Setup Fixture"
 !else
     !define CAIRN_UNINSTALL_ROOT "Software\Microsoft\Windows\CurrentVersion\Uninstall"
-    !define CAIRN_MENU_BASE "$SMPROGRAMS"
-    !define CAIRN_DESKTOP_BASE "$DESKTOP"
 !endif
 !define CAIRN_KEY "${CAIRN_UNINSTALL_ROOT}\Cairn-$Registration"
-!define CAIRN_MENU "${CAIRN_MENU_BASE}\Cairn $ShortcutVersion ($Registration)"
-!define CAIRN_DESKTOP "${CAIRN_DESKTOP_BASE}\Cairn $ShortcutVersion ($Registration)"
 
 Var CairnStage
 Var Integrate
 Var AutoUpdate
 Var UpdateCheckbox
+Var RemoveButton
 Var Mask
 Var HandedOff
 Var DesktopShortcut
@@ -91,7 +93,7 @@ Section "-Prepare"
         Pop $0
         Pop $1
         ${If} $0 == 10
-            DetailPrint "The verified newer version was installed."
+            DetailPrint "Installed the verified Cairn $1 update."
             StrCpy $HandedOff 1
             Goto finished
         ${ElseIf} $0 == 20
@@ -119,7 +121,7 @@ Section "-Prepare"
             SetErrorLevel 1
             Abort
         ${EndIf}
-        DetailPrint "Updating Cairn $PreviousVersion in $INSTDIR"
+        DetailPrint "Cairn $PreviousVersion to ${CAIRN_VERSION} in $INSTDIR"
     ${ElseIf} $TargetState != "New"
         Goto conflicting_path
     ${EndIf}
@@ -178,25 +180,6 @@ SectionEnd
 Section /o "Create desktop shortcuts" Desktop
 SectionEnd
 
-!macro AppShortcut FileName Title Bit
-    IntOp $0 $Mask & ${Bit}
-    ${If} $0 != 0
-    ${AndIf} $MenuShortcut == 1
-        CreateShortCut "${CAIRN_MENU}\Cairn ${Title}.lnk" "$INSTDIR\${FileName}"
-        IfErrors integration_failed
-    ${ElseIf} ${FileExists} "${CAIRN_MENU}\Cairn ${Title}.lnk"
-        Delete "${CAIRN_MENU}\Cairn ${Title}.lnk"
-        IfErrors integration_failed
-    ${EndIf}
-    ${If} $0 != 0
-    ${AndIf} $DesktopShortcut == 1
-        CreateShortCut "${CAIRN_DESKTOP} ${Title}.lnk" "$INSTDIR\${FileName}"
-        IfErrors integration_failed
-    ${ElseIf} ${FileExists} "${CAIRN_DESKTOP} ${Title}.lnk"
-        Delete "${CAIRN_DESKTOP} ${Title}.lnk"
-        IfErrors integration_failed
-    ${EndIf}
-!macroend
 
 Section "-Commit"
     ${If} $HandedOff == 1
@@ -215,7 +198,7 @@ Section "-Commit"
     WriteUninstaller "$CairnStage\Uninstall.exe"
     IfErrors failed
     WriteINIStr "$CairnStage\Cairn.setup.ini" "Install" "Registration" "$Registration"
-    WriteINIStr "$CairnStage\Cairn.setup.ini" "Install" "ShortcutVersion" "$ShortcutVersion"
+    WriteINIStr "$CairnStage\Cairn.setup.ini" "Install" "ShortcutVersion" "${CAIRN_VERSION}"
     WriteINIStr "$CairnStage\Cairn.setup.ini" "Install" "Version" "${CAIRN_VERSION}"
     IfErrors failed
     SetOutPath "$TEMP"
@@ -236,19 +219,11 @@ Section "-Commit"
         WriteRegStr HKCU "${CAIRN_KEY}" "DisplayVersion" "${CAIRN_VERSION}"
         WriteRegStr HKCU "${CAIRN_KEY}" "UninstallString" '$\"$INSTDIR\Uninstall.exe$\"'
         IfErrors integration_failed
-        SetOutPath "$INSTDIR"
-        ${If} $MenuShortcut == 1
-            CreateDirectory "${CAIRN_MENU}"
-            IfErrors integration_failed
-        ${EndIf}
-        ${If} $DesktopShortcut == 1
-            CreateDirectory "${CAIRN_DESKTOP_BASE}"
-            IfErrors integration_failed
-        ${EndIf}
-        !insertmacro AppShortcut "cairn-wallet-desktop.exe" "Wallet" 1
-        !insertmacro AppShortcut "cairn-node-desktop.exe" "Node" 2
-        !insertmacro AppShortcut "cairn-miner-desktop.exe" "Miner" 4
-        RMDir "${CAIRN_MENU}"
+        System::Call 'kernel32::SetEnvironmentVariableW(w "CAIRN_INSTALL_OLD_LINK_VERSION", w "$ShortcutVersion")'
+        System::Call 'kernel32::SetEnvironmentVariableW(w "CAIRN_INSTALL_REMOVE_LINKS", w "0")'
+        nsExec::ExecToLog '"$PLUGINSDIR\CairnInstallFiles.exe" shortcuts'
+        Pop $0
+        StrCmp $0 0 0 integration_failed
         ; Refresh Explorer's icon for the replaced binaries at their existing paths.
         System::Call 'shell32::SHChangeNotify(i 0x1000, i 5, w "$INSTDIR", p 0)'
     ${EndIf}
@@ -316,6 +291,18 @@ Function .onInit
     ${EndIf}
     Call InspectTarget
     StrCpy $OpenedBuild $PreviousBuild
+    !ifdef CAIRN_INSTALL_FIXTURE
+        IfSilent 0 test_uninstall_done
+        ${GetParameters} $0
+        ClearErrors
+        ${GetOptionsS} $0 "/TESTUNINSTALL" $1
+        ${IfNot} ${Errors}
+            Call RunUninstall
+            SetErrorLevel $0
+            Quit
+        ${EndIf}
+        test_uninstall_done:
+    !endif
     ${If} $TargetState == "Installed"
         ReadINIStr $1 "$PLUGINSDIR\target.ini" "Target" "Mask"
         !insertmacro ApplyChoice ${Wallet} 1
@@ -397,8 +384,15 @@ Function UpdateOptions
         Abort
     ${EndIf}
     ${If} $TargetState == "Installed"
-        ${NSD_CreateLabel} 0 0 100% 32u "Update Cairn $PreviousVersion in its current folder:$\r$\n$INSTDIR"
+        ${If} $PreviousVersion == "${CAIRN_VERSION}"
+            ${NSD_CreateLabel} 0 0 100% 32u "Repair Cairn ${CAIRN_VERSION} or change installed apps.$\r$\n$INSTDIR"
+        ${Else}
+            ${NSD_CreateLabel} 0 0 100% 32u "Installed version: $PreviousVersion    Setup version: ${CAIRN_VERSION}$\r$\n$INSTDIR"
+        ${EndIf}
         Pop $0
+        ${NSD_CreateButton} 0 110u 110u 16u "Uninstall Cairn"
+        Pop $RemoveButton
+        ${NSD_OnClick} $RemoveButton ConfirmUninstall
     ${Else}
         ${NSD_CreateLabel} 0 0 100% 26u "Install Cairn ${CAIRN_VERSION}. Choose your apps and shortcuts on the next page."
         Pop $0
@@ -409,6 +403,36 @@ Function UpdateOptions
     ${NSD_CreateLabel} 12u 54u 91% 50u "Setup verifies the GitHub release download before running it. Your wallet and node data stay in place. Clear the checkbox for offline installation."
     Pop $0
     nsDialogs::Show
+FunctionEnd
+
+Function ConfirmUninstall
+    Pop $0
+    MessageBox MB_ICONEXCLAMATION|MB_YESNO|MB_DEFBUTTON2 "Uninstall Cairn $PreviousVersion from $INSTDIR?$\r$\n$\r$\nSetup will remove the installed apps, tools and shortcuts. Your wallets, node data and settings will remain." IDYES proceed
+    Return
+proceed:
+    Call RunUninstall
+    ${If} $0 == 0
+        MessageBox MB_OK|MB_ICONINFORMATION "Cairn $PreviousVersion was uninstalled."
+        Quit
+    ${Else}
+        MessageBox MB_OK|MB_ICONSTOP "Cairn could not be uninstalled. Close running apps and try again."
+    ${EndIf}
+FunctionEnd
+
+Function RunUninstall
+    StrCpy $FindPrevious 0
+    Call InspectTarget
+    ${If} $TargetState != "Installed"
+    ${OrIf} $PreviousBuild != $OpenedBuild
+        StrCpy $0 1
+        Return
+    ${EndIf}
+    SetOutPath "$TEMP"
+    ClearErrors
+    ExecWait '"$INSTDIR\Uninstall.exe" /S' $0
+    ${If} ${Errors}
+        StrCpy $0 1
+    ${EndIf}
 FunctionEnd
 
 Function SaveUpdateOptions
@@ -509,13 +533,11 @@ Section "Uninstall"
     IfErrors busy
     ReadRegStr $0 HKCU "${CAIRN_KEY}" "InstallLocation"
     ${If} $0 == $INSTDIR
-        Delete "${CAIRN_MENU}\Cairn Wallet.lnk"
-        Delete "${CAIRN_MENU}\Cairn Node.lnk"
-        Delete "${CAIRN_MENU}\Cairn Miner.lnk"
-        Delete "${CAIRN_DESKTOP} Wallet.lnk"
-        Delete "${CAIRN_DESKTOP} Node.lnk"
-        Delete "${CAIRN_DESKTOP} Miner.lnk"
-        RMDir "${CAIRN_MENU}"
+        System::Call 'kernel32::SetEnvironmentVariableW(w "CAIRN_INSTALL_OLD_LINK_VERSION", w "$ShortcutVersion")'
+        System::Call 'kernel32::SetEnvironmentVariableW(w "CAIRN_INSTALL_REMOVE_LINKS", w "1")'
+        nsExec::ExecToLog '"$PLUGINSDIR\CairnInstallFiles.exe" shortcuts'
+        Pop $0
+        StrCmp $0 0 0 busy
         DeleteRegKey HKCU "${CAIRN_KEY}"
     ${EndIf}
     !insertmacro RemoveMetadata "$INSTDIR"

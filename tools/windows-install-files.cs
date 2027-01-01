@@ -64,6 +64,11 @@ internal static class CairnInstallFiles
                 }
                 if (args[0] == "uninstall")
                     return CheckUninstall(destination);
+                if (args[0] == "shortcuts")
+                {
+                    UpdateShortcuts(destination);
+                    return 0;
+                }
                 return 30;
             }
             catch (Exception error)
@@ -250,9 +255,8 @@ internal static class CairnInstallFiles
 
     private static void WriteResult(Installation installed, string result)
     {
-        string group = "Cairn " + installed.ShortcutVersion + " (" + installed.Registration + ")";
-        bool menu = HasShortcut(Environment.SpecialFolder.Programs, group);
-        bool desktop = HasShortcut(Environment.SpecialFolder.DesktopDirectory, null, group + " ");
+        bool menu = HasShortcut(installed, false);
+        bool desktop = HasShortcut(installed, true);
         string[] fields = {
             "[Target]", "State=Installed", "Path=" + installed.Directory, "Build=" + installed.Build,
             "Registration=" + installed.Registration, "ShortcutVersion=" + installed.ShortcutVersion,
@@ -275,16 +279,120 @@ internal static class CairnInstallFiles
         return 0;
     }
 
-    private static bool HasShortcut(Environment.SpecialFolder folder, string group, string prefix = "Cairn ")
+    private static readonly string[] Apps = { "Wallet", "Node", "Miner" };
+
+    private static string LinkPath(bool desktop, string app, string version, string registration)
     {
-        string location = Environment.GetFolderPath(folder);
+        string location = Environment.GetFolderPath(desktop
+            ? Environment.SpecialFolder.DesktopDirectory : Environment.SpecialFolder.Programs);
 #if INSTALL_FIXTURE
         location = Path.Combine(location, "Cairn Setup Fixture");
 #endif
-        if (group != null)
-            location = Path.Combine(location, group);
-        return new[] { "Wallet", "Node", "Miner" }.Any(name =>
-            File.Exists(Path.Combine(location, prefix + name + ".lnk")));
+        if (registration != null)
+        {
+            string group = "Cairn " + version + " (" + registration + ")";
+            return desktop ? Path.Combine(location, group + " " + app + ".lnk")
+                : Path.Combine(location, group, "Cairn " + app + ".lnk");
+        }
+        if (!desktop)
+            location = Path.Combine(location, "Cairn");
+        return Path.Combine(location, "Cairn " + app + " " + version + ".lnk");
+    }
+
+    private static bool OwnsLink(string path, string target)
+    {
+        if (!RegularFile(path))
+            return false;
+        dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell"));
+        string actual = shell.CreateShortcut(path).TargetPath;
+        return String.Equals(actual, target, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool HasShortcut(Installation installed, bool desktop)
+    {
+        for (int i = 0; i < Apps.Length; i++)
+        {
+            string target = Path.Combine(installed.Directory, Products[i]);
+            if (OwnsLink(LinkPath(desktop, Apps[i], installed.ShortcutVersion, null), target) ||
+                OwnsLink(LinkPath(desktop, Apps[i], installed.ShortcutVersion, installed.Registration), target))
+                return true;
+        }
+        return false;
+    }
+
+    private static bool Enabled(bool desktop)
+    {
+        return Environment.GetEnvironmentVariable(
+            desktop ? "CAIRN_SETUP_DESKTOP" : "CAIRN_SETUP_MENU") == "1";
+    }
+
+    // Check before replacing any files. A different installation may already use this version.
+    private static void CheckShortcutDestinations(string root, Installation next)
+    {
+        if (Environment.GetEnvironmentVariable("CAIRN_INSTALL_INTEGRATION") != "1")
+            return;
+        foreach (bool desktop in new[] { false, true })
+        {
+            if (!Enabled(desktop))
+                continue;
+            for (int i = 0; i < Apps.Length; i++)
+            {
+                if ((next.Mask & (1 << i)) == 0)
+                    continue;
+                string link = LinkPath(desktop, Apps[i], next.ShortcutVersion, null);
+                if (RegularFile(link) && !OwnsLink(link, Path.Combine(root, Products[i])))
+                    throw new IOException("A different installation owns this shortcut");
+            }
+        }
+    }
+
+    private static void UpdateShortcuts(string root)
+    {
+        Installation installed = ReadInstallation(root, null, null, true);
+        if (installed == null)
+            throw new InvalidDataException("Unrecognized installation");
+        string previous = Environment.GetEnvironmentVariable("CAIRN_INSTALL_OLD_LINK_VERSION");
+        if (!String.IsNullOrEmpty(previous) && !Edition.IsMatch(previous))
+            throw new InvalidDataException("Invalid previous shortcut version");
+        bool removing = Environment.GetEnvironmentVariable("CAIRN_INSTALL_REMOVE_LINKS") == "1";
+        string current = installed.ShortcutVersion;
+        foreach (bool desktop in new[] { false, true })
+        {
+            bool enabled = !removing && Enabled(desktop);
+            for (int i = 0; i < Apps.Length; i++)
+            {
+                string target = Path.Combine(root, Products[i]);
+                string link = LinkPath(desktop, Apps[i], current, null);
+                bool keep = enabled && (installed.Mask & (1 << i)) != 0;
+                if (keep)
+                {
+                    if (RegularFile(link) && !OwnsLink(link, target))
+                        throw new IOException("A different installation owns this shortcut");
+                    Directory.CreateDirectory(Path.GetDirectoryName(link));
+                    dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell"));
+                    dynamic shortcut = shell.CreateShortcut(link);
+                    shortcut.TargetPath = target;
+                    shortcut.WorkingDirectory = root;
+                    shortcut.Save();
+                }
+                else if (OwnsLink(link, target))
+                    File.Delete(link);
+                if (String.IsNullOrEmpty(previous))
+                    continue;
+                string legacy = LinkPath(desktop, Apps[i], previous, installed.Registration);
+                if (OwnsLink(legacy, target))
+                    File.Delete(legacy);
+                string old = LinkPath(desktop, Apps[i], previous, null);
+                if (previous != current && OwnsLink(old, target))
+                    File.Delete(old);
+            }
+            if (!desktop && !String.IsNullOrEmpty(previous))
+            {
+                string group = Path.GetDirectoryName(LinkPath(false, Apps[0], previous, installed.Registration));
+                if (Directory.Exists(group) && !Directory.EnumerateFileSystemEntries(group).Any())
+                    Directory.Delete(group);
+            }
+        }
     }
 
     private static void Commit(string root, string stage)
@@ -292,6 +400,7 @@ internal static class CairnInstallFiles
         Installation next = ReadInstallation(stage, null, null);
         if (next == null)
             throw new InvalidDataException("Missing staged installation");
+        CheckShortcutDestinations(root, next);
         Recover(root);
         if (!Attributes(root).HasValue)
         {
