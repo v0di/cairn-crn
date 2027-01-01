@@ -5,20 +5,16 @@ fn resource_compiler() -> PathBuf {
         return path.into();
     }
     // MSVC builds outside a Developer Prompt need the installed SDK's rc.exe.
-    if let Some(programs) = env::var_os("ProgramFiles(x86)") {
-        let sdk = PathBuf::from(programs).join("Windows Kits/10/bin");
-        if let Ok(entries) = fs::read_dir(sdk) {
-            if let Some(compiler) = entries
+    env::var_os("ProgramFiles(x86)")
+        .and_then(|programs| fs::read_dir(PathBuf::from(programs).join("Windows Kits/10/bin")).ok())
+        .and_then(|entries| {
+            entries
                 .flatten()
                 .map(|entry| entry.path().join("x64/rc.exe"))
                 .filter(|path| path.is_file())
                 .max()
-            {
-                return compiler;
-            }
-        }
-    }
-    PathBuf::from("rc.exe")
+        })
+        .unwrap_or_else(|| PathBuf::from("rc.exe"))
 }
 
 fn main() {
