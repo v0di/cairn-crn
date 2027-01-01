@@ -11,7 +11,7 @@ use cairn_wallet_desktop::{
 };
 use eframe::egui::{self, RichText, Ui, vec2};
 
-use super::{Inspection, NodeApp, Phase, Screen, Snapshot};
+use super::{Inspection, NodeApp, Phase, Removal, Screen, Snapshot};
 
 const DESTINATIONS: [(Screen, &str, Icon); 4] = [
     (Screen::Overview, "Overview", Icon::Dashboard),
@@ -63,6 +63,7 @@ pub(super) fn show(app: &mut NodeApp, ui: &mut Ui) {
                 ui.add_space(8.);
             });
     });
+    removal_dialog(app, ui, theme);
     if let Some(message) = app.wallet_notice.take() {
         app.notice.set(message, theme.green);
     }
@@ -70,6 +71,49 @@ pub(super) fn show(app: &mut NodeApp, ui: &mut Ui) {
         app.notice.set(std::mem::take(&mut app.error), theme.red);
     }
     app.notice.show(ui.ctx(), theme);
+}
+
+fn removal_dialog(app: &mut NodeApp, ui: &Ui, theme: Theme) {
+    let (index, pending) = match app.removal {
+        Some(Removal::Confirm(index)) => (index, None),
+        Some(Removal::Stopping(index)) => (index, Some("Stopping this node…")),
+        Some(Removal::Saving(index, _)) => (index, Some("Updating saved nodes…")),
+        None => return,
+    };
+    let node = &app.nodes.0[index];
+    let dialog = style::dialog(ui.ctx(), theme, "remove-node", 420., |ui| {
+        ui.label(style::heading("Remove saved node?", 20., theme.ink));
+        ui.label(network_name(node.config.network));
+        ui.label(node.config.directory.display().to_string());
+        if let Some(status) = pending {
+            ui.label(status);
+            return false;
+        }
+        if node.job.is_some() {
+            ui.label("Cairn will stop this node before removing it.");
+        }
+        ui.label("The node disappears from this list. Its database and identity stay on disk. You can reopen the folder later.");
+        style::control_row(ui, |ui| {
+            if style::action(ui, theme, "Cancel", None, false, vec2(0., 34.)).clicked() {
+                app.removal = None;
+            }
+            style::action(
+                ui,
+                theme,
+                "Remove node",
+                Some(Icon::Trash),
+                false,
+                vec2(0., 34.),
+            )
+            .clicked()
+        })
+        .inner
+    });
+    if dialog.inner {
+        app.confirm_removal();
+    } else if pending.is_none() && dialog.should_close() {
+        app.removal = None;
+    }
 }
 
 fn header(app: &NodeApp, ui: &mut Ui, theme: Theme) {
@@ -649,11 +693,83 @@ fn card_metrics(ui: &mut Ui, theme: Theme, snapshot: &Snapshot) {
     });
 }
 
-fn card_endpoint(ui: &mut Ui, theme: Theme, label: &str, endpoint: std::net::SocketAddr) {
+fn card_endpoint(ui: &mut Ui, theme: Theme, endpoint: std::net::SocketAddr) -> bool {
+    ui.label(RichText::new("Advertised").size(12.).color(theme.quiet));
     let address = endpoint.to_string();
-    ui.label(RichText::new(label).size(12.).color(theme.quiet));
-    ui.add(egui::Label::new(RichText::new(&address).monospace().size(12.)).truncate())
-        .on_hover_text(format!("{label} {address}"));
+    let width = ui
+        .painter()
+        .layout_no_wrap(address.clone(), egui::FontId::monospace(12.), theme.ink)
+        .size()
+        .x;
+    let available = (ui.available_width() - 24. - ui.spacing().item_spacing.x).max(12.);
+    ui.add_sized(
+        vec2(width.min(available), 18.),
+        egui::Label::new(RichText::new(&address).monospace().size(12.)).truncate(),
+    )
+    .on_hover_text(&address);
+    let (rect, button) = ui.allocate_exact_size(vec2(24., 18.), egui::Sense::click());
+    let label = "Copy advertised IP and port";
+    button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+    let color = if button.hovered() || button.has_focus() {
+        theme.teal
+    } else {
+        theme.quiet
+    };
+    style::icon(ui.painter(), rect.center(), 13., Icon::Copy, color);
+    if button.on_hover_text(label).clicked() {
+        ui.ctx().copy_text(address);
+        return true;
+    }
+    false
+}
+
+#[cfg(test)]
+#[test]
+fn advertised_copy_preserves_the_full_ipv6_address_under_truncation() {
+    let ctx = egui::Context::default();
+    style::fonts(&ctx);
+    let endpoint = "[2001:db8:1234:5678:9abc:def0:1234:5678]:49371"
+        .parse()
+        .unwrap();
+    let pos = std::cell::Cell::new(egui::Pos2::ZERO);
+    let draw = |events| {
+        cairn_wallet_desktop::headless_frame(
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    vec2(240., 120.),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                let row = ui.horizontal(|ui| card_endpoint(ui, Theme::new(false), endpoint));
+                pos.set(row.response.rect.right_center() - vec2(12., 0.));
+            },
+        )
+    };
+    draw(Vec::new());
+    let click = pos.get();
+    let mut events = vec![egui::Event::PointerMoved(click)];
+    for pressed in [true, false] {
+        events.push(egui::Event::PointerButton {
+            pos: click,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+    }
+    let output = draw(events);
+    assert!(
+        output
+            .platform_output
+            .commands
+            .iter()
+            .any(|command| matches!(command,
+                egui::OutputCommand::CopyText(text) if text == &endpoint.to_string()
+            ))
+    );
 }
 
 fn node_cards(app: &mut NodeApp, ui: &mut Ui, theme: Theme) {
@@ -671,6 +787,8 @@ fn node_cards(app: &mut NodeApp, ui: &mut Ui, theme: Theme) {
     }
     let mut select = None;
     let mut restart = None;
+    let mut remove = None;
+    let mut copied = false;
     let mut draw = |ui: &mut Ui, index, node: &super::NodeSession| {
         let selected = app.selected == Some(index);
         let phase = node.phase();
@@ -686,14 +804,13 @@ fn node_cards(app: &mut NodeApp, ui: &mut Ui, theme: Theme) {
             let listener = connection.map_or(node.config.bind, |c| c.listener);
             let advertised = connection
                 .map(|c| c.peer.endpoint)
-                .or(node.config.advertise)
-                .filter(|address| *address != listener);
+                .or(node.config.advertise);
             let folder = &node.config.directory;
             let name = folder
                 .file_name()
                 .map_or_else(|| folder.to_string_lossy(), |name| name.to_string_lossy());
             let width = ui.available_width();
-            let height = 100. + if advertised.is_some() { 19. } else { 0. };
+            let height = 100. + if advertised.is_some() { 22. } else { 0. };
             let bounds = egui::Rect::from_min_size(ui.next_widget_position(), vec2(width, height));
             // Register the card before its lifecycle button so the button takes precedence.
             let hit = ui.interact(
@@ -715,10 +832,10 @@ fn node_cards(app: &mut NodeApp, ui: &mut Ui, theme: Theme) {
                 select = Some(index);
             }
             style::panel(ui, theme, fill, 8, |ui| {
-                ui.spacing_mut().item_spacing = vec2(6., 4.);
+                ui.spacing_mut().item_spacing = vec2(6., 3.);
                 ui.spacing_mut().interact_size.y = 15.;
                 ui.horizontal(|ui| {
-                    let name_width = (ui.available_width() - 180.).max(60.);
+                    let name_width = (ui.available_width() - 215.).max(60.);
                     ui.allocate_ui_with_layout(
                         vec2(name_width, 32.),
                         egui::Layout::left_to_right(egui::Align::Center),
@@ -733,6 +850,30 @@ fn node_cards(app: &mut NodeApp, ui: &mut Ui, theme: Theme) {
                     );
                     style::signal(ui, theme, state, hue, 12.);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let enabled = app.wallet_edit.is_none()
+                            && !app.close_when_stopped
+                            && phase != Phase::Stopping;
+                        let (slot, button) = ui.allocate_exact_size(
+                            vec2(28., 32.),
+                            if enabled {
+                                egui::Sense::click()
+                            } else {
+                                egui::Sense::hover()
+                            },
+                        );
+                        let label = format!("Remove node {}", folder.display());
+                        button.widget_info(|| {
+                            egui::WidgetInfo::labeled(egui::Role::Button, enabled, &label)
+                        });
+                        let color = if enabled && (button.hovered() || button.has_focus()) {
+                            theme.red
+                        } else {
+                            theme.quiet
+                        };
+                        style::icon(ui.painter(), slot.center(), 16., Icon::Trash, color);
+                        if button.on_hover_text(label).clicked() {
+                            remove = Some(index);
+                        }
                         if selected && phase != Phase::Stopped {
                             ui.label(style::heading("Selected", 12., theme.teal));
                         } else if ui
@@ -788,7 +929,7 @@ fn node_cards(app: &mut NodeApp, ui: &mut Ui, theme: Theme) {
                     });
                 });
                 if let Some(address) = advertised {
-                    ui.horizontal(|ui| card_endpoint(ui, theme, "Advertised", address));
+                    copied |= ui.horizontal(|ui| card_endpoint(ui, theme, address)).inner;
                 }
                 ui.separator();
                 if phase == Phase::Stopped {
@@ -825,7 +966,12 @@ fn node_cards(app: &mut NodeApp, ui: &mut Ui, theme: Theme) {
         }
     }
 
-    if let Some(index) = select {
+    if copied {
+        record_copy(app, ui);
+    }
+    if let Some(index) = remove {
+        app.removal = Some(Removal::Confirm(index));
+    } else if let Some(index) = select {
         app.select(index);
     }
     if let Some(index) = restart {
@@ -862,20 +1008,25 @@ fn setup(app: &mut NodeApp, ui: &mut Ui, theme: Theme) {
             });
         let wide = ui.available_width() >= 600.;
         style::control_row(ui, |ui| {
-            for (label, icon, create) in [
-                ("Create or start node", Icon::Plus, true),
-                ("Start existing node", Icon::Folder, false),
-            ] {
-                if app.restart_target.is_some() && create {
-                    continue;
-                }
-                if style::action(ui, theme, label, Some(icon), create, vec2(0., 37.)).clicked() {
-                    app.error = app
-                        .start(create)
-                        .err()
-                        .map_or_else(String::new, |error| error.to_string());
-                    ui.ctx().request_repaint();
-                }
+            if ui
+                .add_enabled_ui(matches!(app.folder_status, Some(Ok(_))), |ui| {
+                    style::action(
+                        ui,
+                        theme,
+                        "Start node",
+                        Some(Icon::Folder),
+                        true,
+                        vec2(0., 37.),
+                    )
+                })
+                .inner
+                .clicked()
+            {
+                app.error = app
+                    .start()
+                    .err()
+                    .map_or_else(String::new, |error| error.to_string());
+                ui.ctx().request_repaint();
             }
             if wide && let Some(message) = &running {
                 ui.add(egui::Label::new(message.clone()).truncate());
@@ -910,25 +1061,51 @@ fn profile_card(app: &mut NodeApp, ui: &mut Ui, theme: Theme) {
             );
         }
         let label = ui.label("Profile folder");
+        if app.restart_target.is_none() {
+            ui.label(
+                RichText::new(
+                    "Use an empty folder for a new node or select an existing node folder.",
+                )
+                .size(12.)
+                .color(theme.quiet),
+            );
+        }
         if app.restart_target.is_some() {
             ui.add(egui::Label::new(&app.directory).truncate())
                 .on_hover_text(&app.directory);
         } else {
+            let mut changed = false;
             ui.horizontal(|ui| {
                 let width = (ui.available_width() - 98.).max(48.);
-                ui.add(
-                    egui::TextEdit::singleline(&mut app.directory)
-                        .hint_text("Choose a new or existing folder")
-                        .desired_width(width),
-                )
-                .labelled_by(label.id);
+                changed = ui
+                    .add(
+                        egui::TextEdit::singleline(&mut app.directory)
+                            .hint_text("Choose a new or existing folder")
+                            .desired_width(width),
+                    )
+                    .labelled_by(label.id)
+                    .changed();
                 if style::action(ui, theme, "Browse", None, false, vec2(88., 34.)).clicked()
                     && let Some(directory) = rfd::FileDialog::new().pick_folder()
                 {
                     app.directory = directory.to_string_lossy().into_owned();
+                    changed = true;
                 }
             });
+            if changed {
+                app.check_folder();
+            }
         }
+        let (summary, color) = match &app.folder_status {
+            None => ("Choose a node folder.", theme.quiet),
+            Some(Ok(true)) => ("New node · Creates a new chain and identity.", theme.teal),
+            Some(Ok(false)) => (
+                "Existing node · Uses the saved chain and identity.",
+                theme.green,
+            ),
+            Some(Err(error)) => (error.as_str(), theme.red),
+        };
+        ui.label(RichText::new(summary).size(13.).color(color));
         let label = ui.label("Node identity password");
         ui.horizontal(|ui| {
             let width = (ui.available_width() - 99.).max(48.);
@@ -1084,6 +1261,22 @@ fn network(app: &mut NodeApp, ui: &mut Ui, theme: Theme) {
         .clicked()
         {
             app.add_node();
+        }
+        if app.wallet_edit.is_none()
+            && !app.close_when_stopped
+            && app.phase() != Phase::Stopping
+            && style::action(
+                ui,
+                theme,
+                "Remove node",
+                Some(Icon::Trash),
+                false,
+                vec2(0., 32.),
+            )
+            .clicked()
+            && let Some(index) = app.selected
+        {
+            app.removal = Some(Removal::Confirm(index));
         }
         if let Some(connection) = app
             .selected_node()

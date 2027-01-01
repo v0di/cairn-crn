@@ -373,34 +373,38 @@ pub fn identity(ui: &mut Ui, theme: Theme, label: &str, value: &str) -> bool {
         ui.spacing_mut().interact_size.y = 24.;
         ui.horizontal(|ui| {
             ui.label(RichText::new(label).size(13.).color(theme.quiet));
-            let font = FontId::monospace(12.);
-            let width = ui
-                .painter()
-                .layout_no_wrap(display.clone(), font, theme.ink)
-                .size()
-                .x;
-            let available = (ui.available_width() - 28. - ui.spacing().item_spacing.x).max(16.);
-            ui.add_sized(
-                vec2(width.min(available), 24.),
-                egui::Label::new(RichText::new(display).monospace().size(12.)).truncate(),
-            )
-            .on_hover_text(value);
-            let (slot, button) = ui.allocate_exact_size(vec2(25., 25.), egui::Sense::click());
-            let description = format!("Copy {label}");
-            button
-                .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &description));
-            let color = if button.hovered() || button.has_focus() {
-                theme.teal
-            } else {
-                theme.quiet
-            };
-            icon(ui.painter(), slot.center(), 15., Icon::Copy, color);
-            if button.on_hover_text(description).clicked() {
-                ui.ctx().copy_text(value.to_owned());
-                true
-            } else {
-                false
-            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let (slot, button) = ui.allocate_exact_size(vec2(25., 25.), egui::Sense::click());
+                let description = format!("Copy {label}");
+                button.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::Role::Button, true, &description)
+                });
+                let color = if button.hovered() || button.has_focus() {
+                    theme.teal
+                } else {
+                    theme.quiet
+                };
+                icon(ui.painter(), slot.center(), 15., Icon::Copy, color);
+                let font = FontId::monospace(12.);
+                let width = ui
+                    .painter()
+                    .layout_no_wrap(display.clone(), font, theme.ink)
+                    .size()
+                    .x;
+                let available = ui.available_width().max(16.);
+                ui.add_sized(
+                    vec2(width.min(available), 24.),
+                    egui::Label::new(RichText::new(display).monospace().size(12.)).truncate(),
+                )
+                .on_hover_text(value);
+                if button.on_hover_text(description).clicked() {
+                    ui.ctx().copy_text(value.to_owned());
+                    true
+                } else {
+                    false
+                }
+            })
+            .inner
         })
         .inner
     })

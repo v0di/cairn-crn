@@ -429,7 +429,14 @@ Function RunUninstall
     ${EndIf}
     SetOutPath "$TEMP"
     ClearErrors
-    ExecWait '"$INSTDIR\Uninstall.exe" /S' $0
+    ; Run the uninstaller copy directly and wait for its real exit status.
+    ; The original can then be removed even while the copy is running.
+    CopyFiles /SILENT "$INSTDIR\Uninstall.exe" "$PLUGINSDIR"
+    ${If} ${Errors}
+        StrCpy $0 1
+        Return
+    ${EndIf}
+    ExecWait '"$PLUGINSDIR\Uninstall.exe" /S _?=$INSTDIR' $0
     ${If} ${Errors}
         StrCpy $0 1
     ${EndIf}

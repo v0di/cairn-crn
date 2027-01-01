@@ -20,7 +20,7 @@ pub struct LocalProfile {
     pub services: node::PublicServices,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct Record {
     directory: PathBuf,
@@ -197,6 +197,38 @@ impl ProfileCatalog {
         })
     }
 
+    /// Forget a saved profile without deleting the chain, identity, or directory.
+    pub fn remove(&self, profile: &LocalProfile) -> RunResult<()> {
+        let _lease = match self.lock_profile(&profile.launch, true) {
+            Ok(lease) => Some(lease),
+            Err(error)
+                if error
+                    .downcast_ref::<io::Error>()
+                    .is_some_and(|err| err.kind() == io::ErrorKind::NotFound) =>
+            {
+                None
+            }
+            Err(error) => return Err(error),
+        };
+        self.edit(|profiles| {
+            let index = profiles
+                .iter()
+                .position(|saved| same_directory(&saved.launch, &profile.launch))
+                .ok_or("This node is no longer saved. Reopen Cairn Node.")?;
+            let mut actual = Record::from(profiles[index].clone());
+            let expected = Record::from(profile.clone());
+            // The running session may use the non-verbatim Windows spelling.
+            actual.directory.clone_from(&expected.directory);
+            if actual != expected {
+                return Err(
+                    "This node changed elsewhere. Reopen Cairn Node before removing it.".into(),
+                );
+            }
+            profiles.remove(index);
+            Ok(())
+        })
+    }
+
     pub fn update_wallets(
         &self,
         profile: &Launch,
@@ -367,6 +399,13 @@ mod tests {
                     .update_wallets(&updated.launch, &oversized, None)
                     .is_err()
             );
+            assert!(
+                catalog.remove(saved).is_err(),
+                "stale permissions must survive"
+            );
+            let lease = catalog.lock_profile(&updated.launch, true)?;
+            assert!(catalog.remove(&updated).is_err());
+            drop(lease);
             let mut records = catalog.records()?;
             for bad in [
                 vec!["bad".into()],

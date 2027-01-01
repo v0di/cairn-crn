@@ -48,13 +48,21 @@ enum Phase {
     Stopping,
 }
 
+enum Removal {
+    Confirm(usize),
+    Stopping(usize),
+    Saving(usize, JoinHandle<RunResult<()>>),
+}
+
 struct NodeApp {
     screen: Screen,
     setup_open: bool,
     restart_target: Option<usize>,
+    removal: Option<Removal>,
     settings: cairn_wallet_desktop::operator_settings::Settings,
     network: Network,
     directory: String,
+    folder_status: Option<Result<bool, String>>,
     bind: String,
     advertise: String,
     bootstrap: String,
@@ -85,9 +93,11 @@ impl Default for NodeApp {
             screen: Screen::Overview,
             setup_open: false,
             restart_target: None,
+            removal: None,
             settings: Default::default(),
             network: Network::Regtest,
             directory: String::new(),
+            folder_status: None,
             bind: "127.0.0.1:0".into(),
             advertise: String::new(),
             bootstrap: String::new(),
@@ -363,7 +373,55 @@ impl NodeApp {
         })
     }
 
-    fn start(&mut self, create: bool) -> RunResult<()> {
+    fn check_folder(&mut self) {
+        self.folder_status = (!self.directory.trim().is_empty()).then(|| {
+            let path = std::path::Path::new(&self.directory);
+            let create = Self::new_profile(path).map_err(|error| error.to_string())?;
+            if create
+                && self
+                    .nodes
+                    .0
+                    .iter()
+                    .any(|node| node.config.directory == path)
+            {
+                return Err(
+                    "Saved node files are missing. Restore the folder or remove the saved profile."
+                        .into(),
+                );
+            }
+            Ok(create)
+        });
+    }
+
+    fn new_profile(directory: &std::path::Path) -> RunResult<bool> {
+        let entries = match std::fs::read_dir(directory) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(true),
+            Err(error) => return Err(error.into()),
+        };
+        let mut empty = true;
+        for entry in entries {
+            let entry = entry?;
+            if entry.file_name() != "wallet-access.lock" || !entry.file_type()?.is_file() {
+                empty = false;
+                break;
+            }
+        }
+        if empty {
+            return Ok(true);
+        }
+        if ["chain.redb", "node.idn"].iter().all(|file| {
+            std::fs::symlink_metadata(directory.join(file)).is_ok_and(|meta| meta.is_file())
+        }) {
+            return Ok(false);
+        }
+        Err(
+            "Choose an empty folder or an existing node folder with both chain.redb and node.idn."
+                .into(),
+        )
+    }
+
+    fn start(&mut self) -> RunResult<()> {
         if self.wallet_edit.is_some() {
             return Err("Wait for wallet permissions to finish saving.".into());
         }
@@ -401,6 +459,23 @@ impl NodeApp {
                 return Err("This node folder belongs to a different network.".into());
             }
             config.wallet_ids.clone_from(&saved.wallet_ids);
+        }
+        let create = Self::new_profile(&config.directory).inspect_err(|error| {
+            self.folder_status = Some(Err(error.to_string()));
+        })?;
+        if create && existing.is_some() {
+            let error =
+                "The saved node files are missing. Restore the folder or remove the saved profile.";
+            self.folder_status = Some(Err(error.into()));
+            return Err(error.into());
+        }
+        if self
+            .folder_status
+            .as_ref()
+            .is_some_and(|status| status.as_ref().ok() != Some(&create))
+        {
+            self.folder_status = Some(Ok(create));
+            return Err("The folder changed. Review its status before starting.".into());
         }
         let worker_config = config.clone();
         let bootstrap_count = config.bootstrap.len();
@@ -522,6 +597,74 @@ impl NodeApp {
         self.connection_qr = None;
     }
 
+    fn confirm_removal(&mut self) {
+        let Some(Removal::Confirm(index)) = self.removal.take() else {
+            return;
+        };
+        if self.wallet_edit.is_some() || self.close_when_stopped || self.catalog.is_none() {
+            self.error = "Wait for the current operation or reopen Cairn Node.".into();
+            return;
+        }
+        self.nodes.0[index].stop();
+        self.removal = Some(Removal::Stopping(index));
+        self.finish_removal();
+    }
+
+    fn finish_removal(&mut self) {
+        match self.removal.take() {
+            Some(Removal::Stopping(index)) => {
+                let node = &self.nodes.0[index];
+                if node.job.is_some() {
+                    self.removal = Some(Removal::Stopping(index));
+                    return;
+                }
+                let profile = LocalProfile {
+                    launch: node.config.clone(),
+                    services: node.services,
+                };
+                let Some(catalog) = self.catalog.clone() else {
+                    self.error = "Node profile storage is unavailable.".into();
+                    return;
+                };
+                match thread::Builder::new()
+                    .name("remove-node".into())
+                    .spawn(move || catalog.remove(&profile))
+                {
+                    Ok(worker) => self.removal = Some(Removal::Saving(index, worker)),
+                    Err(error) => self.error = format!("Could not remove node: {error}"),
+                }
+            }
+            Some(Removal::Saving(index, worker)) if worker.is_finished() => {
+                match worker
+                    .join()
+                    .unwrap_or_else(|_| Err("Profile worker stopped unexpectedly.".into()))
+                {
+                    Ok(()) => {
+                        self.nodes.0.remove(index);
+                        if self.nodes.0.is_empty() {
+                            self.selected = None;
+                            self.close_setup();
+                            self.inspection = Inspection::default();
+                            self.connection_qr = None;
+                            self.wallet_input.clear();
+                            self.revoke = None;
+                        } else {
+                            let selected = self.selected.unwrap_or(index);
+                            self.select(if selected > index {
+                                selected - 1
+                            } else {
+                                selected.min(self.nodes.0.len() - 1)
+                            });
+                        }
+                        self.wallet_notice = Some("Node removed. Its files remain on disk.");
+                    }
+                    Err(error) => self.error = format!("Could not remove node: {error}"),
+                }
+            }
+            other => self.removal = other,
+        }
+    }
+
     fn change_wallet_access(&mut self, remove: Option<Digest>) -> RunResult<()> {
         self.wallet_notice = None;
         if self.wallet_edit.is_some() || self.close_when_stopped {
@@ -615,6 +758,7 @@ impl NodeApp {
     }
 
     fn close_setup(&mut self) {
+        self.folder_status = None;
         self.setup_open = false;
         self.restart_target = None;
         self.password.clear();
@@ -663,6 +807,7 @@ impl NodeApp {
         self.password = Zeroizing::default();
         self.reveal_password = false;
         self.error.clear();
+        self.check_folder();
     }
 
     fn stop(&self) {
@@ -684,7 +829,7 @@ impl NodeApp {
             .iter()
             .filter(|node| node.job.is_some())
             .count();
-        let active = count > 0 || self.wallet_edit.is_some();
+        let active = count > 0 || self.wallet_edit.is_some() || self.removal.is_some();
         if self.settings.should_stop(
             ctx,
             active,
@@ -701,6 +846,9 @@ impl NodeApp {
         for (index, node) in self.nodes.0.iter_mut().enumerate() {
             let stopped = node.poll();
             if stopped && let Some(error) = node.error.take() {
+                if matches!(self.removal, Some(Removal::Stopping(target)) if target == index) {
+                    self.removal = None;
+                }
                 self.error = error;
             }
             if stopped && self.selected == Some(index) {
@@ -708,6 +856,7 @@ impl NodeApp {
                 self.inspection = Inspection::default();
             }
         }
+        self.finish_removal();
         if let Some(waiting) = &self.inspection.waiting {
             let result = match waiting.try_recv() {
                 Ok(result) => Some(result),
@@ -721,8 +870,12 @@ impl NodeApp {
                 self.inspection.waiting = None;
             }
         }
-        if self.wallet_edit.is_some() || self.nodes.0.iter().any(|node| node.job.is_some()) {
-            let busy = self.close_when_stopped
+        if self.removal.is_some()
+            || self.wallet_edit.is_some()
+            || self.nodes.0.iter().any(|node| node.job.is_some())
+        {
+            let busy = self.removal.is_some()
+                || self.close_when_stopped
                 || self.wallet_edit.is_some()
                 || self.inspection.waiting.is_some()
                 || self
@@ -821,6 +974,33 @@ mod tests {
     }
 
     #[test]
+    fn start_distinguishes_new_complete_and_partial_folders() -> RunResult<()> {
+        let dir = std::env::temp_dir().join(format!("cairn-setup-{}", std::process::id()));
+        assert!(NodeApp::new_profile(&dir)?);
+        std::fs::create_dir(&dir)?;
+        let result = (|| -> RunResult<()> {
+            let mut app = NodeApp {
+                directory: dir.display().to_string(),
+                password: Zeroizing::new("isolated test password".into()),
+                ..Default::default()
+            };
+            app.check_folder();
+            assert_eq!(app.folder_status, Some(Ok(true)));
+            std::fs::write(dir.join("chain.redb"), b"partial")?;
+            assert!(NodeApp::new_profile(&dir).is_err());
+            std::fs::write(dir.join("node.idn"), b"identity")?;
+            assert!(app.start().is_err());
+            assert!(app.nodes.0.is_empty());
+            assert_eq!(app.folder_status, Some(Ok(false)));
+            std::fs::remove_file(dir.join("chain.redb"))?;
+            assert!(NodeApp::new_profile(&dir).is_err());
+            Ok(())
+        })();
+        std::fs::remove_dir_all(dir)?;
+        result
+    }
+
+    #[test]
     fn two_profiles_run_and_stop_independently() -> RunResult<()> {
         use cairn::{
             node::Client,
@@ -843,10 +1023,10 @@ mod tests {
                     .map_err(|_| "test directory must be Unicode")?;
                 app.network = network;
                 app.password = Zeroizing::new("isolated test password".into());
-                app.start(true)?;
+                app.start()?;
             }
             app.password = Zeroizing::new("isolated test password".into());
-            assert!(app.start(true).is_err());
+            assert!(app.start().is_err());
             let poll_until = |app: &mut NodeApp, ready: fn(&[NodeSession]) -> bool| {
                 let until = Instant::now() + Duration::from_secs(90);
                 loop {
@@ -877,6 +1057,9 @@ mod tests {
                 .unwrap()
                 .listener;
             assert_ne!(first, second);
+            app.removal = Some(Removal::Confirm(1));
+            app.removal = None;
+            assert_eq!(app.nodes.0[1].phase(), Phase::Running);
             let wallet = Identity::generate(Network::Regtest)?;
             let other = Identity::generate(Network::Regtest)?;
             let peer = app.nodes.0[0].snapshot.connection.as_ref().unwrap().peer;
@@ -973,7 +1156,7 @@ mod tests {
             let restart = |app: &mut NodeApp| -> RunResult<Peer> {
                 app.prepare_restart(first_index);
                 app.password = Zeroizing::new("isolated test password".into());
-                app.start(false)?;
+                app.start()?;
                 poll_until(app, |nodes| {
                     nodes.iter().any(|node| node.phase() == Phase::Running)
                 });
@@ -1012,11 +1195,41 @@ mod tests {
             reopened.change_wallet_access(None)?;
             wait_for_edit(&mut reopened);
             assert_eq!(
-                NodeApp::open(catalog).nodes.0[first_index]
+                NodeApp::open(catalog.clone()).nodes.0[first_index]
                     .config
                     .wallet_ids,
                 BTreeSet::from([other.id()])
             );
+            let folder = reopened.nodes.0[first_index].config.directory.clone();
+            let identity = std::fs::read(folder.join("node.idn"))?;
+            let peer = restart(&mut reopened)?;
+            reopened.removal = Some(Removal::Confirm(first_index));
+            reopened.confirm_removal();
+            assert_eq!(reopened.nodes.0[first_index].phase(), Phase::Stopping);
+            let ctx = egui::Context::default();
+            let until = Instant::now() + Duration::from_secs(90);
+            while reopened.removal.is_some() {
+                reopened.collect_worker(&ctx);
+                assert!(Instant::now() < until, "node removal timed out");
+                thread::sleep(Duration::from_millis(20));
+            }
+            assert!(reopened.error.is_empty(), "{}", reopened.error);
+            assert_eq!(reopened.nodes.0.len(), 1);
+            assert_eq!(reopened.selected, Some(0));
+            assert_eq!(reopened.nodes.0[0].config.network, Network::Testnet);
+            assert_eq!(NodeApp::open(catalog.clone()).nodes.0.len(), 1);
+            assert_eq!(std::fs::read(folder.join("node.idn"))?, identity);
+            assert!(folder.join("chain.redb").is_file());
+            assert!(Client::connect_public(peer, Service::WalletSync).is_err());
+            reopened.removal = Some(Removal::Confirm(0));
+            reopened.confirm_removal();
+            while reopened.removal.is_some() {
+                reopened.collect_worker(&ctx);
+                assert!(Instant::now() < until, "stopped removal timed out");
+                thread::sleep(Duration::from_millis(20));
+            }
+            assert!(reopened.nodes.0.is_empty() && reopened.selected.is_none());
+            assert!(catalog.load()?.is_empty());
             assert!(
                 !std::fs::read_to_string(dir.join("profiles.json"))?
                     .contains("isolated test password")
@@ -1324,9 +1537,11 @@ mod tests {
             let mut app = fixture::example(screen, egui::ThemePreference::Dark);
             app.add_node();
             assert!(app.setup_open && app.screen == screen);
+            assert!(app.folder_status.is_none());
             app.close_setup();
             app.prepare_restart(0);
             assert!(app.setup_open && app.screen == screen);
+            assert!(app.folder_status.is_some());
         }
     }
 
